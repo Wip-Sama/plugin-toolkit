@@ -1,49 +1,25 @@
-Version: 4.1.0-alpha06
-Date: 24-11-2026
+Version: 4.1.0
+Date: 30-11-2026
 Added:
-	- Adapted Compose Multiplatform & Material 3 callers to 1.13.0-rc01 (`ToolkitTooltipPosition`, top-level `ExposedDropdownMenu` with `matchAnchorWidth`, `ToggleButtonDefaults.shapesFor`, and `SliderState` in `ColorSlideBar`)
-	- Added Batch 6 SDUI expressive, date/time & media nodes: `FloatingToolbarNode`, `FabNode`, `FabMenuNode`, `SideSheetNode`, `DatePickerNode`, `TimePickerNode`, `ImageCompareNode`, and `MediaPlayerNode` with DSL builders and Pre-Composition AST sanitization
-	- Added host `ToolkitFabMenu`, `ToolkitImageCompare`, `ToolkitMediaPlayer`, Material 3 `DatePicker` / `TimePicker`, `HorizontalFloatingToolbar` in `FlowFloatingAppBar` and `BoardNodeRenderer`, and restrained `MaterialShapes` accents
-	- Showcased all Batch 6 components in `completeExample`
-------------------------------------------------------------------------
-Version: 4.1.0-alpha05
-Date: 23-11-2026
-Added:
-	- Added Compose Material 3 Adaptive dependencies (`adaptive`, `adaptive-layout`, `adaptive-navigation`, `material3-adaptive-navigation-suite`)
-	- Migrated AppScaffold and NavigationSidebar to WindowSizeClass-driven adaptive navigation (`NavigationSuiteScaffold` with `WideNavigationRailCollapsed` / `WideNavigationRailExpanded` / `ShortNavigationBarCompact`) with `24.dp` margins and `TooltipBox` toggle
-	- Adopted Material 3 adaptive multi-pane scaffolds (`NavigableListDetailPaneScaffold` / `NavigableSupportingPaneScaffold`), `VerticalDragHandle` + `rememberPaneExpansionState`, `24.dp` partition spacers, `680.dp` form/prose max width, and `AppBarRow` / `TopAppBar(subtitle = ...)` across SettingsScreen, PluginManagerView, PluginRepoView, InteractiveToolsScreen, and FlowManagerView
-------------------------------------------------------------------------
-Version: 4.1.0-alpha04
-Date: 23-11-2026
-Added:
-	- Added Batch 4 SDUI workflow & picker components: TreeViewNode, FilePickerNode, ColorPickerNode, BreadcrumbsNode, PaginationNode, StepperNode, MenuNode, and scroll anchoring (`scrollToIndex`, `scrollToEdge`, `scrollRevision`) on ScrollableColumnNode and GridNode
 	- Added UiEvent.TreeNodeToggled, UiEvent.PageChanged, UiEvent.FilesPicked (with DynamicHostFileSystem access grants), and UiEvent.ColorChanged
-	- Standardized reusable host UI components (`ToolkitTreeView`, `ToolkitSearchBar`, `ToolkitAccordion`, `ToolkitConfirmDialog`, `ToolkitSideSheet`, `ToolkitStatusBadge`, `ToolkitEmptyState`) and added M3 `ToolkitTooltipBox`
-	- Migrated legacy TooltipArea and deprecated string Modifier.tooltip call sites across flow editor and plugin views to Material 3 TooltipBox
-------------------------------------------------------------------------
-Version: 4.1.0-alpha03
-Date: 23-11-2026
-Added:
-	- Added reusable ToolkitDataTable desktop component with sortable column headers, fixed/weighted column widths, keyboard row navigation, sticky header, and bidirectional scrollbars
-	- Added Batch 3 SDUI structured data & rich control nodes: TableNode, FlowRowNode, KeyValueListNode, MarkdownTextNode, MultiSelectDropdownNode, and RangeSliderNode
-	- Added UiEvent.TableSorted, UiEvent.RangeChanged, and UiEvent.MultiOptionSelected with Pre-Composition AST sanitization
-	- Showcased structured data tables, wrapping FlowRow tags, metadata KeyValueList, Markdown release notes, MultiSelectDropdown, and RangeSlider in completeExample
-------------------------------------------------------------------------
-Version: 4.1.0-alpha02
-Date: 23-11-2026
-Added:
-	- Upgraded host AppTheme to MaterialExpressiveTheme with MotionScheme.expressive() (and StandardMotionScope override), 8-step Shapes, and Dual Baseline/Emphasized Desktop Typography
-	- Replaced duration-based tween animations with MotionScheme spring tokens across navigation sidebar, scaffold, cards, settings items, flow port sections, and job cards
 	- Added NormalizedMorphShape, ToolkitSplitButton (SplitButtonLayout), ToolkitConnectedToggleGroup, ToolkitLoadingIndicator (morphing LoadingIndicator / ContainedLoadingIndicator), and ToolkitLinearProgressIndicator / ToolkitCircularProgressIndicator (wavy indicators)
-	- Added SDUI ProgressBarStyle (STANDARD, WAVY, MORPHING_INDICATOR, CONTAINED_INDICATOR) and LoadingIndicatorNode
-------------------------------------------------------------------------
-Version: 4.1.0-alpha01
-Date: 23-11-2026
-Added:
-	- Bumped application version to the 4.1.0-alpha01 release cycle with SemVer pre-release support in version comparisons and update detection
 	- SDUI universal modifier enhancements: ShapeRole (`cornerRadius`), native desktop tooltips (`UiModifier.tooltip`), and right-click context menus (`UiModifier.contextMenu`)
 	- Enhanced TextNode (`selectable`, `maxLines`, `overflowEllipsis`) and ImageNode (`zoomable` lightbox viewer)
 	- New high-priority SDUI nodes: RadioGroupNode, NumberInputNode, SearchBarNode, AccordionNode, and CodeBlockNode
+	- Added SDUI ProgressBarStyle (STANDARD, WAVY, MORPHING_INDICATOR, CONTAINED_INDICATOR) and LoadingIndicatorNode
+	- Added SDUI reusable ToolkitDataTable desktop component with sortable column headers, fixed/weighted column widths, keyboard row navigation, sticky header, and bidirectional scrollbars
+	- Added SDUI structured data & rich control nodes: TableNode, FlowRowNode, KeyValueListNode, MarkdownTextNode, MultiSelectDropdownNode, and RangeSliderNode
+	- Added SDUI workflow & picker components: TreeViewNode, FilePickerNode, ColorPickerNode, BreadcrumbsNode, PaginationNode, StepperNode, MenuNode, and scroll anchoring (`scrollToIndex`, `scrollToEdge`, `scrollRevision`) on ScrollableColumnNode and GridNode
+	- Added SDUI expressive, date/time & media nodes: `FloatingToolbarNode`, `FabNode`, `FabMenuNode`, `SideSheetNode`, `DatePickerNode`, `TimePickerNode`, `ImageCompareNode`, and `MediaPlayerNode` with DSL builders and Pre-Composition AST sanitization
+	- Added UiEvent.TableSorted, UiEvent.RangeChanged, and UiEvent.MultiOptionSelected with Pre-Composition AST sanitization
+	- Added host `ToolkitFabMenu`, `ToolkitImageCompare`, `ToolkitMediaPlayer`, Material 3 `DatePicker` / `TimePicker`, `HorizontalFloatingToolbar` in `FlowFloatingAppBar` and `BoardNodeRenderer`, and restrained `MaterialShapes` accents
+Changes:
+	- Replaced duration-based tween animations with MotionScheme spring tokens across navigation sidebar, scaffold, cards, settings items, flow port sections, and job cards
+	- Upgraded host AppTheme to MaterialExpressiveTheme with MotionScheme.expressive() (and StandardMotionScope override), 8-step Shapes, and Dual Baseline/Emphasized Desktop Typography
+	- Migrated legacy TooltipArea and deprecated string Modifier.tooltip call sites across flow editor and plugin views to Material 3 TooltipBox
+	- Standardized reusable host UI components (`ToolkitTreeView`, `ToolkitSearchBar`, `ToolkitAccordion`, `ToolkitConfirmDialog`, `ToolkitSideSheet`, `ToolkitStatusBadge`, `ToolkitEmptyState`) and added M3 `ToolkitTooltipBox`
+	- Adopted Material 3 adaptive multi-pane scaffolds (`NavigableListDetailPaneScaffold` / `NavigableSupportingPaneScaffold`), `VerticalDragHandle` + `rememberPaneExpansionState`, `24.dp` partition spacers, `680.dp` form/prose max width, and `AppBarRow` / `TopAppBar(subtitle = ...)` across SettingsScreen, PluginManagerView, PluginRepoView, InteractiveToolsScreen, and FlowManagerView
+	- Migrated AppScaffold and NavigationSidebar to WindowSizeClass-driven adaptive navigation (`NavigationSuiteScaffold` with `WideNavigationRailCollapsed` / `WideNavigationRailExpanded` / `ShortNavigationBarCompact`) with `24.dp` margins and `TooltipBox` toggle
 ------------------------------------------------------------------------
 Version: 4.0.0
 Date: 16-11-2026
