@@ -1,6 +1,7 @@
 Version: 4.1.0
 Date: 30-11-2026
 Added:
+	- Multiple theme generators
 	- Added UiEvent.TreeNodeToggled, UiEvent.PageChanged, UiEvent.FilesPicked (with DynamicHostFileSystem access grants), and UiEvent.ColorChanged
 	- Added NormalizedMorphShape, ToolkitSplitButton (SplitButtonLayout), ToolkitConnectedToggleGroup, ToolkitLoadingIndicator (morphing LoadingIndicator / ContainedLoadingIndicator), and ToolkitLinearProgressIndicator / ToolkitCircularProgressIndicator (wavy indicators)
 	- SDUI universal modifier enhancements: ShapeRole (`cornerRadius`), native desktop tooltips (`UiModifier.tooltip`), and right-click context menus (`UiModifier.contextMenu`)
@@ -20,6 +21,7 @@ Changes:
 	- Standardized reusable host UI components (`ToolkitTreeView`, `ToolkitSearchBar`, `ToolkitAccordion`, `ToolkitConfirmDialog`, `ToolkitSideSheet`, `ToolkitStatusBadge`, `ToolkitEmptyState`) and added M3 `ToolkitTooltipBox`
 	- Adopted Material 3 adaptive multi-pane scaffolds (`NavigableListDetailPaneScaffold` / `NavigableSupportingPaneScaffold`), `VerticalDragHandle` + `rememberPaneExpansionState`, `24.dp` partition spacers, `680.dp` form/prose max width, and `AppBarRow` / `TopAppBar(subtitle = ...)` across SettingsScreen, PluginManagerView, PluginRepoView, InteractiveToolsScreen, and FlowManagerView
 	- Migrated AppScaffold and NavigationSidebar to WindowSizeClass-driven adaptive navigation (`NavigationSuiteScaffold` with `WideNavigationRailCollapsed` / `WideNavigationRailExpanded` / `ShortNavigationBarCompact`) with `24.dp` margins and `TooltipBox` toggle
+	- HCT calculations being off in ColorPicker
 ------------------------------------------------------------------------
 Version: 4.0.0
 Date: 16-11-2026

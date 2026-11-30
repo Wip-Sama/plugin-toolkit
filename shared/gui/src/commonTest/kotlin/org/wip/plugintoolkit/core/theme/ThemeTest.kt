@@ -172,12 +172,20 @@ class ThemeTest {
     }
 
     @Test
-    fun testAppearanceSettingsUseAccentInTheme() {
+    fun testAppearanceSettingsPaletteStyle() {
         val defaultSettings = org.wip.plugintoolkit.features.settings.model.AppearanceSettings()
-        kotlin.test.assertFalse(defaultSettings.useAccentInTheme)
+        assertEquals(
+            org.wip.plugintoolkit.features.settings.model.ThemePaletteStyle.Standard,
+            defaultSettings.paletteStyle
+        )
 
-        val updated = defaultSettings.copy(useAccentInTheme = true)
-        assertTrue(updated.useAccentInTheme)
+        val updated = defaultSettings.copy(
+            paletteStyle = org.wip.plugintoolkit.features.settings.model.ThemePaletteStyle.Expressive
+        )
+        assertEquals(
+            org.wip.plugintoolkit.features.settings.model.ThemePaletteStyle.Expressive,
+            updated.paletteStyle
+        )
     }
 
     @Test

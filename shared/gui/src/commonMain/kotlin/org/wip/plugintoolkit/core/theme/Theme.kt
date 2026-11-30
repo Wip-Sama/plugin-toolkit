@@ -523,11 +523,12 @@ fun AppTheme(
 
     val isAmoled = appearance.theme == AppTheme.Amoled
 
-    val colorScheme = if (appearance.useAccentInTheme) {
-        ColorEngine.createExpressiveScheme(seedColor, isDark = darkTheme, isAmoled = isAmoled)
-    } else {
-        ColorEngine.createStandardScheme(seedColor, isDark = darkTheme, isAmoled = isAmoled)
-    }
+    val colorScheme = ColorEngine.createSchemeForStyle(
+        seedColor = seedColor,
+        isDark = darkTheme,
+        isAmoled = isAmoled,
+        paletteStyle = appearance.paletteStyle
+    )
 
     CompositionLocalProvider(
         LocalSpacing provides Spacing(),

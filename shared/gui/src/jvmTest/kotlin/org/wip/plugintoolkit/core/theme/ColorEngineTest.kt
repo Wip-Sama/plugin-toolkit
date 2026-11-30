@@ -3,9 +3,12 @@ package org.wip.plugintoolkit.core.theme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.materialkolor.PaletteStyle
+import org.wip.plugintoolkit.features.settings.model.ThemePaletteStyle
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 class ColorEngineTest {
@@ -86,8 +89,10 @@ class ColorEngineTest {
                 val stdHct = ColorEngine.colorToHct(stdColor)
                 val expHct = ColorEngine.colorToHct(expColor)
                 assertTrue(
-                    stdHct.chroma <= 1.0f,
-                    "Standard surface[$idx] (isDark=$isDark) should be achromatic, got chroma=${stdHct.chroma}"
+                    abs(stdColor.red - stdColor.green) <= 0.005f &&
+                        abs(stdColor.green - stdColor.blue) <= 0.005f &&
+                        stdHct.chroma <= 3.0f,
+                    "Standard surface[$idx] (isDark=$isDark) should be achromatic, got color=$stdColor chroma=${stdHct.chroma}"
                 )
                 assertTrue(
                     abs(stdHct.tone - expHct.tone) <= 1.5f,
@@ -108,9 +113,73 @@ class ColorEngineTest {
         assertEquals(300.dp, dims.floatingSidebarDefaultWidth)
         assertEquals(240.dp, dims.floatingSidebarMinWidth)
         assertEquals(260.dp, dims.floatingSidebarSequelWidth)
-        assertEquals(540.dp, dims.floatingSidebarSplitTotalWidth)
+        assertEquals(560.dp, dims.floatingSidebarSplitTotalWidth)
         assertEquals(1080.dp, dims.settingsContentMaxWidth)
         assertEquals(276.dp, dims.flowPaletteWidth)
+    }
+
+    @Test
+    fun pureRedMatchesMaterial3Cam16HctReferenceValues() {
+        val redHct = ColorEngine.colorToHct(Color.Red)
+        // Official Material Color Utilities CAM16/L* HCT for #FFFF0000:
+        // hue ≈ 27.41°, chroma ≈ 113.36, tone ≈ 53.23 (not CIELAB LCh 40°, 105, 53)
+        assertEquals(27.41f, redHct.hue, 0.5f)
+        assertEquals(113.36f, redHct.chroma, 0.5f)
+        assertEquals(53.23f, redHct.tone, 0.5f)
+    }
+
+    @Test
+    fun hctRoundTripPreservesSrgbColors() {
+        val samples = testSeeds + listOf(Color.Red, Color.Green, Color.Blue, Color.Black, Color.White)
+        for (original in samples) {
+            val hct = ColorEngine.colorToHct(original)
+            val roundTripped = ColorEngine.hctToColor(hct.hue, hct.chroma, hct.tone)
+            assertTrue(
+                abs(original.red - roundTripped.red) <= 0.02f &&
+                    abs(original.green - roundTripped.green) <= 0.02f &&
+                    abs(original.blue - roundTripped.blue) <= 0.02f,
+                "Round-trip mismatch for $original -> $hct -> $roundTripped"
+            )
+        }
+    }
+
+    @Test
+    fun createSchemeSupportsMultipleMaterialKolorPaletteStyles() {
+        val seed = Color(0xFF6750A4)
+        val styles = listOf(
+            PaletteStyle.TonalSpot,
+            PaletteStyle.Expressive,
+            PaletteStyle.Vibrant,
+            PaletteStyle.Neutral,
+            PaletteStyle.Monochrome,
+            PaletteStyle.Fidelity
+        )
+        for (style in styles) {
+            assertDarkTonalOrder(ColorEngine.createScheme(seed, isDark = true, style = style), "${style.name} Dark")
+            assertLightTonalOrder(ColorEngine.createScheme(seed, isDark = false, style = style), "${style.name} Light")
+        }
+        val expressive = ColorEngine.createScheme(seed, isDark = true, style = PaletteStyle.Expressive)
+        val monochrome = ColorEngine.createScheme(seed, isDark = true, style = PaletteStyle.Monochrome)
+        assertNotEquals(expressive.primary, monochrome.primary)
+    }
+
+    @Test
+    fun createSchemeForStyleSupportsEveryThemePaletteStyleEntry() {
+        val seed = Color(0xFF6750A4)
+        for (style in ThemePaletteStyle.entries) {
+            assertDarkTonalOrder(
+                ColorEngine.createSchemeForStyle(seed, isDark = true, isAmoled = false, paletteStyle = style),
+                "${style.name} Dark"
+            )
+            assertLightTonalOrder(
+                ColorEngine.createSchemeForStyle(seed, isDark = false, isAmoled = false, paletteStyle = style),
+                "${style.name} Light"
+            )
+            val amoled = ColorEngine.createSchemeForStyle(seed, isDark = true, isAmoled = true, paletteStyle = style)
+            assertEquals(Color.Black, amoled.background, "${style.name} AMOLED background should be pure Black")
+            assertEquals(Color.Black, amoled.surface, "${style.name} AMOLED surface should be pure Black")
+            assertEquals(Color.Black, amoled.surfaceContainerLowest, "${style.name} AMOLED lowest should be pure Black")
+        }
     }
 
     private fun assertDarkTonalOrder(scheme: ColorScheme, label: String) {

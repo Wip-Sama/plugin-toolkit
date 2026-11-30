@@ -32,6 +32,7 @@ turbine = "1.2.1"
 clikt = "5.2.1"
 kover = "0.9.11"
 coil = "3.6.3"
+material-kolor = "6.1.0"
 
 
 [libraries]
@@ -98,6 +99,9 @@ filekit-coil = { module = "io.github.vinceglb:filekit-coil", version.ref = "file
 
 # Coil
 coil-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coil" }
+
+# MaterialKolor
+material-kolor = { module = "com.materialkolor:material-kolor-material3", version.ref = "material-kolor" }
 
 # Development / Tooling
 ksp-api = { module = "com.google.devtools.ksp:symbol-processing-api", version.ref = "ksp" }
