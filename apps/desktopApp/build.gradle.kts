@@ -19,6 +19,7 @@ plugins {
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.compose.hot.reload)
     alias(libs.plugins.buildkonfig)
+    alias(libs.plugins.kover)
 }
 
 kotlin {

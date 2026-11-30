@@ -20,6 +20,7 @@ import org.wip.plugintoolkit.features.settings.model.AppearanceSettings
 import org.wip.plugintoolkit.features.settings.model.GeneralSettings
 import org.wip.plugintoolkit.features.settings.model.LocalizationSettings
 import org.wip.plugintoolkit.features.settings.model.SidebarStartMode
+import org.wip.plugintoolkit.features.settings.model.ThemePaletteStyle
 import org.wip.plugintoolkit.features.settings.ui.ScalingControl
 import org.wip.plugintoolkit.features.settings.ui.SettingNavKey
 import org.wip.plugintoolkit.features.settings.utils.SettingText
@@ -65,12 +66,28 @@ fun SettingsRegistryBuilder.appearanceDefinitions() {
             )
 
             bindGroup(AppSettings::appearance, { copy(appearance = it) }) {
-                switch(
-                    AppearanceSettings::useAccentInTheme,
-                    Res.string.setting_use_accent_in_theme,
+                dropdown(
+                    AppearanceSettings::paletteStyle,
+                    Res.string.setting_palette_style,
                     Icons.Default.Palette,
-                    subtitle = SettingText.Resource(Res.string.setting_use_accent_in_theme_subtitle)
-                ) { copy(useAccentInTheme = it) }
+                    options = ThemePaletteStyle.entries,
+                    subtitle = SettingText.Resource(Res.string.setting_palette_style_subtitle),
+                    labelProvider = { style ->
+                        when (style) {
+                            ThemePaletteStyle.Standard -> stringResource(Res.string.palette_style_standard)
+                            ThemePaletteStyle.TonalSpot -> stringResource(Res.string.palette_style_tonal_spot)
+                            ThemePaletteStyle.Expressive -> stringResource(Res.string.palette_style_expressive)
+                            ThemePaletteStyle.Vibrant -> stringResource(Res.string.palette_style_vibrant)
+                            ThemePaletteStyle.Neutral -> stringResource(Res.string.palette_style_neutral)
+                            ThemePaletteStyle.Monochrome -> stringResource(Res.string.palette_style_monochrome)
+                            ThemePaletteStyle.Fidelity -> stringResource(Res.string.palette_style_fidelity)
+                            ThemePaletteStyle.Content -> stringResource(Res.string.palette_style_content)
+                            ThemePaletteStyle.Rainbow -> stringResource(Res.string.palette_style_rainbow)
+                            ThemePaletteStyle.FruitSalad -> stringResource(Res.string.palette_style_fruit_salad)
+                            ThemePaletteStyle.Cmf -> stringResource(Res.string.palette_style_cmf)
+                        }
+                    }
+                ) { copy(paletteStyle = it) }
 
                 switch(
                     AppearanceSettings::useCustomTitleBar,

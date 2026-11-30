@@ -231,7 +231,7 @@ fun ColorPickerDialog(
             hsvValue = 0f
         }
         val newHct = ColorEngine.colorToHct(newColor)
-        hctHue = hslHue
+        hctHue = if (newHct.chroma > 1f) newHct.hue else hslHue
         hctChroma = newHct.chroma
         hctTone = newHct.tone
     }
@@ -240,10 +240,12 @@ fun ColorPickerDialog(
         hctHue = ((h % 360f) + 360f) % 360f
         hctChroma = c.coerceAtLeast(0f)
         hctTone = t.coerceIn(0f, 100f)
-        currentHue = hctHue
         val newColor = ColorEngine.hctToColor(hctHue, hctChroma, hctTone).copy(alpha = color.alpha)
         color = newColor
         val newHsv = ColorPickerHelper.colorToHsv(newColor)
+        if (newHsv.saturation > 0.01f && newHsv.value > 0.01f) {
+            currentHue = newHsv.hue
+        }
         if (newHsv.value > 0.01f) {
             hsvSaturation = newHsv.saturation
             hsvValue = newHsv.value
@@ -251,7 +253,9 @@ fun ColorPickerDialog(
             hsvValue = 0f
         }
         val newHsl = ColorPickerHelper.colorToHsl(newColor)
-        hslHue = hctHue
+        if (newHsl.saturation > 0.01f && newHsl.lightness > 0.01f && newHsl.lightness < 0.99f) {
+            hslHue = newHsl.hue
+        }
         hslSaturation = newHsl.saturation
         hslLightness = newHsl.lightness
     }
@@ -412,6 +416,11 @@ fun ColorPickerDialog(
 
                         // Hue Slider (Circle, Ring, Simple replace the hue slider since they are themselves hue selectors)
                         if (showHueSlider) {
+                            val hctHueGradient = remember {
+                                (0..360 step 30).map { deg ->
+                                    ColorEngine.hctToColor(deg.toFloat(), 80f, 55f)
+                                }
+                            }
                             ColorSlideBar(
                                 value = activeHue / 360f,
                                 onValueChange = { progress ->
@@ -426,12 +435,12 @@ fun ColorPickerDialog(
                                         else -> {
                                             currentHue = newHue
                                             hslHue = newHue
-                                            hctHue = newHue
                                             val newColor = ColorPickerHelper.hsvToColor(
                                                 HsvColor(newHue, hsvSaturation, hsvValue, color.alpha)
                                             )
                                             color = newColor
                                             val newHct = ColorEngine.colorToHct(newColor)
+                                            hctHue = if (newHct.chroma > 1f) newHct.hue else newHue
                                             hctChroma = newHct.chroma
                                             hctTone = newHct.tone
                                             val newHsl = ColorPickerHelper.colorToHsl(newColor)
@@ -440,7 +449,7 @@ fun ColorPickerDialog(
                                         }
                                     }
                                 },
-                                colors = Colors.gradientColors,
+                                colors = if (selectedFormat == FORMAT_HCT) hctHueGradient else Colors.gradientColors,
                                 modifier = Modifier
                                     .testTag("color_picker_slider_hue")
                                     .tooltip(Res.string.color_picker_tooltip_slider_hue, delay = 1.seconds)

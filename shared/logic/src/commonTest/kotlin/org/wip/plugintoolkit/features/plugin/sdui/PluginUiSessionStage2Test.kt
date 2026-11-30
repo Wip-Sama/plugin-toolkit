@@ -1,14 +1,13 @@
 package org.wip.plugintoolkit.features.plugin.sdui
 
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
@@ -53,6 +52,7 @@ private const val LARGE_TREE_ITEM_COUNT = 1600
  * and [PluginUiSessionManager] extensions (lossless [UiEvent.ItemsReordered] lane, host file/dir
  * picker grants via [TrackingHostFileSystem], and cross-tool navigation emission).
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class PluginUiSessionStage2Test {
 
     private lateinit var tempRootDir: File
@@ -164,8 +164,10 @@ class PluginUiSessionStage2Test {
                 }
             }
 
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            val manager = PluginUiSessionManager(appScope = scope, dispatcher = Dispatchers.Default)
+            val manager = PluginUiSessionManager(
+                appScope = this,
+                dispatcher = UnconfinedTestDispatcher(testScheduler)
+            )
 
             val receivedEvents = mutableListOf<UiEvent>()
             var pickedSingleResult: String? = null
@@ -194,7 +196,8 @@ class PluginUiSessionStage2Test {
                     }
             }
 
-            val navDeferred = async { manager.navigationRequests.first() }
+            // Subscribe eagerly before starting the session so the replay=0 navigation SharedFlow emission is never missed
+            val navDeferred = async(start = CoroutineStart.UNDISPATCHED) { manager.navigationRequests.first() }
             val handle = manager.startSession(
                 pluginId = "test.uploader",
                 capabilityName = "chapterPublisher",
@@ -203,12 +206,7 @@ class PluginUiSessionStage2Test {
                 hostBridge = hostBridge
             )
 
-            // Wait for session initialization and bridge calls
-            var attempts = 0
-            while (savedFilePath == null && attempts < 100) {
-                delay(20)
-                attempts++
-            }
+            advanceUntilIdle()
 
             val navRequest = navDeferred.await()
             assertEquals("test.uploader", navRequest.pluginId)
@@ -236,6 +234,7 @@ class PluginUiSessionStage2Test {
             handle.dispatchEvent(
                 UiEvent.ItemsReordered("grid_pages", listOf("p3", "p2", "p1"), fromIndex = 0, toIndex = 1)
             )
+            advanceUntilIdle()
 
             val result = handle.completionDeferred.await()
             assertIs<ExecutionResult.Success>(result)
@@ -243,8 +242,6 @@ class PluginUiSessionStage2Test {
             assertEquals(3, reorderedEvents.size)
             assertEquals(listOf("p3", "p2", "p1"), reorderedEvents.last().itemIds)
             assertTrue(tracker.bytesRead >= 1L)
-
-            scope.cancel()
         }
 
     @Test
@@ -258,8 +255,10 @@ class PluginUiSessionStage2Test {
             tracker = tracker
         )
         val context = createStage2TestContext(trackingHostFs)
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val manager = PluginUiSessionManager(appScope = scope, dispatcher = Dispatchers.Default)
+        val manager = PluginUiSessionManager(
+            appScope = this,
+            dispatcher = UnconfinedTestDispatcher(testScheduler)
+        )
 
         val receivedEvents = mutableListOf<UiEvent>()
         val processor = object : InteractiveUiProcessor {
@@ -281,6 +280,7 @@ class PluginUiSessionStage2Test {
             context = context,
             processor = processor
         )
+        advanceUntilIdle()
 
         handle.dispatchEvent(
             UiEvent.FilesDropped(
@@ -296,6 +296,7 @@ class PluginUiSessionStage2Test {
                 key = UiShortcut.KEY_DELETE
             )
         )
+        advanceUntilIdle()
 
         val completion = handle.completionDeferred.await()
         assertIs<ExecutionResult.Success>(completion)
@@ -306,8 +307,6 @@ class PluginUiSessionStage2Test {
         val shortcutEvent = receivedEvents.filterIsInstance<UiEvent.ShortcutTriggered>().single()
         assertEquals(UiShortcut.KEY_DELETE, shortcutEvent.key)
         assertEquals("remove_selected_page", shortcutEvent.action)
-
-        scope.cancel()
     }
 
     private fun createStage2TestContext(hostFileSystem: HostFileSystem): PluginContext = object : PluginContext {

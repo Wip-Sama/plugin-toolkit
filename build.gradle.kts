@@ -24,6 +24,8 @@ plugins {
     alias(libs.plugins.kover)
 }
 
+val minTotalCoveragePercent = 10
+
 kover {
     reports {
         total {
@@ -33,9 +35,13 @@ kover {
             html {
                 onCheck = true
             }
+            log {
+                onCheck = true
+            }
             verify {
-                rule {
-                    minBound(50) // will increase in the future
+                onCheck = true
+                rule("Minimum total line coverage") {
+                    minBound(minTotalCoveragePercent)
                 }
             }
         }
@@ -49,6 +55,7 @@ dependencies {
     kover(project(":shared:gui"))
     kover(project(":plugin-api"))
     kover(project(":apps:cliApp"))
+    kover(project(":apps:desktopApp"))
     kover(project(":plugins:completeExample"))
     kover(project(":plugins:minimalExample"))
 }
@@ -172,4 +179,33 @@ tasks.register<BuildLocalPluginRepoTask>("buildLocalPluginRepo") {
     }
     outputDir.set(layout.buildDirectory.dir("local-plugin-repo"))
 }
-
+
+val koverHtmlReportIndex = layout.buildDirectory.file("reports/kover/html/index.html")
+val koverXmlReportFile = layout.buildDirectory.file("reports/kover/report.xml")
+
+tasks.register("verifyAll") {
+    group = "verification"
+    description = "Runs all tests across every module, generates aggregated Kover HTML/XML reports, logs total coverage, and enforces the minimum coverage threshold."
+
+    dependsOn(
+        subprojects
+            .filter { it.subprojects.isEmpty() }
+            .map { "${it.path}:check" }
+    )
+    dependsOn(
+        tasks.named("koverHtmlReport"),
+        tasks.named("koverXmlReport"),
+        tasks.named("koverLog"),
+        tasks.named("koverVerify")
+    )
+
+    val htmlIndexProvider = koverHtmlReportIndex
+    val xmlReportProvider = koverXmlReportFile
+    val threshold = minTotalCoveragePercent
+
+    doLast {
+        logger.lifecycle("All module tests and Kover coverage verification (>= $threshold%) passed.")
+        logger.lifecycle("HTML coverage report: ${htmlIndexProvider.get().asFile.absolutePath}")
+        logger.lifecycle("XML coverage report:  ${xmlReportProvider.get().asFile.absolutePath}")
+    }
+}

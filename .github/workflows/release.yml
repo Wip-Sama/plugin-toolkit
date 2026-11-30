@@ -1,17 +1,54 @@
-name: Build and Release
+name: CD - Release & Deploy
 
 on:
   push:
     branches:
       - master
+  workflow_dispatch:
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
+
+concurrency:
+  group: release-master
+  cancel-in-progress: false
 
 jobs:
+  verify:
+    name: Verify Tests & Coverage
+    runs-on: windows-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Release Script Tests
+        run: python -m unittest discover -s scripts -p "test_*.py" -v
+
+      - name: Run All Tests & Verify Coverage Threshold
+        run: ./gradlew verifyAll --console=plain
+
+      - name: Upload Kover Coverage Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-kover-coverage-report
+          path: |
+            build/reports/kover/html
+            build/reports/kover/report.xml
+          if-no-files-found: warn
+
   build:
-    name: Build and Release
+    name: Build Distributions (${{ matrix.os }})
+    needs: verify
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
@@ -29,19 +66,10 @@ jobs:
           distribution: 'temurin'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v3
-
-      - name: Run Unit Tests
-        run: ./gradlew check
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Build Release Distribution
-        run: ./gradlew :apps:desktopApp:packageDistributionForCurrentOS :apps:desktopApp:packageUberJarForCurrentOS :apps:desktopApp:packagePortableZip :apps:cliApp:distZip :apps:cliApp:distTar
-
-      - name: Publish Plugin API
-        run: ./gradlew :plugin-api:publish
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        continue-on-error: true
+        run: ./gradlew :apps:desktopApp:packageDistributionForCurrentOS :apps:desktopApp:packageUberJarForCurrentOS :apps:desktopApp:packagePortableZip :apps:cliApp:distZip :apps:cliApp:distTar --console=plain
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
@@ -67,10 +95,38 @@ jobs:
             apps/cliApp/build/distributions/*.tar.gz
           if-no-files-found: warn
 
-  release:
-    name: Create Release
+  publish-api:
+    name: Publish Plugin API
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Publish Plugin API
+        run: ./gradlew :plugin-api:publish --console=plain
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        continue-on-error: true
+
+  release:
+    name: Create GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -78,12 +134,12 @@ jobs:
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
+          pattern: artifacts-*
           path: all-artifacts
 
       - name: Get Version
         id: get_version
         run: |
-          # Read version from libs.versions.toml using a simple grep/sed
           VERSION=$(grep 'app =' gradle/libs.versions.toml | cut -d'"' -f2)
           echo "VERSION=$VERSION" >> $GITHUB_ENV
           echo "version=$VERSION" >> $GITHUB_OUTPUT
@@ -114,3 +170,12 @@ jobs:
             all-artifacts/**/*.tar.gz
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  deploy-docs:
+    name: Deploy Dokka Docs
+    needs: [release, publish-api]
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/deploy-docs.yml

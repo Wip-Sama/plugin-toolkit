@@ -48,6 +48,27 @@ enum class OrthogonalStepMode {
 }
 
 /**
+ * Material 3 dynamic palette style options for theme color generation.
+ *
+ * [Standard] keeps neutral surfaces achromatic while applying the accent color to primary roles;
+ * all other entries map 1:1 to MaterialKolor's `PaletteStyle` variants.
+ */
+@Serializable
+enum class ThemePaletteStyle {
+    Standard,
+    TonalSpot,
+    Expressive,
+    Vibrant,
+    Neutral,
+    Monochrome,
+    Fidelity,
+    Content,
+    Rainbow,
+    FruitSalad,
+    Cmf
+}
+
+/**
  * Visual styling and theme configuration options.
  */
 @Serializable
@@ -55,7 +76,7 @@ data class AppearanceSettings(
     val theme: AppTheme = AppTheme.System,
     val accentColor: Long = 0xFF6200EE, // Default purple
     val followSystemAccent: Boolean = true,
-    val useAccentInTheme: Boolean = false,
+    val paletteStyle: ThemePaletteStyle = ThemePaletteStyle.Standard,
     val sidebarStartMode: SidebarStartMode = SidebarStartMode.Remember,
     val isSidebarCollapsed: Boolean = false,
     val compactPanelsByDefault: Boolean = false,

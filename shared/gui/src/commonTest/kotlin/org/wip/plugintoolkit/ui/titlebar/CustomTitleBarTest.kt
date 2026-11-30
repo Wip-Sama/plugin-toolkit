@@ -5,6 +5,7 @@ import org.wip.plugintoolkit.features.settings.definitions.appearanceDefinitions
 import org.wip.plugintoolkit.features.settings.model.AppSettings
 import org.wip.plugintoolkit.features.settings.model.AppearanceSettings
 import org.wip.plugintoolkit.features.settings.model.SettingDefinition
+import org.wip.plugintoolkit.features.settings.model.ThemePaletteStyle
 import org.wip.plugintoolkit.features.settings.utils.SettingsRegistry
 import org.wip.plugintoolkit.features.settings.utils.build
 import kotlin.test.Test
@@ -36,10 +37,24 @@ class CustomTitleBarTest {
         val decodedDisabled = json.decodeFromString(AppearanceSettings.serializer(), encodedDisabled)
         assertFalse(decodedDisabled.useCustomTitleBar)
 
-        // Test backward compatibility (JSON missing useCustomTitleBar key)
+        // Test backward compatibility (JSON missing useCustomTitleBar and using legacy useAccentInTheme key)
         val legacyJson = """{"theme":"System","accentColor":6422766,"followSystemAccent":true,"useAccentInTheme":false}"""
         val decodedLegacy = json.decodeFromString(AppearanceSettings.serializer(), legacyJson)
         assertTrue(decodedLegacy.useCustomTitleBar, "Missing key should fallback to default true")
+        assertEquals(ThemePaletteStyle.Standard, decodedLegacy.paletteStyle, "Legacy JSON should fallback to Standard paletteStyle")
+    }
+
+    @Test
+    fun testPaletteStyleDropdownSettingRegistration() {
+        val registry = SettingsRegistry.build {
+            appearanceDefinitions()
+        }
+
+        val definitions = registry.definitions.value
+        val paletteSetting = definitions.find { it.id == "appearance.paletteStyle" }
+        assertNotNull(paletteSetting, "Setting 'appearance.paletteStyle' should be registered")
+        assertTrue(paletteSetting is SettingDefinition.DropdownSetting<*>)
+        assertEquals(ThemePaletteStyle.entries, paletteSetting.options)
     }
 
     @Test
