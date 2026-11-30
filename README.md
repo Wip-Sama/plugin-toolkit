@@ -99,3 +99,37 @@ The internal job execution engine (`FlowEngine` and `JobWorker`) enforces strict
 - **Resource Starvation Prevention**: All 3rd-party plugin invocations run in isolated `Dispatchers.IO` threads.
 - **Recursion Depth Limits**: Deep subflow execution limits stack frame depth to prevent JVM StackOverflow.
 - **Configurable Capabilities Policies**: Transient network execution failures in plugins automatically back off and retry up to `maxRetries` (configurable in app settings) with strict execution timeouts.
+
+---
+
+## Testing, Coverage & CI/CD
+
+### Running All Tests & Coverage Locally
+
+Run every module's test suite, generate merged Kover HTML/XML coverage reports, print the total line coverage, and verify the minimum coverage threshold (`10%`) with a single command:
+- **Windows:**
+  ```shell
+  .\gradlew.bat verifyAll
+  ```
+- **macOS / Linux:**
+  ```shell
+  ./gradlew verifyAll
+  ```
+
+Generated reports are written to:
+- **HTML report:** `build/reports/kover/html/index.html`
+- **XML report:** `build/reports/kover/report.xml`
+
+To run the release helper script unit tests:
+```shell
+python -m unittest discover -s scripts -p "test_*.py" -v
+```
+
+### CI / CD Workflows
+
+- **CI (`.github/workflows/ci.yml`)**: Runs on all non-`master` branch pushes (`dev`, feature branches, etc.) and on pull requests targeting `master` or `dev`. Executes Python script tests and `./gradlew verifyAll` (tests + Kover coverage threshold) and uploads the coverage report.
+- **CD (`.github/workflows/release.yml`)**: Runs on pushes to `master` (or manual dispatch) in strictly gated stages:
+  1. `verify` — runs script tests and `./gradlew verifyAll` (including the minimum coverage gate).
+  2. `build` — packages Desktop and CLI distributions only if `verify` passes.
+  3. `release` & `publish-api` — creates the GitHub Release and publishes `:plugin-api` only if `build` passes.
+  4. `deploy-docs` — invokes `.github/workflows/deploy-docs.yml` to build and deploy Dokka API docs to GitHub Pages only after the release succeeds.

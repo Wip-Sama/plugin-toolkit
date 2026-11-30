@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches-ignore:
+      - master
+  pull_request:
+    branches:
+      - master
+      - dev
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Test & Coverage
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Release Script Tests
+        run: python -m unittest discover -s scripts -p "test_*.py" -v
+
+      - name: Run All Tests & Verify Coverage
+        run: ./gradlew verifyAll --console=plain
+
+      - name: Publish Coverage Summary
+        if: always()
+        shell: python
+        run: |
+          import os
+          import xml.etree.ElementTree as ET
+
+          report_path = "build/reports/kover/report.xml"
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if not os.path.exists(report_path) or not summary_path:
+              print("Coverage XML report not found; skipping summary.")
+              raise SystemExit(0)
+
+          tree = ET.parse(report_path)
+          root = tree.getroot()
+          rows = []
+          for counter in root.findall("counter"):
+              ctype = counter.attrib.get("type", "")
+              missed = int(counter.attrib.get("missed", 0))
+              covered = int(counter.attrib.get("covered", 0))
+              total = missed + covered
+              pct = (covered / total * 100.0) if total > 0 else 0.0
+              rows.append(f"| {ctype} | {covered} | {missed} | {pct:.2f}% |")
+
+          with open(summary_path, "a", encoding="utf-8") as f:
+              f.write("## Kover Coverage Summary\n\n")
+              f.write("| Metric | Covered | Missed | Coverage |\n")
+              f.write("| --- | ---: | ---: | ---: |\n")
+              for row in rows:
+                  f.write(row + "\n")
+
+      - name: Upload Kover Coverage Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kover-coverage-report
+          path: |
+            build/reports/kover/html
+            build/reports/kover/report.xml
+          if-no-files-found: warn
+
+      - name: Upload Failed Test Reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failed-test-reports
+          path: "**/build/reports/tests/**"
+          if-no-files-found: ignore
