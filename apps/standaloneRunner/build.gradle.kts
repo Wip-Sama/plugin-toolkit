@@ -80,7 +80,7 @@ compose.desktop {
         mainClass = "org.wip.plugintoolkit.standalone.StandaloneMainKt"
 
         nativeDistributions {
-            targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb, TargetFormat.Exe, TargetFormat.AppImage)
+            targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb, TargetFormat.Exe)
             packageName = appName
             packageVersion = libs.versions.app.get().substringBefore("-")
             vendor = "Wip-Sama"
@@ -130,10 +130,7 @@ val packagePortableZip by tasks.registering(Zip::class) {
     group = "compose desktop"
     description = "Packages a portable zip distribution containing the standalone plugin application and a .portable marker file."
 
-    val createDistributableTask = tasks.matching {
-        it.name == "createReleaseDistributable" || it.name == "createDistributable" || it.name == "packageAppImage" || it.name == "packageReleaseAppImage"
-    }
-    dependsOn(createDistributableTask)
+    dependsOn(tasks.named("createDistributable"))
 
     val osName = System.getProperty("os.name", "").lowercase()
     val platformName = when {
@@ -148,9 +145,6 @@ val packagePortableZip by tasks.registering(Zip::class) {
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 
     from(layout.buildDirectory.dir("compose/binaries/main/app/$appName")) {
-        into(appName)
-    }
-    from(layout.buildDirectory.dir("compose/binaries/main-release/app/$appName")) {
         into(appName)
     }
 
