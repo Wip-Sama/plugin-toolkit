@@ -16,11 +16,17 @@
  *      (the OS modal move loop) on the JFrame. Full native Aero Snap (top-edge
  *      maximize, side-edge split, quarter-screen snap, and drag-to-restore) is
  *      handled 100% natively by Windows!
- *   4. WM_NCCALCSIZE: Calls CallWindowProc to preserve left, right, and bottom
- *      native borders (ensuring the 1px frame/border stays visible when floating
- *      and when snapped!), while restoring top = originalTop to remove the native caption.
- *   5. Controls area: For the right-side control buttons (Minimize, Maximize, Close),
- *      the child window returns HTCLIENT so Compose handles button interactions normally.
+ *   4. WM_NCCALCSIZE: Returns 0 when floating so the client area fills the full window
+ *      rect symmetrically; trims DPI-scaled resize borders on all 4 sides when maximized.
+ *   5. Controls area: For the Minimize and Close buttons, the child window returns
+ *      HTCLIENT so Compose handles button interactions directly. For the Maximize/Restore
+ *      button (when registered via setMaximizeButtonRect), both the child and parent
+ *      windows return HTMAXBUTTON so Windows 11 displays the native Snap Layouts flyout,
+ *      while non-client mouse messages (WM_NCMOUSEMOVE, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP)
+ *      are translated to client coordinates and forwarded to Compose.
+ *   6. WS_SYSMENU is cleared during initWindow so DWM collapses legacy native caption
+ *      button bounds (enabling floating Snap Layouts), and WM_NCRBUTTONUP on HTCAPTION
+ *      temporarily restores WS_SYSMENU to track the native window system menu.
  */
 
 #define WIN32_LEAN_AND_MEAN
@@ -45,6 +51,15 @@
 // ── Windows 11 DWM constants ──────────────────────────────────────────────────
 #ifndef DWMWA_WINDOW_CORNER_PREFERENCE
 #define DWMWA_WINDOW_CORNER_PREFERENCE 33
+#endif
+#ifndef DWMWA_CAPTION_COLOR
+#define DWMWA_CAPTION_COLOR 35
+#endif
+#ifndef DWMWA_SYSTEMBACKDROP_TYPE
+#define DWMWA_SYSTEMBACKDROP_TYPE 38
+#endif
+#ifndef DWMWA_COLOR_NONE
+#define DWMWA_COLOR_NONE 0xFFFFFFFE
 #endif
 
 #ifndef DWMWCP_ROUND
@@ -75,6 +90,8 @@ struct WindowConfig {
     int titleBarHeightDp = 38;
     int rightControlsWidthDp = 138;
     int leftOffsetDp = 0;
+    bool hasMaximizeButtonRect = false;
+    TitleBarRect maximizeButtonRect = {0, 0, 0, 0};
     std::vector<TitleBarRect> nonDraggableRects;
     std::vector<TitleBarRect> draggableRects;
 };
@@ -103,11 +120,40 @@ static UINT get_window_dpi(HWND hWnd) {
 // Map storing original WNDPROC per HWND for clean delegation and uninstall
 static std::recursive_mutex g_mapMutex;
 static std::unordered_map<HWND, WNDPROC> g_wndProcMap;
+static std::unordered_map<HWND, HWND> g_childCanvasMap;
 
 // Forward declarations
 static LRESULT CALLBACK SubclassWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
 static LRESULT CALLBACK ChildSubclassWndProc(HWND hWndChild, UINT uMsg, WPARAM wParam, LPARAM lParam);
 static void hookWindow(HWND h, bool isChild);
+
+static LPARAM screen_lparam_to_client(HWND hWnd, LPARAM lParam) {
+    POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+    ScreenToClient(hWnd, &pt);
+    return MAKELPARAM(pt.x, pt.y);
+}
+
+static bool is_in_maximize_button(HWND hWnd, POINT ptClient) {
+    bool hasRect = false;
+    TitleBarRect rect = {0, 0, 0, 0};
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_configMutex);
+        auto it = g_windowConfigs.find(hWnd);
+        if (it != g_windowConfigs.end() && it->second.hasMaximizeButtonRect) {
+            hasRect = true;
+            rect = it->second.maximizeButtonRect;
+        }
+    }
+
+    if (!hasRect || rect.width <= 0 || rect.height <= 0) {
+        return false;
+    }
+
+    // maximizeButtonRect is stored in physical client pixels (directly from Compose positionInWindow/size)
+    // so it stays exact regardless of Windows DPI or in-app UI scaling.
+    return (ptClient.x >= rect.x && ptClient.x < rect.x + rect.width &&
+            ptClient.y >= rect.y && ptClient.y < rect.y + rect.height);
+}
 
 static bool is_in_controls_area(HWND hWnd, POINT ptClient) {
     int titleHeightDp = g_titleBarHeightDp;
@@ -215,7 +261,24 @@ static void hookWindow(HWND h, bool isChild) {
 
     if (oldProc) {
         g_wndProcMap[h] = oldProc;
+        if (isChild) {
+            HWND hParent = GetAncestor(h, GA_ROOT);
+            if (hParent && hParent != h) {
+                g_childCanvasMap[hParent] = h;
+            }
+        }
     }
+}
+
+static HWND get_child_canvas(HWND hParent) {
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_mapMutex);
+        auto it = g_childCanvasMap.find(hParent);
+        if (it != g_childCanvasMap.end() && IsWindow(it->second)) {
+            return it->second;
+        }
+    }
+    return FindWindowEx(hParent, nullptr, nullptr, nullptr);
 }
 
 /**
@@ -252,26 +315,64 @@ static LRESULT CALLBACK ChildSubclassWndProc(HWND hWndChild, UINT uMsg, WPARAM w
                 RECT rcParent;
                 GetClientRect(hParent, &rcParent);
 
-                // 1. Controls area (Minimize, Maximize, Close):
-                // Keep strictly in client area so Compose handles clicks and hovers directly!
-                if (is_in_controls_area(hParent, ptParent)) {
-                    return CallWindowProc(oldProc, hWndChild, uMsg, wParam, lParam);
-                }
-
-                // 2. If in 8px resize border of the parent window (when not maximized),
-                // pass through to parent JFrame for native resize handles
+                // 1. Non-maximized resize border (checked FIRST so corners like top-right
+                //    above the Close button always trigger native diagonal resize).
                 if (!IsZoomed(hParent)) {
-                    const int border = 8;
+                    UINT dpi = get_window_dpi(hParent);
+                    int border = MulDiv(6, static_cast<int>(dpi), 96);
+                    if (border < 5) border = 5;
                     if (ptParent.y < border || ptParent.y >= rcParent.bottom - border ||
                         ptParent.x < border || ptParent.x >= rcParent.right - border) {
                         return HTTRANSPARENT;
                     }
                 }
 
+                // 2a. Maximize / Restore button: return HTMAXBUTTON directly on the child canvas
+                //     and translate NC mouse messages below via SendMessage so Compose hover/click
+                //     handling stays responsive while Windows 11 displays Snap Layouts.
+                if (is_in_maximize_button(hParent, ptParent)) {
+                    return HTMAXBUTTON;
+                }
+
+                // 2b. Other control buttons (Minimize, Close):
+                //     Keep strictly in client area so Compose handles clicks and hovers directly!
+                if (is_in_controls_area(hParent, ptParent)) {
+                    return CallWindowProc(oldProc, hWndChild, uMsg, wParam, lParam);
+                }
+
                 // 3. If in custom title bar draggable area:
                 if (is_in_draggable_titlebar(hParent, ptParent)) {
                     return HTTRANSPARENT;
                 }
+            }
+            break;
+        }
+
+        case WM_NCMOUSEMOVE: {
+            if (wParam == HTMAXBUTTON) {
+                WPARAM moveFlags = (GetKeyState(VK_LBUTTON) & 0x8000) ? MK_LBUTTON : 0;
+                LPARAM clientLParam = screen_lparam_to_client(hWndChild, lParam);
+                SendMessage(hWndChild, WM_MOUSEMOVE, moveFlags, clientLParam);
+                return 0;
+            }
+            break;
+        }
+
+        case WM_NCLBUTTONDOWN:
+        case WM_NCLBUTTONDBLCLK: {
+            if (wParam == HTMAXBUTTON) {
+                LPARAM clientLParam = screen_lparam_to_client(hWndChild, lParam);
+                SendMessage(hWndChild, WM_LBUTTONDOWN, MK_LBUTTON, clientLParam);
+                return 0;
+            }
+            break;
+        }
+
+        case WM_NCLBUTTONUP: {
+            if (wParam == HTMAXBUTTON) {
+                LPARAM clientLParam = screen_lparam_to_client(hWndChild, lParam);
+                SendMessage(hWndChild, WM_LBUTTONUP, 0, clientLParam);
+                return 0;
             }
             break;
         }
@@ -316,25 +417,23 @@ static LRESULT CALLBACK SubclassWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPA
         case WM_NCCALCSIZE: {
             if (wParam == TRUE) {
                 NCCALCSIZE_PARAMS* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam);
-
-                // Preserve original top
-                int originalTop = params->rgrc[0].top;
-
-                // Let default proc calculate left, right, and bottom borders
-                // so the 1px native frame/border remains visible when floating and when snapped!
-                LRESULT ret = CallWindowProc(oldProc, hWnd, uMsg, wParam, lParam);
-
-                // Remove top caption height
-                params->rgrc[0].top = originalTop;
-
-                // When maximized, Windows expands resize borders beyond monitor bounds.
-                // Compensate top border so the custom title bar is not clipped.
                 if (IsZoomed(hWnd)) {
-                    int borderY = GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                    UINT dpi = get_window_dpi(hWnd);
+                    typedef int (WINAPI *GetSystemMetricsForDpiFn)(int, UINT);
+                    static GetSystemMetricsForDpiFn s_pfnMetrics = reinterpret_cast<GetSystemMetricsForDpiFn>(
+                        GetProcAddress(GetModuleHandleA("user32.dll"), "GetSystemMetricsForDpi")
+                    );
+                    int frameX = s_pfnMetrics ? s_pfnMetrics(SM_CXSIZEFRAME, dpi) : GetSystemMetrics(SM_CXSIZEFRAME);
+                    int frameY = s_pfnMetrics ? s_pfnMetrics(SM_CYSIZEFRAME, dpi) : GetSystemMetrics(SM_CYSIZEFRAME);
+                    int padded = s_pfnMetrics ? s_pfnMetrics(SM_CXPADDEDBORDER, dpi) : GetSystemMetrics(SM_CXPADDEDBORDER);
+                    int borderX = frameX + padded;
+                    int borderY = frameY + padded;
+                    params->rgrc[0].left += borderX;
                     params->rgrc[0].top += borderY;
+                    params->rgrc[0].right -= borderX;
+                    params->rgrc[0].bottom -= borderY;
                 }
-
-                return ret;
+                return 0;
             }
             break;
         }
@@ -346,22 +445,45 @@ static LRESULT CALLBACK SubclassWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPA
             RECT rc;
             GetClientRect(hWnd, &rc);
 
-            // 1. Controls area: keep as HTCLIENT so Compose processes clicks directly
-            if (is_in_controls_area(hWnd, pt)) {
-                return HTCLIENT;
+            // 1. On non-maximized windows, provide DPI-aware native resize handles FIRST
+            //    so corners (including top-right over the Close button) resize diagonally.
+            if (!IsZoomed(hWnd)) {
+                UINT dpi = get_window_dpi(hWnd);
+                int border = MulDiv(6, static_cast<int>(dpi), 96);
+                if (border < 5) border = 5;
+                int corner = MulDiv(10, static_cast<int>(dpi), 96);
+                if (corner < 8) corner = 8;
+
+                bool onTop = pt.y < border;
+                bool onBottom = pt.y >= rc.bottom - border;
+                bool onLeft = pt.x < border;
+                bool onRight = pt.x >= rc.right - border;
+
+                if (onTop || onBottom || onLeft || onRight) {
+                    bool nearTop = pt.y < corner;
+                    bool nearBottom = pt.y >= rc.bottom - corner;
+                    bool nearLeft = pt.x < corner;
+                    bool nearRight = pt.x >= rc.right - corner;
+
+                    if (nearTop && nearLeft) return HTTOPLEFT;
+                    if (nearTop && nearRight) return HTTOPRIGHT;
+                    if (nearBottom && nearLeft) return HTBOTTOMLEFT;
+                    if (nearBottom && nearRight) return HTBOTTOMRIGHT;
+                    if (onTop) return HTTOP;
+                    if (onBottom) return HTBOTTOM;
+                    if (onLeft) return HTLEFT;
+                    if (onRight) return HTRIGHT;
+                }
             }
 
-            // 2. On non-maximized windows, provide 8-pixel native resize handles around borders
-            if (!IsZoomed(hWnd)) {
-                const int border = 8;
-                if (pt.y < border && pt.x < border) return HTTOPLEFT;
-                if (pt.y < border && pt.x >= rc.right - border) return HTTOPRIGHT;
-                if (pt.y >= rc.bottom - border && pt.x < border) return HTBOTTOMLEFT;
-                if (pt.y >= rc.bottom - border && pt.x >= rc.right - border) return HTBOTTOMRIGHT;
-                if (pt.y < border) return HTTOP;
-                if (pt.y >= rc.bottom - border) return HTBOTTOM;
-                if (pt.x < border) return HTLEFT;
-                if (pt.x >= rc.right - border) return HTRIGHT;
+            // 2a. Maximize / Restore button: return HTMAXBUTTON for Windows 11 Snap Layouts
+            if (is_in_maximize_button(hWnd, pt)) {
+                return HTMAXBUTTON;
+            }
+
+            // 2b. Other control buttons: keep as HTCLIENT so Compose processes clicks directly
+            if (is_in_controls_area(hWnd, pt)) {
+                return HTCLIENT;
             }
 
             // 3. Custom title bar draggable area
@@ -372,9 +494,49 @@ static LRESULT CALLBACK SubclassWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPA
             return HTCLIENT;
         }
 
+        case WM_NCMOUSEMOVE: {
+            if (wParam == HTMAXBUTTON) {
+                HWND hChild = get_child_canvas(hWnd);
+                if (hChild) {
+                    WPARAM moveFlags = (GetKeyState(VK_LBUTTON) & 0x8000) ? MK_LBUTTON : 0;
+                    LPARAM clientLParam = screen_lparam_to_client(hChild, lParam);
+                    PostMessage(hChild, WM_MOUSEMOVE, moveFlags, clientLParam);
+                }
+            }
+            break;
+        }
+
+        case WM_NCMOUSELEAVE: {
+            HWND hChild = get_child_canvas(hWnd);
+            if (hChild) {
+                PostMessage(hChild, WM_MOUSELEAVE, 0, 0);
+            }
+            break;
+        }
+
         case WM_NCLBUTTONDOWN: {
             if (wParam == HTCAPTION) {
                 return DefWindowProc(hWnd, uMsg, wParam, lParam);
+            }
+            if (wParam == HTMAXBUTTON) {
+                HWND hChild = get_child_canvas(hWnd);
+                if (hChild) {
+                    LPARAM clientLParam = screen_lparam_to_client(hChild, lParam);
+                    PostMessage(hChild, WM_LBUTTONDOWN, MK_LBUTTON, clientLParam);
+                }
+                return 0;
+            }
+            break;
+        }
+
+        case WM_NCLBUTTONUP: {
+            if (wParam == HTMAXBUTTON) {
+                HWND hChild = get_child_canvas(hWnd);
+                if (hChild) {
+                    LPARAM clientLParam = screen_lparam_to_client(hChild, lParam);
+                    PostMessage(hChild, WM_LBUTTONUP, 0, clientLParam);
+                }
+                return 0;
             }
             break;
         }
@@ -383,12 +545,42 @@ static LRESULT CALLBACK SubclassWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPA
             if (wParam == HTCAPTION) {
                 return DefWindowProc(hWnd, uMsg, wParam, lParam);
             }
+            if (wParam == HTMAXBUTTON) {
+                HWND hChild = get_child_canvas(hWnd);
+                if (hChild) {
+                    LPARAM clientLParam = screen_lparam_to_client(hChild, lParam);
+                    PostMessage(hChild, WM_LBUTTONDOWN, MK_LBUTTON, clientLParam);
+                }
+                return 0;
+            }
             break;
         }
 
         case WM_NCRBUTTONUP: {
             if (wParam == HTCAPTION) {
-                return DefWindowProc(hWnd, uMsg, wParam, lParam);
+                // Temporarily restore WS_SYSMENU to obtain and track the native window system menu
+                // (mirrors Metrolist ComposeWindowProcedure.kt).
+                LONG_PTR curStyle = GetWindowLongPtr(hWnd, GWL_STYLE);
+                SetWindowLongPtr(hWnd, GWL_STYLE, curStyle | WS_SYSMENU);
+                HMENU hMenu = GetSystemMenu(hWnd, FALSE);
+                SetWindowLongPtr(hWnd, GWL_STYLE, curStyle);
+                if (hMenu) {
+                    BOOL zoomed = IsZoomed(hWnd);
+                    EnableMenuItem(hMenu, SC_RESTORE, MF_BYCOMMAND | (zoomed ? MF_ENABLED : MF_GRAYED));
+                    EnableMenuItem(hMenu, SC_MOVE, MF_BYCOMMAND | (!zoomed ? MF_ENABLED : MF_GRAYED));
+                    EnableMenuItem(hMenu, SC_SIZE, MF_BYCOMMAND | (!zoomed ? MF_ENABLED : MF_GRAYED));
+                    EnableMenuItem(hMenu, SC_MINIMIZE, MF_BYCOMMAND | MF_ENABLED);
+                    EnableMenuItem(hMenu, SC_MAXIMIZE, MF_BYCOMMAND | (!zoomed ? MF_ENABLED : MF_GRAYED));
+                    EnableMenuItem(hMenu, SC_CLOSE, MF_BYCOMMAND | MF_ENABLED);
+
+                    int x = GET_X_LPARAM(lParam);
+                    int y = GET_Y_LPARAM(lParam);
+                    UINT cmd = TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, hWnd, nullptr);
+                    if (cmd != 0) {
+                        PostMessage(hWnd, WM_SYSCOMMAND, static_cast<WPARAM>(cmd), 0);
+                    }
+                    return 0;
+                }
             }
             break;
         }
@@ -415,6 +607,7 @@ static LRESULT CALLBACK SubclassWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPA
             {
                 std::lock_guard<std::recursive_mutex> lock(g_mapMutex);
                 g_wndProcMap.erase(hWnd);
+                g_childCanvasMap.erase(hWnd);
             }
             {
                 std::lock_guard<std::recursive_mutex> lock(g_configMutex);
@@ -469,26 +662,59 @@ Java_org_wip_plugintoolkit_ui_titlebar_NativeDrag_initWindow(
         if (rightControlsWidthDp > 0) cfg.rightControlsWidthDp = rightControlsWidthDp;
     }
 
-    // 1. Enable styles required by DefWindowProc for Aero Snap and TrackMoveSize
-    LONG style = GetWindowLong(hWnd, GWL_STYLE);
-    style |= (WS_THICKFRAME | WS_CAPTION | WS_SYSMENU | WS_MAXIMIZEBOX | WS_MINIMIZEBOX);
-    SetWindowLongPtr(hWnd, GWL_STYLE, style);
-
-    // 2. Hook top-level window and all child windows (SunAwtCanvas)
+    // 1. Hook top-level window and all child windows (SunAwtCanvas) first
     hookWindow(hWnd, false);
     hookAllChildren(hWnd);
 
-    // 3. Inform Windows that the window frame changed (triggers WM_NCCALCSIZE)
-    SetWindowPos(hWnd, NULL, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    // 2. Configure overlapped window style: clear WS_POPUP and WS_SYSMENU so DWM collapses
+    //    legacy native caption button bounds and enables Windows 11 Snap Layouts when floating,
+    //    while retaining WS_THICKFRAME | WS_CAPTION | WS_MAXIMIZEBOX | WS_MINIMIZEBOX.
+    LONG_PTR style = GetWindowLongPtr(hWnd, GWL_STYLE);
+    style &= ~static_cast<LONG_PTR>(WS_POPUP | WS_SYSMENU);
+    style |= (WS_THICKFRAME | WS_CAPTION | WS_MAXIMIZEBOX | WS_MINIMIZEBOX);
+    SetWindowLongPtr(hWnd, GWL_STYLE, style);
 
-    // 4. Enable DWM drop shadow & Windows 11 rounded corners
-    MARGINS margins = {1, 1, 1, 1};
+    // 3. Configure DWM frame extension & Windows 11 attributes
+    MARGINS margins = {0, -1, 0, -1};
     DwmExtendFrameIntoClientArea(hWnd, &margins);
 
     DWM_WINDOW_CORNER_PREFERENCE pref = DWMWCP_ROUND;
     DwmSetWindowAttribute(hWnd, DWMWA_WINDOW_CORNER_PREFERENCE, &pref, sizeof(pref));
 
+    DWORD captionNone = DWMWA_COLOR_NONE;
+    DwmSetWindowAttribute(hWnd, DWMWA_CAPTION_COLOR, &captionNone, sizeof(captionNone));
+
+    DWORD backdropMain = 2; // DWMSBT_MAINWINDOW
+    DwmSetWindowAttribute(hWnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdropMain, sizeof(backdropMain));
+
+    // 4. Inform Windows that the window frame changed (triggers WM_NCCALCSIZE)
+    SetWindowPos(hWnd, NULL, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+
+    return JNI_TRUE;
+}
+
+/**
+ * Sets the Maximize/Restore button bounds in physical client pixels for Windows 11 Snap Layouts (HTMAXBUTTON).
+ * Passing widthPx <= 0 or heightPx <= 0 clears the registered maximize button region.
+ */
+JNIEXPORT jboolean JNICALL
+Java_org_wip_plugintoolkit_ui_titlebar_NativeDrag_setMaximizeButtonRect(
+    JNIEnv* env, jclass cls, jlong hwnd, jint xPx, jint yPx, jint widthPx, jint heightPx)
+{
+    if (hwnd == 0) return JNI_FALSE;
+    HWND hWnd = to_hwnd(hwnd);
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_configMutex);
+        auto& cfg = g_windowConfigs[hWnd];
+        if (widthPx > 0 && heightPx > 0) {
+            cfg.hasMaximizeButtonRect = true;
+            cfg.maximizeButtonRect = { xPx, yPx, widthPx, heightPx };
+        } else {
+            cfg.hasMaximizeButtonRect = false;
+            cfg.maximizeButtonRect = { 0, 0, 0, 0 };
+        }
+    }
     return JNI_TRUE;
 }
 

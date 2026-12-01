@@ -19,3 +19,17 @@ expect fun Modifier.nonDraggableTitleBar(key: Any? = null): Modifier
  */
 @Composable
 expect fun TitleBarLeftOffsetSync(leftOffsetDp: Int)
+
+/**
+ * Registers a composable's window bounds as the native Maximize/Restore button hit target
+ * (returning `HTMAXBUTTON` on Windows so Windows 11 displays the native Snap Layouts flyout).
+ */
+@Composable
+expect fun Modifier.maximizeButtonHitTarget(): Modifier
+
+/**
+ * Returns `true` when the host OS natively displays a Snap Layouts flyout on hover over the
+ * Maximize/Restore button (Windows 11+), indicating that a custom Compose tooltip should be
+ * suppressed to avoid overlapping the native overlay.
+ */
+expect fun supportsNativeSnapLayouts(): Boolean

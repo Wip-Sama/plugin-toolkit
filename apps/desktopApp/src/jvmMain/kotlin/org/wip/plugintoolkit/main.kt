@@ -567,7 +567,10 @@ fun runMain(
                     title = stringResource(Res.string.app_name),
                     icon = painterResource(Res.drawable.app_logo),
                     state = windowState,
-                    undecorated = useCustomTitleBar
+                    // On Windows, keep a genuine overlapped frame (no WS_POPUP) so Windows 11 Snap
+                    // Layouts and Aero animations work; NativeDrag.initWindowFor removes the native
+                    // caption via WM_NCCALCSIZE.
+                    undecorated = useCustomTitleBar && !PlatformUtils.isWindows
                 ) {
                     LaunchedEffect(window) {
                         window.minimumSize = Dimension(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
@@ -631,7 +634,7 @@ fun runMain(
                             App(viewModel = viewModel)
                         }
 
-                        if (useCustomTitleBar) {
+                        if (useCustomTitleBar && !PlatformUtils.isWindows) {
                             WindowResizeOverlay()
                         }
                     }
