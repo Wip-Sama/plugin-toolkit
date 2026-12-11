@@ -43,6 +43,7 @@ import org.wip.plugintoolkit.shared.components.sidebar.isLargeAdaptiveWidth
 import org.wip.plugintoolkit.shared.components.sidebar.resolveAdaptiveSequelExpanded
 import org.wip.plugintoolkit.shared.components.sidebar.toggleSequelSidebarMode
 import org.wip.plugintoolkit.ui.desktopNavTransitionSpec
+import org.wip.plugintoolkit.ui.detailPaneSurfaceColor
 import org.wip.plugintoolkit.ui.opaqueNavEntry
 import plugintoolkit.composeapp.generated.resources.Res
 import plugintoolkit.composeapp.generated.resources.plugin_not_found_unloaded
@@ -94,7 +95,6 @@ fun PluginSectionScreen(
     var dragSequelOverride by remember { mutableStateOf<Boolean?>(null) }
     var listPaneWidthRequestKey by remember { mutableStateOf(0) }
     val isLargeWidth = isLargeAdaptiveWidth()
-    val detailSurfaceColor = MaterialTheme.colorScheme.surfaceContainerLowest
     val workspacePadding = adaptiveWorkspacePadding()
     val layoutDirection = LocalLayoutDirection.current
     val minTwoColumnWidth = ToolkitTheme.dimensions.floatingSidebarMinTwoColumnWidth
@@ -200,7 +200,7 @@ fun PluginSectionScreen(
                         popTransitionSpec = desktopNavTransitionSpec()
                     ) { key ->
                         when (key) {
-                            is PluginNavKey.PluginList -> opaqueNavEntry(key, containerColor = detailSurfaceColor) {
+                            is PluginNavKey.PluginList -> opaqueNavEntry(key, containerColor = detailPaneSurfaceColor) {
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     Text(
                                         stringResource(Res.string.plugin_selection_hint),
@@ -210,7 +210,7 @@ fun PluginSectionScreen(
                                 }
                             }
 
-                            is PluginNavKey.PluginDetail -> opaqueNavEntry(key, containerColor = detailSurfaceColor) {
+                            is PluginNavKey.PluginDetail -> opaqueNavEntry(key, containerColor = detailPaneSurfaceColor) {
                                 val plugin = loadedPlugins.find { it.getManifest().getOrThrow().plugin.id == key.id }
                                 if (plugin != null) {
                                     LaunchedEffect(key.id) {
@@ -232,7 +232,7 @@ fun PluginSectionScreen(
                                 }
                             }
 
-                            else -> opaqueNavEntry(key, containerColor = detailSurfaceColor) { }
+                            else -> opaqueNavEntry(key, containerColor = detailPaneSurfaceColor) { }
                         }
                     }
 

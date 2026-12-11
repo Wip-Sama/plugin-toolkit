@@ -95,6 +95,7 @@ import org.wip.plugintoolkit.shared.components.plugin.JobResultCard
 import org.wip.plugintoolkit.shared.components.sidebar.ToolkitFloatingSidebar
 import org.wip.plugintoolkit.shared.components.sidebar.ToolkitFloatingSidebarScaffold
 import org.wip.plugintoolkit.ui.desktopNavTransitionSpec
+import org.wip.plugintoolkit.ui.detailPaneSurfaceColor
 import org.wip.plugintoolkit.ui.opaqueNavEntry
 import plugintoolkit.composeapp.generated.resources.Res
 import plugintoolkit.composeapp.generated.resources.action_clear_all
@@ -291,22 +292,22 @@ fun JobDashboard(
                         popTransitionSpec = desktopNavTransitionSpec()
                     ) { key ->
                         when (key) {
-                            is JobNavKey.General -> opaqueNavEntry(key, containerColor = detailSurfaceColor) {
+                            is JobNavKey.General -> opaqueNavEntry(key, containerColor = detailPaneSurfaceColor) {
                                 GeneralTab(viewModel)
                             }
-                            is JobNavKey.Archive -> opaqueNavEntry(key, containerColor = detailSurfaceColor) {
+                            is JobNavKey.Archive -> opaqueNavEntry(key, containerColor = detailPaneSurfaceColor) {
                                 ArchiveTab(viewModel)
                             }
-                            is JobNavKey.Ended -> opaqueNavEntry(key, containerColor = detailSurfaceColor) {
+                            is JobNavKey.Ended -> opaqueNavEntry(key, containerColor = detailPaneSurfaceColor) {
                                 EndedTab(viewModel)
                             }
-                            is JobNavKey.Scheduler -> opaqueNavEntry(key, containerColor = detailSurfaceColor) {
+                            is JobNavKey.Scheduler -> opaqueNavEntry(key, containerColor = detailPaneSurfaceColor) {
                                 SchedulerTab()
                             }
-                            is JobNavKey.History -> opaqueNavEntry(key, containerColor = detailSurfaceColor) {
+                            is JobNavKey.History -> opaqueNavEntry(key, containerColor = detailPaneSurfaceColor) {
                                 HistoryTab(viewModel)
                             }
-                            else -> opaqueNavEntry(key, containerColor = detailSurfaceColor) { }
+                            else -> opaqueNavEntry(key, containerColor = detailPaneSurfaceColor) { }
                         }
                     }
                 }

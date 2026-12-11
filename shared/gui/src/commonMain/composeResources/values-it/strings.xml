@@ -1172,4 +1172,6 @@
     <string name="pane_drag_to_resize_or_collapse">Clicca per comprimere · Trascina per ridimensionare</string>
     <string name="pane_drag_or_click_to_expand">Clicca o trascina per espandere</string>
     <string name="flow_toolbar_no_custom_colors">Nessun colore personalizzato nel flusso</string>
+    <string name="tray_open">Apri</string>
+    <string name="tray_exit">Esci</string>
 </resources>

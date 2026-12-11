@@ -10,6 +10,7 @@ import com.sun.jna.platform.win32.WinDef
 import com.sun.jna.platform.win32.WinNT
 import com.sun.jna.ptr.IntByReference
 import org.wip.plugintoolkit.core.utils.PlatformUtils
+import java.awt.Frame
 import java.awt.Window
 
 /**
@@ -45,6 +46,29 @@ interface DwmapiLib : Library {
 }
 
 /**
+ * Direct JNA mapping for Win32 user32.dll foreground/window restoration APIs.
+ */
+interface User32FocusLib : Library {
+    fun AllowSetForegroundWindow(dwProcessId: Int): Boolean
+    fun IsIconic(hWnd: WinDef.HWND): Boolean
+    fun ShowWindow(hWnd: WinDef.HWND, nCmdShow: Int): Boolean
+    fun SetForegroundWindow(hWnd: WinDef.HWND): Boolean
+
+    companion object {
+        val INSTANCE: User32FocusLib? = try {
+            if (PlatformUtils.isWindows) {
+                Native.load("user32", User32FocusLib::class.java)
+            } else {
+                null
+            }
+        } catch (e: Throwable) {
+            Logger.w(e) { "Win32: Failed to load user32.dll" }
+            null
+        }
+    }
+}
+
+/**
  * Utility functions for platform window framing, DWM drop shadows, and title bar theming.
  */
 object WindowFrameUtils {
@@ -56,6 +80,10 @@ object WindowFrameUtils {
 
     // Corner preference values
     private const val DWMWCP_ROUND = 2
+
+    // Win32 ShowWindow constants
+    private const val SW_RESTORE = 9
+    private const val SW_SHOW = 5
 
     /**
      * Enables the native Windows drop shadow and rounded corners for an undecorated window.
@@ -115,6 +143,56 @@ object WindowFrameUtils {
             }
         } catch (e: Throwable) {
             Logger.w(e) { "DWM: Failed to apply native title bar theme" }
+        }
+    }
+
+    /**
+     * Grants the specified process permission to set the foreground window on Windows.
+     * Safe no-op on non-Windows platforms.
+     */
+    fun allowSetForegroundWindow(pid: Long?) {
+        if (!PlatformUtils.isWindows || pid == null || pid <= 0L) return
+        val user32 = User32FocusLib.INSTANCE ?: return
+        try {
+            user32.AllowSetForegroundWindow(pid.toInt())
+        } catch (e: Throwable) {
+            Logger.w(e) { "Win32: AllowSetForegroundWindow failed for PID=$pid" }
+        }
+    }
+
+    /**
+     * Restores a minimized/hidden window and reliably brings it to the foreground.
+     */
+    fun bringToFront(window: Window) {
+        try {
+            if (window is Frame && (window.extendedState and Frame.ICONIFIED) != 0) {
+                window.extendedState = window.extendedState and Frame.ICONIFIED.inv()
+            }
+
+            if (PlatformUtils.isWindows) {
+                val user32 = User32FocusLib.INSTANCE
+                val hwnd = getHwnd(window)
+                if (user32 != null && hwnd != null) {
+                    if (user32.IsIconic(hwnd)) {
+                        user32.ShowWindow(hwnd, SW_RESTORE)
+                    } else {
+                        user32.ShowWindow(hwnd, SW_SHOW)
+                    }
+                    user32.SetForegroundWindow(hwnd)
+                }
+            }
+
+            val wasAlwaysOnTop = window.isAlwaysOnTop
+            if (!wasAlwaysOnTop) {
+                window.isAlwaysOnTop = true
+            }
+            window.toFront()
+            window.requestFocus()
+            if (!wasAlwaysOnTop) {
+                window.isAlwaysOnTop = false
+            }
+        } catch (e: Throwable) {
+            Logger.w(e) { "WindowFrameUtils: Failed to bring window to front" }
         }
     }
 

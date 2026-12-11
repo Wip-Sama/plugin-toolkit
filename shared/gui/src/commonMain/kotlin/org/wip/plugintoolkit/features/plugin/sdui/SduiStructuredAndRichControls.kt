@@ -133,10 +133,12 @@ internal fun RenderTableNode(
     }
 
     val rowAction = node.action
+    val normalizedActionPrefix = (rowAction ?: "select_row").trimEnd(':')
     ToolkitDataTable(
         columns = columns,
         rows = rows,
         modifier = modifier,
+        title = node.title,
         selectedRowKeys = node.selectedRowKeys,
         sortColumnKey = node.sortColumnKey,
         sortAscending = node.sortAscending,
@@ -152,7 +154,7 @@ internal fun RenderTableNode(
                 onEvent(
                     UiEvent.Click(
                         nodeId = node.id,
-                        action = "${rowAction ?: "select_row"}:$rowKey"
+                        action = "$normalizedActionPrefix:$rowKey"
                     )
                 )
             }
@@ -591,7 +593,7 @@ internal fun RenderMultiSelectDropdownNode(
             }
         }
 
-        if (currentSelection.isNotEmpty()) {
+        if (node.showSelectedChips && currentSelection.isNotEmpty()) {
             CompositionLocalProvider(
                 LocalMinimumInteractiveComponentSize provides ToolkitTheme.dimensions.desktopTouchTargetSize
             ) {

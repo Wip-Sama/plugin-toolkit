@@ -2087,9 +2087,17 @@ private fun RenderDialog(
     )
 }
 
+private fun UiNode.isNestedSplitPane(): Boolean = when (this) {
+    is SplitPaneNode -> true
+    is BoxNode -> children.singleOrNull()?.isNestedSplitPane() == true
+    else -> false
+}
+
 /**
  * Skippable pane wrapper hoisted out of [RenderSplitPane] so dragging the resize handle
  * re-measures pane weights without recomposing heavy child SDUI subtrees on every pointer frame.
+ * Nested [SplitPaneNode]s render directly without an extra enclosing container so multi-pane
+ * workspaces do not get wrapped in a redundant group frame.
  */
 @Composable
 private fun SplitPaneContainer(
@@ -2098,6 +2106,14 @@ private fun SplitPaneContainer(
     containerColor: Color,
     modifier: Modifier = Modifier
 ) {
+    if (paneNode.isNestedSplitPane()) {
+        SafeUiNodeRenderer(
+            node = paneNode,
+            onEvent = onEvent,
+            modifier = modifier
+        )
+        return
+    }
     val innerPadding = if (paneNode.modifier.padding == SpacingSize.NONE) {
         ToolkitTheme.spacing.md
     } else {
@@ -2106,11 +2122,7 @@ private fun SplitPaneContainer(
     Surface(
         modifier = modifier,
         shape = ToolkitTheme.shapes.large,
-        color = containerColor,
-        border = BorderStroke(
-            ToolkitTheme.dimensions.borderUnselected,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = ToolkitTheme.opacity.subtleHighlight)
-        )
+        color = containerColor
     ) {
         SafeUiNodeRenderer(
             node = paneNode,
@@ -2269,8 +2281,8 @@ private fun RenderSplitPane(
                 minPaneSize = minPaneDp,
                 minMainPaneSize = minPaneDp,
                 maxPaneFraction = 0.85f,
-                collapsible = true,
-                clickToCollapseWhenExpanded = true,
+                collapsible = node.collapsible,
+                clickToCollapseWhenExpanded = node.collapsible,
                 handleTooltipCollapse = resizeLabel,
                 handleTooltipExpand = resizeLabel,
                 onLivePaneSizeChanged = { liveSize ->

@@ -1,3 +1,14 @@
+Version: 4.2.0
+Date: xx-12-2026
+Added:
+	- Support for Snap Layouts on windows
+Changes:
+	- New icons in the app bar
+	- Trying to open multiple istances of the app will now open teh already open one, if multi istance is enabled it will start multiple istances (May be removed in the future)
+	- The 
+Fixed:
+	- The settings would not update correctly teh theme upn switching it  
+----------------------------------------------------------------------------------------------------
 Version: 4.1.0
 Date: 30-11-2026
 Added:

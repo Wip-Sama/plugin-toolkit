@@ -201,8 +201,9 @@ Every DSL call inside `uiTree { ... }` builds immutable `UiNode` models with det
 | `grid(...) { ... }` | `GridNode` | `id`, `columns: Int? = null`, `minItemWidthDp: Float = 156f`, `spacing: SpacingSize = SpacingSize.SMALL`, `reorderable: Boolean = false`, `modifier`, `scrollToIndex: Int? = null`, `scrollToEdge: ScrollEdge? = null`, `scrollRevision: Int = 0` |
 | `splitPane(...)` | `SplitPaneNode` | `id`, `splitFraction: Float = 0.35f`, `isHorizontal: Boolean = true`, `resizable: Boolean = true`, `modifier`, `first = { ... }`, `second = { ... }` |
 | `scaffold(...) { ... }` | `ScaffoldNode` | `content`, `leftSidebar`, `rightSidebar`, `sidebar`, `topBar`, `bottomBar`, `floatingPanel` |
-| `sidebar(...) { ... }` | `SidebarNode` | `id`, `attachPoint: SidebarAttachPoint`, `title`, `isCollapsible = true`, `isCollapsed = false`, `modifier` |
+| `sidebar(...) { ... }` | `SidebarNode` | `id`, `attachPoint: SidebarAttachPoint`, `title`, `isCollapsible = true`, `isCollapsed = false`, `modifier`, optional `sequel(title, visible, widthDp) { ... }` |
 | `floatingPanel(...) { ... }` | `FloatingPanelNode` | `id`, `anchor: FloatingAnchor`, `title`, `isCollapsible = true`, `isCollapsed = false`, `compact: Boolean = false`, `modifier` |
+| `sideSheet(...) { ... }` | `SideSheetNode` | `title`, `id`, `isOpen = false`, `attachPoint: SideSheetAttachPoint = SideSheetAttachPoint.END`, `dismissAction`, `modifier` -> `UiEvent.DialogAction` / `UiEvent.Click` |
 | `accordion(...) { ... }` | `AccordionNode` | `title`, `id`, `subtitle`, `expanded = false`, `leadingIcon`, `badgeText`, `badgeColor`, `modifier` -> `UiEvent.ToggleChanged(nodeId, expanded)` |
 | `tabs(...) { ... }` | `TabsNode` | `selectedTabKey: String`, `tabs: List<TabItem>`, `id`, `modifier`, `contentBlock` |
 | `dialog(...) { ... }` | `DialogNode` | `title`, `id`, `isOpen = true`, `confirmLabel = "OK"`, `dismissLabel = "Cancel"`, `isDestructive = false`, `modifier` |
@@ -219,6 +220,9 @@ Every DSL call inside `uiTree { ... }` builds immutable `UiNode` models with det
 | `button(...)` | `ButtonNode` | `label`, `id`, `action: String? = null`, `isPrimary: Boolean = true`, `isDestructive: Boolean = false`, `isTonal: Boolean = false`, `iconName: String? = null`, `modifier` -> `UiEvent.Click(nodeId, action)` |
 | `buttonGroup(...) { item(...) }` | `ButtonGroupNode` | `id`, `selectionMode: Boolean = true`, `modifier`, items (`key`, `label`, `action`, `iconName`, `selected`, `color: SemanticColor?`, `enabled`, `tooltip`) -> `UiEvent.Click(nodeId, action ?: key)` |
 | `splitButton(...) { item(...) }` | `SplitButtonNode` | `label`, `primaryAction`, `id`, `iconName`, `isTonal = false`, `menuTooltip`, `modifier`, popup menu items (`key`, `label`, `action`, `iconName`, `isDestructive`, `enabled`, `startsSection`) -> `UiEvent.Click(nodeId, action ?: key)` |
+| `floatingToolbar(...) { item(...) }` | `FloatingToolbarNode` | `items` (or `ActionMenuBuilder`), `id`, `orientation: ToolbarOrientation = HORIZONTAL`, `vibrant = false`, `expanded = true`, `primaryAction: ActionMenuItem?`, `modifier` -> `UiEvent.Click(nodeId, action ?: key)` |
+| `fab(...)` | `FabNode` | `iconName`, `action`, `id`, `label`, `size: FabSize = STANDARD`, `tooltip`, `modifier` -> `UiEvent.Click(nodeId, action)` |
+| `fabMenu(...) { item(...) }` | `FabMenuNode` | `items` (or `ActionMenuBuilder`), `id`, `iconName = "add"`, `expanded = false`, `label`, `tooltip`, `modifier` -> `UiEvent.Click(nodeId, action ?: key)` |
 | `iconButton(...)` | `IconButtonNode` | `iconName`, `id`, `action: String? = null`, `tooltip: String? = null`, `tint: SemanticColor? = null`, `isTonal: Boolean = false`, `modifier` -> `UiEvent.Click(nodeId, action)` |
 | `textInput(...)` | `TextInputNode` | `id`, `text = ""`, `label`, `placeholder`, `singleLine = true`, `debounceMs = 150L`, `revision = 0`, `forceOverwrite = false`, `regexPattern = null`, `maxLength = null`, `isSecret = false`, `modifier` -> `UiEvent.TextChanged(nodeId, text)` |
 | `searchBar(...)` | `SearchBarNode` | `id`, `query = ""`, `suggestions: List<String>`, `placeholder`, `label`, `showClearButton = true`, `action`, `debounceMs = 150L`, `revision = 0`, `forceOverwrite = false`, `modifier` -> `UiEvent.TextChanged` + `UiEvent.Click` |
@@ -232,6 +236,8 @@ Every DSL call inside `uiTree { ... }` builds immutable `UiNode` models with det
 | `rangeSlider(...)` | `RangeSliderNode` | `startValue: Double`, `endValue: Double`, `id`, `min = 0.0`, `max = 1.0`, `steps = 0`, `label`, `unitSuffix`, `modifier` -> `UiEvent.RangeChanged(nodeId, startValue, endValue)` |
 | `filePicker(...)` | `FilePickerNode` | `id`, `value = ""`, `paths`, `mode: FilePickerMode = FilePickerMode.FILE`, `allowedExtensions`, `label`, `placeholder`, `defaultFileName`, `defaultExtension`, `action`, `modifier` -> `UiEvent.FilesPicked(nodeId, action, paths)` |
 | `colorPicker(...)` | `ColorPickerNode` | `colorHex = "#6750A4"`, `id`, `label`, `presets`, `showHexInput = true`, `modifier` -> `UiEvent.ColorChanged(nodeId, colorHex)` |
+| `datePicker(...)` | `DatePickerNode` | `selectedDateIso: String? = null`, `id`, `minDateIso`, `maxDateIso`, `label`, `inline = false`, `modifier` -> `UiEvent.TextChanged(nodeId, isoDate)` |
+| `timePicker(...)` | `TimePickerNode` | `hour: Int = 9`, `minute: Int = 0`, `id`, `is24Hour = true`, `label`, `inline = false`, `modifier` -> `UiEvent.TextChanged(nodeId, "HH:mm")` |
 | `breadcrumbs(...)` | `BreadcrumbsNode` | `items: List<BreadcrumbItem>` (or `BreadcrumbsBuilder`), `id`, `separator = "/"`, `maxVisibleItems = 5`, `modifier` -> `UiEvent.OptionSelected(nodeId, key)` |
 | `pagination(...)` | `PaginationNode` | `currentPage = 1`, `totalPages = 1`, `id`, `pageSize`, `pageSizeOptions`, `modifier` -> `UiEvent.PageChanged(nodeId, page, pageSize)` |
 | `stepper(...)` | `StepperNode` | `steps: List<StepperItem>` (or `StepperBuilder`), `id`, `horizontal = true`, `modifier` -> `UiEvent.OptionSelected(nodeId, stepKey)` |
@@ -253,6 +259,8 @@ Every DSL call inside `uiTree { ... }` builds immutable `UiNode` models with det
 | `table(...)` | `TableNode` | `columns: List<TableColumn>`, `rows: List<TableRow>` (or `TableBuilder`), `id`, `selectedRowKeys`, `sortColumnKey`, `sortAscending`, `emptyText`, `maxHeightDp`, `action`, `modifier` -> `UiEvent.TableSorted` / `UiEvent.Click` |
 | `keyValueList(...)` | `KeyValueListNode` | `entries: List<KeyValueEntry>` (or `KeyValueListBuilder`), `id`, `title`, `showDividers = true`, `modifier` |
 | `image(...)` | `ImageNode` | `asset: AssetReference`, `id`, `contentDescription`, `contentScale: ImageScale = ImageScale.FIT`, `clickable = false`, `action = null`, `selected = false`, `badgeText = null`, `modifier`, `zoomable = false` |
+| `imageCompare(...)` | `ImageCompareNode` | `beforeAsset: AssetReference`, `afterAsset: AssetReference`, `id`, `beforeLabel`, `afterLabel`, `splitPosition = 0.5f`, `modifier` -> `UiEvent.ValueChanged(nodeId, splitPosition)` |
+| `mediaPlayer(...)` | `MediaPlayerNode` | `asset: AssetReference`, `id`, `title`, `kind: MediaKind = MediaKind.AUTO`, `autoPlay = false`, `showControls = true`, `modifier` |
 | `icon(...)` | `IconNode` | `name: String`, `id`, `tint: SemanticColor? = null`, `size: ControlSize = ControlSize.MEDIUM`, `modifier` |
 | `badge(...)` | `BadgeNode` | `text: String`, `id`, `color: SemanticColor = SemanticColor.PRIMARY`, `modifier` |
 | `progressBar(...)` | `ProgressBarNode` | `id`, `progress: Float? = null` (`null` = indeterminate), `secondaryProgress: Float? = null`, `label`, `statusText`, `isCircular = false`, `color: SemanticColor = SemanticColor.PRIMARY`, `modifier`, `style: ProgressBarStyle = ProgressBarStyle.STANDARD` (`WAVY`, `MORPHING_INDICATOR`, `CONTAINED_INDICATOR`) |
@@ -315,6 +323,10 @@ UiModifier
 - **`ImageScale`**: `FIT`, `CROP`, `FILL_BOUNDS`, `INSIDE`
 - **`FloatingAnchor`**: `TOP_START`, `TOP_CENTER`, `TOP_END`, `BOTTOM_START`, `BOTTOM_CENTER`, `BOTTOM_END`, `CENTER_START`, `CENTER_END`, `CENTER`
 - **`SidebarAttachPoint`**: `LEFT`, `TOP`, `RIGHT`, `BOTTOM`
+- **`SideSheetAttachPoint`**: `START`, `END`
+- **`ToolbarOrientation`**: `HORIZONTAL`, `VERTICAL`
+- **`FabSize`**: `SMALL`, `STANDARD`, `LARGE`, `EXTENDED`
+- **`MediaKind`**: `AUTO`, `AUDIO`, `VIDEO`
 - **`AlignmentRole`**: `START`, `CENTER`, `END`, `TOP`, `BOTTOM`, `TOP_START`, `TOP_CENTER`, `TOP_END`, `BOTTOM_START`, `BOTTOM_CENTER`, `BOTTOM_END`, `CENTER_START`, `CENTER_END`
 
 ---

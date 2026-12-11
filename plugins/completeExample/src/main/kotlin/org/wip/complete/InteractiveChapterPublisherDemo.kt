@@ -1540,6 +1540,7 @@ private fun UiContainerBuilder.renderSeriesLevel(
         splitFraction = state.splitFraction,
         isHorizontal = true,
         resizable = true,
+        collapsible = false,
         modifier = UiModifier.fillMaxWidth().weight(1f),
         first = {
             column(
@@ -2439,7 +2440,8 @@ private fun UiContainerBuilder.renderSettingsTab(
                     "cbz" to "CBZ Archive"
                 ),
                 label = "Export Formats",
-                placeholder = "Select output formats..."
+                placeholder = "Select output formats...",
+                showSelectedChips = true
             )
             rangeSlider(
                 id = "cfg_chapter_range_slider",
@@ -2518,7 +2520,8 @@ private fun UiContainerBuilder.renderSettingsTab(
                 sortColumnKey = state.tableSortColumn,
                 sortAscending = state.tableSortAscending,
                 maxHeightDp = 240,
-                action = "select_overview_row"
+                action = "select_overview_row",
+                title = "Chapter Overview"
             ) {
                 column(key = "chapter", title = "Chapter", weight = 0.8f)
                 column(key = "title", title = "Title", weight = 1.6f, sortable = true)
