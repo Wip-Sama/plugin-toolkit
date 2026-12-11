@@ -15,10 +15,12 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorPosition
 import androidx.compose.material3.MenuDefaults
+import androidx.compose.material3.MenuItemShapes
 import androidx.compose.material3.SelectableDropdownMenuItem
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.PopupProperties
@@ -72,6 +74,9 @@ fun ToolkitDropdownMenu(
  *
  * Delegates to native M3 Expressive [SelectableDropdownMenuItem] (when selected) or
  * shaped [DropdownMenuItem] with semantic error styling for destructive actions.
+ * Defaults to a concentric `12.dp` ([ToolkitTheme.shapes.medium]) corner radius matching
+ * the `16.dp` outer [DropdownMenuGroup] container minus `4.dp` group padding; callers
+ * rendering indexed lists may pass explicit [shape] or [shapes] (e.g. [MenuDefaults.itemShape]).
  */
 @Composable
 fun ToolkitDropdownMenuItem(
@@ -83,6 +88,8 @@ fun ToolkitDropdownMenuItem(
     enabled: Boolean = true,
     isSelected: Boolean = false,
     isDestructive: Boolean = false,
+    shape: Shape = ToolkitTheme.shapes.medium,
+    shapes: MenuItemShapes = MenuDefaults.itemShapes(shape = shape),
     contentPadding: PaddingValues = MenuDefaults.DropdownMenuSelectableItemContentPadding
 ) {
     val contentColor = when {
@@ -129,7 +136,7 @@ fun ToolkitDropdownMenuItem(
             selected = true,
             onClick = onClick,
             text = styledText,
-            shapes = MenuDefaults.itemShapes(),
+            shapes = shapes,
             modifier = modifier,
             leadingIcon = styledLeading,
             selectedLeadingIcon = styledLeading,
@@ -142,7 +149,7 @@ fun ToolkitDropdownMenuItem(
         DropdownMenuItem(
             onClick = onClick,
             text = styledText,
-            shape = MenuDefaults.standaloneItemShape,
+            shape = shape,
             modifier = modifier,
             leadingIcon = styledLeading,
             trailingContent = styledTrailing,

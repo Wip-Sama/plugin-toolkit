@@ -23,7 +23,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.AppBarRow
+import org.wip.plugintoolkit.shared.components.menu.ToolkitAppBarRow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -377,11 +377,8 @@ fun SettingsScreen(
                             val resetMsg = stringResource(Res.string.shortcuts_reset_all_confirm)
                             val hasCustomBindings = settings.shortcuts.customBindings.isNotEmpty() ||
                                 settings.shortcuts.customRelativePriorities.isNotEmpty()
-                            AppBarRow(
-                                maxItemCount = 1,
-                                overflowIndicator = { menuState ->
-                                    AdaptiveAppBarOverflowButton(menuState = menuState)
-                                }
+                            ToolkitAppBarRow(
+                                maxItemCount = 1
                             ) {
                                 clickableItem(
                                     onClick = {

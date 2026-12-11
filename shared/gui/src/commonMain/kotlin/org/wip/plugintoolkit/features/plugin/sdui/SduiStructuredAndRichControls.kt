@@ -1,6 +1,12 @@
 package org.wip.plugintoolkit.features.plugin.sdui
 
-import androidx.compose.material3.ExposedDropdownMenu
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CheckableDropdownMenuItem
+import androidx.compose.material3.DropdownMenuGroup
+import androidx.compose.material3.DropdownMenuPopup
+import androidx.compose.material3.MenuAnchorPosition
+import androidx.compose.material3.MenuDefaults
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -476,116 +482,132 @@ internal fun RenderMultiSelectDropdownNode(
                     .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
             )
 
-            ExposedDropdownMenu(
+            DropdownMenuPopup(
                 expanded = expanded && enabled,
                 onDismissRequest = {
                     expanded = false
                     filterQuery = ""
                 },
-                shape = ToolkitTheme.shapes.medium,
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                modifier = Modifier
+                    .widthIn(min = ToolkitTheme.dimensions.menuMinWidth)
+                    .verticalScroll(rememberScrollState()),
+                popupPositionProvider = MenuDefaults.rememberDropdownMenuPopupPositionProvider(
+                    MenuAnchorPosition.Below
+                )
             ) {
-                StandardMotionScope {
-                    CompositionLocalProvider(
-                        LocalMinimumInteractiveComponentSize provides ToolkitTheme.dimensions.desktopTouchTargetSize
-                    ) {
-                        if (node.searchable) {
-                            OutlinedTextField(
-                                value = filterQuery,
-                                onValueChange = { filterQuery = it },
-                                singleLine = true,
-                                placeholder = {
-                                    Text(
-                                        text = stringResource(Res.string.sdui_multi_select_filter_placeholder),
-                                        style = ToolkitTheme.typography.bodySmall
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Search,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(ToolkitTheme.dimensions.denseIconSize)
-                                    )
-                                },
-                                shape = ToolkitTheme.shapes.small,
-                                colors = sduiOutlinedTextFieldColors(),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(
-                                        horizontal = ToolkitTheme.spacing.sm,
-                                        vertical = ToolkitTheme.spacing.xs
-                                    )
-                            )
-                        }
-
-                        if (node.showSelectAll && node.options.isNotEmpty()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = ToolkitTheme.spacing.sm),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                TextButton(
-                                    onClick = { updateSelection(node.options.keys.toSet()) },
-                                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
-                                ) {
-                                    Text(
-                                        text = stringResource(Res.string.sdui_multi_select_all),
-                                        style = ToolkitTheme.typography.labelMedium
-                                    )
-                                }
-                                TextButton(
-                                    onClick = { updateSelection(emptySet()) },
-                                    enabled = currentSelection.isNotEmpty(),
-                                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
-                                ) {
-                                    Text(
-                                        text = stringResource(Res.string.sdui_multi_select_clear),
-                                        style = ToolkitTheme.typography.labelMedium
-                                    )
-                                }
-                            }
-                            HorizontalDivider(
-                                thickness = ToolkitTheme.dimensions.borderThin,
-                                color = MaterialTheme.colorScheme.outlineVariant
-                            )
-                        }
-
-                        if (filteredOptions.isEmpty()) {
-                            Text(
-                                text = stringResource(Res.string.sdui_multi_select_no_matches),
-                                style = ToolkitTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(
-                                    horizontal = ToolkitTheme.spacing.md,
-                                    vertical = ToolkitTheme.spacing.sm
-                                )
-                            )
-                        } else {
-                            filteredOptions.forEach { (key, optionLabel) ->
-                                val isChecked = key in currentSelection
-                                DropdownMenuItem(
-                                    text = {
+                DropdownMenuGroup(
+                    shapes = MenuDefaults.groupShape(index = 0, count = 1),
+                    containerColor = MenuDefaults.groupStandardContainerColor,
+                    tonalElevation = ToolkitTheme.spacing.none,
+                    shadowElevation = ToolkitTheme.dimensions.menuElevation
+                ) {
+                    StandardMotionScope {
+                        CompositionLocalProvider(
+                            LocalMinimumInteractiveComponentSize provides ToolkitTheme.dimensions.desktopTouchTargetSize
+                        ) {
+                            if (node.searchable) {
+                                OutlinedTextField(
+                                    value = filterQuery,
+                                    onValueChange = { filterQuery = it },
+                                    singleLine = true,
+                                    placeholder = {
                                         Text(
-                                            text = optionLabel,
-                                            style = ToolkitTheme.typography.bodyMedium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            text = stringResource(Res.string.sdui_multi_select_filter_placeholder),
+                                            style = ToolkitTheme.typography.bodySmall
                                         )
                                     },
                                     leadingIcon = {
-                                        Checkbox(
-                                            checked = isChecked,
-                                            onCheckedChange = null
+                                        Icon(
+                                            imageVector = Icons.Default.Search,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(ToolkitTheme.dimensions.denseIconSize)
                                         )
                                     },
-                                    onClick = {
-                                        val next = if (isChecked) currentSelection - key else currentSelection + key
-                                        updateSelection(next)
-                                    },
-                                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                                    shape = ToolkitTheme.shapes.small,
+                                    colors = sduiOutlinedTextFieldColors(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(
+                                            horizontal = ToolkitTheme.spacing.sm,
+                                            vertical = ToolkitTheme.spacing.xs
+                                        )
                                 )
+                            }
+
+                            if (node.showSelectAll && node.options.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = ToolkitTheme.spacing.sm),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    TextButton(
+                                        onClick = { updateSelection(node.options.keys.toSet()) },
+                                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                                    ) {
+                                        Text(
+                                            text = stringResource(Res.string.sdui_multi_select_all),
+                                            style = ToolkitTheme.typography.labelMedium
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { updateSelection(emptySet()) },
+                                        enabled = currentSelection.isNotEmpty(),
+                                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                                    ) {
+                                        Text(
+                                            text = stringResource(Res.string.sdui_multi_select_clear),
+                                            style = ToolkitTheme.typography.labelMedium
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(MenuDefaults.HorizontalDividerPadding),
+                                    thickness = ToolkitTheme.dimensions.borderThin,
+                                    color = MaterialTheme.colorScheme.outlineVariant
+                                )
+                            }
+
+                            if (filteredOptions.isEmpty()) {
+                                Text(
+                                    text = stringResource(Res.string.sdui_multi_select_no_matches),
+                                    style = ToolkitTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(
+                                        horizontal = ToolkitTheme.spacing.md,
+                                        vertical = ToolkitTheme.spacing.sm
+                                    )
+                                )
+                            } else {
+                                filteredOptions.forEachIndexed { index, (key, optionLabel) ->
+                                    val isChecked = key in currentSelection
+                                    CheckableDropdownMenuItem(
+                                        checked = isChecked,
+                                        onCheckedChange = { checked ->
+                                            val next = if (checked) currentSelection + key else currentSelection - key
+                                            updateSelection(next)
+                                        },
+                                        text = {
+                                            Text(
+                                                text = optionLabel,
+                                                style = ToolkitTheme.typography.bodyMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
+                                        shapes = MenuDefaults.itemShape(index = index, count = filteredOptions.size),
+                                        checkedLeadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(MenuDefaults.LeadingIconSize)
+                                            )
+                                        },
+                                        colors = MenuDefaults.selectableItemColors(),
+                                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                                    )
+                                }
                             }
                         }
                     }

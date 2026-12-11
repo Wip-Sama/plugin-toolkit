@@ -1,7 +1,12 @@
 package org.wip.plugintoolkit.shared.components.menu
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
@@ -9,14 +14,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import org.jetbrains.compose.resources.stringResource
 import org.junit.Rule
 import org.wip.plugintoolkit.shared.components.settings.ExpressiveMenu
 import org.wip.plugintoolkit.shared.components.settings.MultiSelectExpressiveMenu
 import org.wip.plugintoolkit.shared.components.settings.partitionMenuGroups
+import plugintoolkit.composeapp.generated.resources.Res
+import plugintoolkit.composeapp.generated.resources.nav_more_options
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 class ExpressiveMenusTest {
     @get:Rule
@@ -134,5 +144,51 @@ class ExpressiveMenusTest {
         composeTestRule.waitForIdle()
 
         assertEquals("Delete", lastAction)
+    }
+
+    @Test
+    fun toolkitAppBarRowOverflowsIntoExpressiveMenuAndExecutesActions() {
+        var refreshClicked by mutableStateOf(false)
+        var foldersChecked by mutableStateOf(false)
+        var overflowLabel = ""
+
+        composeTestRule.setContent {
+            overflowLabel = stringResource(Res.string.nav_more_options)
+            MaterialTheme {
+                ToolkitAppBarRow(maxItemCount = 2) {
+                    clickableItem(
+                        onClick = {},
+                        icon = { Icon(Icons.Default.Add, contentDescription = "Add") },
+                        label = "Add"
+                    )
+                    toggleableItem(
+                        checked = foldersChecked,
+                        onCheckedChange = { foldersChecked = it },
+                        icon = { Icon(Icons.Default.Folder, contentDescription = "Folders") },
+                        label = "Toggle Folders"
+                    )
+                    clickableItem(
+                        onClick = { refreshClicked = true },
+                        icon = { Icon(Icons.Default.Refresh, contentDescription = "Refresh") },
+                        label = "Refresh List"
+                    )
+                }
+            }
+        }
+
+        // First item stays inline; remaining two overflow behind the MoreVert button
+        composeTestRule.onNodeWithContentDescription("Add").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription(overflowLabel).assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Toggle Folders").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        assertTrue(foldersChecked)
+
+        composeTestRule.onNodeWithContentDescription(overflowLabel).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Refresh List").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        assertTrue(refreshClicked)
     }
 }

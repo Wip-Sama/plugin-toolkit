@@ -1,6 +1,6 @@
 package org.wip.plugintoolkit.features.plugin.ui
 
-import androidx.compose.material3.AppBarRow
+import org.wip.plugintoolkit.shared.components.menu.ToolkitAppBarRow
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.LinearProgressIndicator
@@ -325,11 +325,8 @@ fun PluginManagerView(
                         title = stringResource(Res.string.plugin_manager_title),
                         subtitle = stringResource(Res.string.plugin_manager_subtitle, plugins.distinctBy { it.pkg }.size),
                         actions = {
-                            AppBarRow(
-                                maxItemCount = 3,
-                                overflowIndicator = { menuState ->
-                                    AdaptiveAppBarOverflowButton(menuState = menuState)
-                                }
+                            ToolkitAppBarRow(
+                                maxItemCount = 3
                             ) {
                                 clickableItem(
                                     onClick = { viewModel.openRemoteInstall() },

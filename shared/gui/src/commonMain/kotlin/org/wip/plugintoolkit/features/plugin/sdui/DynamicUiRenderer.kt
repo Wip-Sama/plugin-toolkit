@@ -1,6 +1,11 @@
 package org.wip.plugintoolkit.features.plugin.sdui
 
-import androidx.compose.material3.ExposedDropdownMenu
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.DropdownMenuGroup
+import androidx.compose.material3.DropdownMenuPopup
+import androidx.compose.material3.MenuAnchorPosition
+import androidx.compose.material3.MenuDefaults
+import androidx.compose.material3.SelectableDropdownMenuItem
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -1243,20 +1248,43 @@ private fun RenderDropdown(
                 .then(if (node.modifier.enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
         )
 
-        ExposedDropdownMenu(
+        DropdownMenuPopup(
             expanded = expanded && node.modifier.enabled,
             onDismissRequest = { expanded = false },
-            shape = ToolkitTheme.shapes.medium,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+            modifier = Modifier
+                .widthIn(min = ToolkitTheme.dimensions.menuMinWidth)
+                .verticalScroll(rememberScrollState()),
+            popupPositionProvider = MenuDefaults.rememberDropdownMenuPopupPositionProvider(
+                MenuAnchorPosition.Below
+            )
         ) {
-            node.options.forEach { (key, label) ->
-                DropdownMenuItem(
-                    text = { Text(label, style = ToolkitTheme.typography.bodyMedium) },
-                    onClick = {
-                        expanded = false
-                        onEvent(UiEvent.OptionSelected(node.id, key))
-                    }
-                )
+            val entries = node.options.entries.toList()
+            DropdownMenuGroup(
+                shapes = MenuDefaults.groupShape(index = 0, count = 1),
+                containerColor = MenuDefaults.groupStandardContainerColor,
+                tonalElevation = ToolkitTheme.spacing.none,
+                shadowElevation = ToolkitTheme.dimensions.menuElevation
+            ) {
+                entries.forEachIndexed { index, (key, label) ->
+                    val isSelected = key == node.selectedKey
+                    SelectableDropdownMenuItem(
+                        selected = isSelected,
+                        onClick = {
+                            expanded = false
+                            onEvent(UiEvent.OptionSelected(node.id, key))
+                        },
+                        text = { Text(label, style = ToolkitTheme.typography.bodyMedium) },
+                        shapes = MenuDefaults.itemShape(index = index, count = entries.size),
+                        selectedLeadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(MenuDefaults.LeadingIconSize)
+                            )
+                        },
+                        colors = MenuDefaults.selectableItemColors()
+                    )
+                }
             }
         }
     }

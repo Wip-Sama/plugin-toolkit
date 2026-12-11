@@ -1,6 +1,6 @@
 package org.wip.plugintoolkit.features.repository.ui.components
 
-import androidx.compose.material3.AppBarRow
+import org.wip.plugintoolkit.shared.components.menu.ToolkitAppBarRow
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import org.wip.plugintoolkit.shared.components.AdaptiveAppBarOverflowButton
 import org.wip.plugintoolkit.shared.components.AdaptivePaneHeader
@@ -146,11 +146,8 @@ fun PluginRepoDetails(
                         key(currentRepo.url, currentRepo.isLocal) {
                             val refreshLabel = stringResource(Res.string.action_refresh)
                             val openFolderLabel = stringResource(Res.string.plugin_open_folder)
-                            AppBarRow(
-                                maxItemCount = 2,
-                                overflowIndicator = { menuState ->
-                                    AdaptiveAppBarOverflowButton(menuState = menuState)
-                                }
+                            ToolkitAppBarRow(
+                                maxItemCount = 2
                             ) {
                                 clickableItem(
                                     onClick = { onRefreshRepo(currentRepo) },
