@@ -577,122 +577,121 @@ fun runMain(
         val appSettings by viewModel.settings.collectAsState()
         val useCustomTitleBar = appSettings.appearance.useCustomTitleBar
 
-        if (isVisible) {
-            Logger.v { "Startup: Composing Window (undecorated=$useCustomTitleBar)" }
-            key(useCustomTitleBar) {
-                val isMaximized = windowState.placement == WindowPlacement.Maximized
-                val windowController = remember(windowState, isMaximized) {
-                    WindowController(
-                        isMaximized = isMaximized,
-                        onMinimize = { windowState.isMinimized = true },
-                        onMaximizeToggle = {
-                            windowState.placement = if (isMaximized) WindowPlacement.Floating else WindowPlacement.Maximized
-                        },
-                        onClose = {
-                            Logger.i { "Window: Controller onClose triggered (closeToTray=${viewModel.settings.value.general.closeToTray})" }
-                            if (viewModel.settings.value.general.closeToTray) {
-                                isVisible = false
-                            } else if (confirmCloseWithActiveJobs()) {
-                                exitApplication()
-                            }
-                        }
-                    )
-                }
-
-                Window(
-                    onCloseRequest = {
-                        Logger.i { "Window: onCloseRequest triggered (closeToTray=${viewModel.settings.value.general.closeToTray})" }
+        key(useCustomTitleBar) {
+            val isMaximized = windowState.placement == WindowPlacement.Maximized
+            val windowController = remember(windowState, isMaximized) {
+                WindowController(
+                    isMaximized = isMaximized,
+                    onMinimize = { windowState.isMinimized = true },
+                    onMaximizeToggle = {
+                        windowState.placement = if (isMaximized) WindowPlacement.Floating else WindowPlacement.Maximized
+                    },
+                    onClose = {
+                        Logger.i { "Window: Controller onClose triggered (closeToTray=${viewModel.settings.value.general.closeToTray})" }
                         if (viewModel.settings.value.general.closeToTray) {
                             isVisible = false
                         } else if (confirmCloseWithActiveJobs()) {
                             exitApplication()
                         }
-                    },
-                    title = stringResource(Res.string.app_name),
-                    icon = painterResource(Res.drawable.app_logo),
-                    state = windowState,
-                    // On Windows, keep a genuine overlapped frame (no WS_POPUP) so Windows 11 Snap
-                    // Layouts and Aero animations work; NativeDrag.initWindowFor removes the native
-                    // caption via WM_NCCALCSIZE.
-                    undecorated = useCustomTitleBar && !PlatformUtils.isWindows
-                ) {
-                    LaunchedEffect(window) {
-                        window.minimumSize = Dimension(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
                     }
-                    val notificationService = getKoin().get<NotificationService>()
+                )
+            }
 
-                    val isSystemDark = isSystemInDarkTheme()
-                    LaunchedEffect(useCustomTitleBar, appSettings.appearance.theme, isSystemDark) {
-                        if (useCustomTitleBar) {
-                            // Initialize window for custom chrome: enables Win32 styles for Aero Snap,
-                            // subclasses WndProc for WM_NCCALCSIZE (removes native title bar), and
-                            // activates DWM drop shadow + rounded corners via native JNI DLL.
-                            NativeDrag.initWindowFor(window)
-                        } else {
-                            val isDark = when (appSettings.appearance.theme) {
-                                AppTheme.Dark, AppTheme.Amoled -> true
-                                AppTheme.Light -> false
-                                AppTheme.System -> isSystemDark
-                            }
-                            WindowFrameUtils.setNativeTitleBarTheme(
-                                window = window,
-                                isDark = isDark
-                            )
+            Window(
+                onCloseRequest = {
+                    Logger.i { "Window: onCloseRequest triggered (closeToTray=${viewModel.settings.value.general.closeToTray})" }
+                    if (viewModel.settings.value.general.closeToTray) {
+                        isVisible = false
+                    } else if (confirmCloseWithActiveJobs()) {
+                        exitApplication()
+                    }
+                },
+                visible = isVisible,
+                title = stringResource(Res.string.app_name),
+                icon = painterResource(Res.drawable.app_logo),
+                state = windowState,
+                // On Windows, keep a genuine overlapped frame (no WS_POPUP) so Windows 11 Snap
+                // Layouts and Aero animations work; NativeDrag.initWindowFor removes the native
+                // caption via WM_NCCALCSIZE.
+                undecorated = useCustomTitleBar && !PlatformUtils.isWindows
+            ) {
+                LaunchedEffect(window) {
+                    window.minimumSize = Dimension(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
+                }
+                val notificationService = getKoin().get<NotificationService>()
+
+                val isSystemDark = isSystemInDarkTheme()
+                LaunchedEffect(useCustomTitleBar, appSettings.appearance.theme, isSystemDark, isVisible) {
+                    if (!isVisible) return@LaunchedEffect
+                    if (useCustomTitleBar) {
+                        // Initialize window for custom chrome: enables Win32 styles for Aero Snap,
+                        // subclasses WndProc for WM_NCCALCSIZE (removes native title bar), and
+                        // activates DWM drop shadow + rounded corners via native JNI DLL.
+                        NativeDrag.initWindowFor(window)
+                    } else {
+                        val isDark = when (appSettings.appearance.theme) {
+                            AppTheme.Dark, AppTheme.Amoled -> true
+                            AppTheme.Light -> false
+                            AppTheme.System -> isSystemDark
                         }
+                        WindowFrameUtils.setNativeTitleBarTheme(
+                            window = window,
+                            isDark = isDark
+                        )
                     }
+                }
 
-                    LaunchedEffect(Unit) {
+                LaunchedEffect(Unit) {
+                    if (isVisible) {
                         Logger.i { "Startup: Main window launched (bounds=${window.bounds}, isVisible=${window.isVisible}), dismissing splash screen" }
                         kotlinx.coroutines.delay(200)
                         splashWindow?.dispose()
                         WindowFrameUtils.bringToFront(window)
                         Logger.i { "Startup: Window visibility confirmed (isVisible=${window.isVisible}, bounds=${window.bounds})" }
+                    } else {
+                        Logger.i { "Startup: Application started in tray (minimized), dismissing splash screen" }
+                        splashWindow?.dispose()
                     }
+                }
 
-                    LaunchedEffect(focusRequestTick) {
-                        if (focusRequestTick > 0) {
-                            WindowFrameUtils.bringToFront(window)
-                        }
+                LaunchedEffect(focusRequestTick, isVisible) {
+                    if (isVisible && focusRequestTick > 0) {
+                        WindowFrameUtils.bringToFront(window)
                     }
+                }
 
-                    LaunchedEffect(Unit) {
-                        val currentTrayState = trayState
-                        notificationService.events.collect { event ->
-                            if (event is NotificationEvent.System) {
-                                currentTrayState.sendNotification(
-                                    Notification(
-                                        title = event.record.title,
-                                        message = event.record.message,
-                                        type = when (event.record.type) {
-                                            NotificationType.Info -> Notification.Type.Info
-                                            NotificationType.Warning -> Notification.Type.Warning
-                                            NotificationType.Error -> Notification.Type.Error
-                                        }
-                                    )
+                LaunchedEffect(Unit) {
+                    val currentTrayState = trayState
+                    notificationService.events.collect { event ->
+                        if (event is NotificationEvent.System) {
+                            currentTrayState.sendNotification(
+                                Notification(
+                                    title = event.record.title,
+                                    message = event.record.message,
+                                    type = when (event.record.type) {
+                                        NotificationType.Info -> Notification.Type.Info
+                                        NotificationType.Warning -> Notification.Type.Warning
+                                        NotificationType.Error -> Notification.Type.Error
+                                    }
                                 )
-                            }
-                        }
-                    }
-
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        CompositionLocalProvider(
-                            LocalViewModelStoreOwner provides viewModelStoreOwner,
-                            LocalWindowScope provides this@Window,
-                            LocalWindowController provides windowController
-                        ) {
-                            App(viewModel = viewModel)
-                        }
-
-                        if (useCustomTitleBar && !PlatformUtils.isWindows) {
-                            WindowResizeOverlay()
+                            )
                         }
                     }
                 }
-            }
-        } else {
-            LaunchedEffect(Unit) {
-                Logger.i { "Startup: Application started in tray (minimized), dismissing splash screen" }
-                splashWindow?.dispose()
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    CompositionLocalProvider(
+                        LocalViewModelStoreOwner provides viewModelStoreOwner,
+                        LocalWindowScope provides this@Window,
+                        LocalWindowController provides windowController
+                    ) {
+                        App(viewModel = viewModel)
+                    }
+
+                    if (useCustomTitleBar && !PlatformUtils.isWindows) {
+                        WindowResizeOverlay()
+                    }
+                }
             }
         }
     }

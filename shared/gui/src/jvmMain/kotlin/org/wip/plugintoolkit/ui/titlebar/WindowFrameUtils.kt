@@ -83,7 +83,6 @@ object WindowFrameUtils {
 
     // Win32 ShowWindow constants
     private const val SW_RESTORE = 9
-    private const val SW_SHOW = 5
 
     /**
      * Enables the native Windows drop shadow and rounded corners for an undecorated window.
@@ -161,9 +160,12 @@ object WindowFrameUtils {
     }
 
     /**
-     * Restores a minimized/hidden window and reliably brings it to the foreground.
+     * Restores a minimized window and reliably brings it to the foreground without
+     * toggling `isAlwaysOnTop` or issuing redundant `SW_SHOW` calls that disrupt
+     * Windows 11 DWM active borders and initial window placement.
      */
     fun bringToFront(window: Window) {
+        if (!window.isDisplayable || !window.isVisible) return
         try {
             if (window is Frame && (window.extendedState and Frame.ICONIFIED) != 0) {
                 window.extendedState = window.extendedState and Frame.ICONIFIED.inv()
@@ -175,22 +177,13 @@ object WindowFrameUtils {
                 if (user32 != null && hwnd != null) {
                     if (user32.IsIconic(hwnd)) {
                         user32.ShowWindow(hwnd, SW_RESTORE)
-                    } else {
-                        user32.ShowWindow(hwnd, SW_SHOW)
                     }
                     user32.SetForegroundWindow(hwnd)
                 }
             }
 
-            val wasAlwaysOnTop = window.isAlwaysOnTop
-            if (!wasAlwaysOnTop) {
-                window.isAlwaysOnTop = true
-            }
             window.toFront()
             window.requestFocus()
-            if (!wasAlwaysOnTop) {
-                window.isAlwaysOnTop = false
-            }
         } catch (e: Throwable) {
             Logger.w(e) { "WindowFrameUtils: Failed to bring window to front" }
         }

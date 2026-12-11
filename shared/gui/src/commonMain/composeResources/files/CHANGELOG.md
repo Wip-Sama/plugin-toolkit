@@ -5,7 +5,8 @@ Added:
 Changes:
 	- New icons in the app bar
 	- Trying to open multiple istances of the app will now open teh already open one, if multi istance is enabled it will start multiple istances (May be removed in the future)
-	- The 
+	- Only a singular click needed to reopen the app from icon
+	- Switched to material3 contextual menu
 Fixed:
 	- The settings would not update correctly teh theme upn switching it  
 ----------------------------------------------------------------------------------------------------
