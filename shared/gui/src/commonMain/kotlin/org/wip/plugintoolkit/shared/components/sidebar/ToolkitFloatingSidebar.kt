@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -160,6 +161,68 @@ object SequelSidebarHysteresis {
 }
 
 /**
+ * Resolved column widths for an externally-sized two-column [ToolkitFloatingSidebar].
+ */
+internal data class SequelSplitColumnWidths(
+    val primaryWidth: Dp,
+    val sequelWidth: Dp
+)
+
+/**
+ * Computes primary and sequel column widths for an externally-sized [ToolkitFloatingSidebar].
+ *
+ * - In single-column mode (`!isSequelComposed`), the primary column fills [containerWidth].
+ * - During reveal/hide transitions before settling (`!isSequelSettled`), the primary column stays
+ *   anchored at [anchoredPrimaryWidth] so it does not jump while the sequel animates in or out.
+ * - Once settled in two-column mode (`isSequelSettled`), if [containerWidth] shrinks below
+ *   `anchoredPrimaryWidth + preferredSequelWidth`, both columns shrink cleanly so their sum
+ *   equals [containerWidth] and the sequel pane is never clipped.
+ */
+internal fun resolveSequelSplitColumnWidths(
+    containerWidth: Dp,
+    anchoredPrimaryWidth: Dp,
+    preferredSequelWidth: Dp,
+    minPrimaryWidth: Dp,
+    minTwoColumnWidth: Dp,
+    isSequelComposed: Boolean,
+    isSequelSettled: Boolean
+): SequelSplitColumnWidths {
+    if (!isSequelComposed) {
+        return SequelSplitColumnWidths(
+            primaryWidth = containerWidth,
+            sequelWidth = preferredSequelWidth
+        )
+    }
+
+    val clampedMinPrimary = minPrimaryWidth.coerceAtMost(containerWidth)
+    val fullSplitWidth = anchoredPrimaryWidth + preferredSequelWidth
+
+    if (containerWidth >= fullSplitWidth) {
+        val primary = (containerWidth - preferredSequelWidth).coerceIn(clampedMinPrimary, containerWidth)
+        val sequel = (containerWidth - primary).coerceAtLeast(0.dp)
+        return SequelSplitColumnWidths(primaryWidth = primary, sequelWidth = sequel)
+    }
+
+    if (!isSequelSettled) {
+        return SequelSplitColumnWidths(
+            primaryWidth = anchoredPrimaryWidth.coerceAtMost(containerWidth),
+            sequelWidth = preferredSequelWidth
+        )
+    }
+
+    val primary = if (containerWidth >= minTwoColumnWidth && fullSplitWidth > minTwoColumnWidth) {
+        val progress = ((containerWidth - minTwoColumnWidth) / (fullSplitWidth - minTwoColumnWidth))
+            .coerceIn(0f, 1f)
+        val shrinkRange = (anchoredPrimaryWidth - clampedMinPrimary).coerceAtLeast(0.dp)
+        clampedMinPrimary + shrinkRange * progress
+    } else {
+        (containerWidth / 2f).coerceAtLeast(0.dp)
+    }
+    val sequel = (containerWidth - primary).coerceAtLeast(0.dp)
+    return SequelSplitColumnWidths(primaryWidth = primary, sequelWidth = sequel)
+}
+
+/**
  * Unified floating sidebar surface used across secondary workspaces, canvas overlays, and SDUI.
  *
  * Renders a single clipped rounded [Surface] (`surfaceContainer` + `ToolkitTheme.shapes.large`)
@@ -205,29 +268,35 @@ fun <K> ToolkitFloatingSidebar(
     ) {
         if (!animateSequelWidth && sequelContent != null) {
             val defaultPrimaryWidth = ToolkitTheme.dimensions.floatingSidebarDefaultWidth
+            val minTwoColumnWidth = ToolkitTheme.dimensions.floatingSidebarMinTwoColumnWidth
             var anchoredPrimaryWidth by remember { mutableStateOf(defaultPrimaryWidth) }
+            var hasSettledSplit by remember { mutableStateOf(false) }
 
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val minPrimaryWidth = ToolkitTheme.dimensions.floatingSidebarMinWidth.coerceAtMost(maxWidth)
-                if (!isSequelComposed && maxWidth >= minPrimaryWidth) {
-                    anchoredPrimaryWidth = maxWidth.coerceIn(minPrimaryWidth, defaultPrimaryWidth)
-                }
-                val availableForSequel = (maxWidth - minPrimaryWidth).coerceAtLeast(ToolkitTheme.spacing.none)
-                val renderedSequelWidth = if (maxWidth >= ToolkitTheme.dimensions.floatingSidebarMinTwoColumnWidth) {
-                    minOf(sequelWidth, availableForSequel)
-                } else {
-                    sequelWidth
-                }
-                val primaryWidth = if (isSequelComposed) {
-                    val fullSplitWidth = anchoredPrimaryWidth + renderedSequelWidth
-                    if (maxWidth >= fullSplitWidth) {
-                        (maxWidth - renderedSequelWidth).coerceIn(minPrimaryWidth, maxWidth)
-                    } else {
-                        anchoredPrimaryWidth.coerceAtMost(maxWidth)
+                if (!isSequelComposed) {
+                    hasSettledSplit = false
+                    if (maxWidth >= minPrimaryWidth) {
+                        anchoredPrimaryWidth = maxWidth.coerceIn(minPrimaryWidth, defaultPrimaryWidth)
                     }
-                } else {
-                    maxWidth
+                } else if (sequelVisible) {
+                    val fullSplitWidth = anchoredPrimaryWidth + sequelWidth
+                    if (maxWidth >= fullSplitWidth || (!sequelTransition.isRunning && maxWidth >= minTwoColumnWidth)) {
+                        hasSettledSplit = true
+                    }
                 }
+
+                val columnWidths = resolveSequelSplitColumnWidths(
+                    containerWidth = maxWidth,
+                    anchoredPrimaryWidth = anchoredPrimaryWidth,
+                    preferredSequelWidth = sequelWidth,
+                    minPrimaryWidth = minPrimaryWidth,
+                    minTwoColumnWidth = minTwoColumnWidth,
+                    isSequelComposed = isSequelComposed,
+                    isSequelSettled = hasSettledSplit && sequelVisible
+                )
+                val primaryWidth = columnWidths.primaryWidth
+                val renderedSequelWidth = columnWidths.sequelWidth
 
                 Row(modifier = Modifier.fillMaxSize()) {
                     Box(
@@ -397,7 +466,8 @@ fun ToolkitFloatingSidebarScaffold(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = ToolkitTheme.spacing.small),
+                    .padding(bottom = ToolkitTheme.spacing.small)
+                    .heightIn(min = ToolkitTheme.dimensions.denseIconButtonSize),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.small)
             ) {

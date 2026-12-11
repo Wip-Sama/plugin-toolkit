@@ -22,7 +22,8 @@ class SduiStructuredDataSerializationTest {
                 sortColumnKey = "pages",
                 sortAscending = false,
                 maxHeightDp = 320,
-                action = "select_chapter"
+                action = "select_chapter",
+                title = "Chapter Matrix"
             ) {
                 column(key = "chapter", title = "Chapter", weight = 1.5f, sortable = true)
                 column(key = "pages", title = "Pages", widthDp = 90, sortable = true)
@@ -61,7 +62,16 @@ class SduiStructuredDataSerializationTest {
                 label = "Export Formats",
                 placeholder = "Choose formats",
                 searchable = true,
-                showSelectAll = true
+                showSelectAll = true,
+                showSelectedChips = false
+            )
+            splitPane(
+                id = "non_collapsible_split",
+                splitFraction = 0.4f,
+                resizable = true,
+                collapsible = false,
+                first = { text("Left", id = "left_txt") },
+                second = { text("Right", id = "right_txt") }
             )
             rangeSlider(
                 id = "chapter_range",
@@ -81,10 +91,11 @@ class SduiStructuredDataSerializationTest {
         assertEquals(tree, decoded)
 
         val root = assertIs<ColumnNode>(decoded.root)
-        assertEquals(6, root.children.size)
+        assertEquals(7, root.children.size)
 
         val table = assertIs<TableNode>(root.children[0])
         assertEquals("chapters_table", table.id)
+        assertEquals("Chapter Matrix", table.title)
         assertEquals(3, table.columns.size)
         assertEquals("status", table.rows.single().badgeColumnKey)
 
@@ -102,8 +113,13 @@ class SduiStructuredDataSerializationTest {
 
         val multiSelect = assertIs<MultiSelectDropdownNode>(root.children[4])
         assertEquals(setOf("webp", "avif"), multiSelect.selectedKeys)
+        assertEquals(false, multiSelect.showSelectedChips)
 
-        val range = assertIs<RangeSliderNode>(root.children[5])
+        val split = assertIs<SplitPaneNode>(root.children[5])
+        assertEquals("non_collapsible_split", split.id)
+        assertEquals(false, split.collapsible)
+
+        val range = assertIs<RangeSliderNode>(root.children[6])
         assertEquals(10.0, range.startValue)
         assertEquals(45.0, range.endValue)
         assertEquals("ch", range.unitSuffix)

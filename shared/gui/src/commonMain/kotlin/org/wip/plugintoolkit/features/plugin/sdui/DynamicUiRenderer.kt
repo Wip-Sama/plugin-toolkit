@@ -1,6 +1,11 @@
 package org.wip.plugintoolkit.features.plugin.sdui
 
-import androidx.compose.material3.ExposedDropdownMenu
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.DropdownMenuGroup
+import androidx.compose.material3.DropdownMenuPopup
+import androidx.compose.material3.MenuAnchorPosition
+import androidx.compose.material3.MenuDefaults
+import androidx.compose.material3.SelectableDropdownMenuItem
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -1243,20 +1248,43 @@ private fun RenderDropdown(
                 .then(if (node.modifier.enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
         )
 
-        ExposedDropdownMenu(
+        DropdownMenuPopup(
             expanded = expanded && node.modifier.enabled,
             onDismissRequest = { expanded = false },
-            shape = ToolkitTheme.shapes.medium,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+            modifier = Modifier
+                .widthIn(min = ToolkitTheme.dimensions.menuMinWidth)
+                .verticalScroll(rememberScrollState()),
+            popupPositionProvider = MenuDefaults.rememberDropdownMenuPopupPositionProvider(
+                MenuAnchorPosition.Below
+            )
         ) {
-            node.options.forEach { (key, label) ->
-                DropdownMenuItem(
-                    text = { Text(label, style = ToolkitTheme.typography.bodyMedium) },
-                    onClick = {
-                        expanded = false
-                        onEvent(UiEvent.OptionSelected(node.id, key))
-                    }
-                )
+            val entries = node.options.entries.toList()
+            DropdownMenuGroup(
+                shapes = MenuDefaults.groupShape(index = 0, count = 1),
+                containerColor = MenuDefaults.groupStandardContainerColor,
+                tonalElevation = ToolkitTheme.spacing.none,
+                shadowElevation = ToolkitTheme.dimensions.menuElevation
+            ) {
+                entries.forEachIndexed { index, (key, label) ->
+                    val isSelected = key == node.selectedKey
+                    SelectableDropdownMenuItem(
+                        selected = isSelected,
+                        onClick = {
+                            expanded = false
+                            onEvent(UiEvent.OptionSelected(node.id, key))
+                        },
+                        text = { Text(label, style = ToolkitTheme.typography.bodyMedium) },
+                        shapes = MenuDefaults.itemShape(index = index, count = entries.size),
+                        selectedLeadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(MenuDefaults.LeadingIconSize)
+                            )
+                        },
+                        colors = MenuDefaults.selectableItemColors()
+                    )
+                }
             }
         }
     }
@@ -2087,9 +2115,17 @@ private fun RenderDialog(
     )
 }
 
+private fun UiNode.isNestedSplitPane(): Boolean = when (this) {
+    is SplitPaneNode -> true
+    is BoxNode -> children.singleOrNull()?.isNestedSplitPane() == true
+    else -> false
+}
+
 /**
  * Skippable pane wrapper hoisted out of [RenderSplitPane] so dragging the resize handle
  * re-measures pane weights without recomposing heavy child SDUI subtrees on every pointer frame.
+ * Nested [SplitPaneNode]s render directly without an extra enclosing container so multi-pane
+ * workspaces do not get wrapped in a redundant group frame.
  */
 @Composable
 private fun SplitPaneContainer(
@@ -2098,6 +2134,14 @@ private fun SplitPaneContainer(
     containerColor: Color,
     modifier: Modifier = Modifier
 ) {
+    if (paneNode.isNestedSplitPane()) {
+        SafeUiNodeRenderer(
+            node = paneNode,
+            onEvent = onEvent,
+            modifier = modifier
+        )
+        return
+    }
     val innerPadding = if (paneNode.modifier.padding == SpacingSize.NONE) {
         ToolkitTheme.spacing.md
     } else {
@@ -2106,11 +2150,7 @@ private fun SplitPaneContainer(
     Surface(
         modifier = modifier,
         shape = ToolkitTheme.shapes.large,
-        color = containerColor,
-        border = BorderStroke(
-            ToolkitTheme.dimensions.borderUnselected,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = ToolkitTheme.opacity.subtleHighlight)
-        )
+        color = containerColor
     ) {
         SafeUiNodeRenderer(
             node = paneNode,
@@ -2269,8 +2309,8 @@ private fun RenderSplitPane(
                 minPaneSize = minPaneDp,
                 minMainPaneSize = minPaneDp,
                 maxPaneFraction = 0.85f,
-                collapsible = true,
-                clickToCollapseWhenExpanded = true,
+                collapsible = node.collapsible,
+                clickToCollapseWhenExpanded = node.collapsible,
                 handleTooltipCollapse = resizeLabel,
                 handleTooltipExpand = resizeLabel,
                 onLivePaneSizeChanged = { liveSize ->

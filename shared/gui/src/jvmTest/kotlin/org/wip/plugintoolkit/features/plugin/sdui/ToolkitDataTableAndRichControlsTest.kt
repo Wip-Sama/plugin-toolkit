@@ -254,4 +254,60 @@ class ToolkitDataTableAndRichControlsTest {
         assertEquals(emptySet(), assertIs<UiEvent.MultiOptionSelected>(events.last()).selectedKeys)
         composeTestRule.onNodeWithText(placeholder).assertIsDisplayed()
     }
+
+    @Test
+    fun titledTableNormalizesTrailingColonActionAndMultiSelectHidesChipsWhenDisabled() {
+        val events = mutableListOf<UiEvent>()
+        val root = ColumnNode(
+            id = "titled_table_and_no_chips_host",
+            spacing = SpacingSize.SMALL,
+            children = listOf(
+                MultiSelectDropdownNode(
+                    id = "filter_no_chips",
+                    options = mapOf(
+                        "cubari" to "Cubari",
+                        "md" to "MangaDex",
+                        "missing" to "Missing Cubari"
+                    ),
+                    selectedKeys = setOf("cubari", "md", "missing"),
+                    label = "Filter",
+                    showSelectedChips = false
+                ),
+                TableNode(
+                    id = "diff_table",
+                    title = "Local vs Remote Metadata",
+                    action = "open_chapter:",
+                    columns = listOf(
+                        TableColumn(key = "field", title = "Field", widthDp = 96),
+                        TableColumn(key = "local", title = "Local Draft", weight = 1f)
+                    ),
+                    rows = listOf(
+                        TableRow(
+                            key = "ch_68",
+                            cells = mapOf("field" to "Number", "local" to "68")
+                        )
+                    )
+                )
+            )
+        )
+
+        composeTestRule.setContent {
+            AppTheme(appearance = AppearanceSettings()) {
+                Box(modifier = Modifier.size(640.dp, 480.dp)) {
+                    RenderUiNode(node = root, onEvent = events::add)
+                }
+            }
+        }
+
+        // Chips should not be rendered when showSelectedChips = false
+        assertEquals(0, composeTestRule.onAllNodesWithText("Missing Cubari").fetchSemanticsNodes().size)
+
+        // Titled table renders its header and normalizes trailing ':' on row click
+        composeTestRule.onNodeWithText("Local vs Remote Metadata").assertIsDisplayed()
+        composeTestRule.onNodeWithText("68").performClick()
+
+        val click = assertIs<UiEvent.Click>(events.last())
+        assertEquals("diff_table", click.nodeId)
+        assertEquals("open_chapter:ch_68", click.action)
+    }
 }

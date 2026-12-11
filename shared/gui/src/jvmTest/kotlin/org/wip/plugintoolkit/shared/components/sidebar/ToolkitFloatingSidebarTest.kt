@@ -14,6 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.dragAndDrop
@@ -399,5 +400,151 @@ class ToolkitFloatingSidebarTest {
         val settledPrimaryBounds = composeTestRule.onNodeWithTag("toolkit_floating_sidebar_primary").getUnclippedBoundsInRoot()
         assertEquals(300f, settledPrimaryBounds.right.value - settledPrimaryBounds.left.value, 1f)
         composeTestRule.onNodeWithText("Sequel Column").assertIsDisplayed()
+    }
+
+    @Test
+    fun resolveSequelSplitColumnWidthsShrinksBothColumnsWithoutOverflowOnceSettled() {
+        val full = resolveSequelSplitColumnWidths(
+            containerWidth = 560.dp,
+            anchoredPrimaryWidth = 300.dp,
+            preferredSequelWidth = 260.dp,
+            minPrimaryWidth = 240.dp,
+            minTwoColumnWidth = 480.dp,
+            isSequelComposed = true,
+            isSequelSettled = true
+        )
+        assertEquals(300.dp, full.primaryWidth)
+        assertEquals(260.dp, full.sequelWidth)
+
+        val slightlyNarrower = resolveSequelSplitColumnWidths(
+            containerWidth = 520.dp,
+            anchoredPrimaryWidth = 300.dp,
+            preferredSequelWidth = 260.dp,
+            minPrimaryWidth = 240.dp,
+            minTwoColumnWidth = 480.dp,
+            isSequelComposed = true,
+            isSequelSettled = true
+        )
+        assertEquals(270.dp, slightlyNarrower.primaryWidth)
+        assertEquals(250.dp, slightlyNarrower.sequelWidth)
+        assertEquals(520.dp, slightlyNarrower.primaryWidth + slightlyNarrower.sequelWidth)
+
+        val atMinTwoColumn = resolveSequelSplitColumnWidths(
+            containerWidth = 480.dp,
+            anchoredPrimaryWidth = 300.dp,
+            preferredSequelWidth = 260.dp,
+            minPrimaryWidth = 240.dp,
+            minTwoColumnWidth = 480.dp,
+            isSequelComposed = true,
+            isSequelSettled = true
+        )
+        assertEquals(240.dp, atMinTwoColumn.primaryWidth)
+        assertEquals(240.dp, atMinTwoColumn.sequelWidth)
+
+        val inHysteresisBand = resolveSequelSplitColumnWidths(
+            containerWidth = 450.dp,
+            anchoredPrimaryWidth = 300.dp,
+            preferredSequelWidth = 260.dp,
+            minPrimaryWidth = 240.dp,
+            minTwoColumnWidth = 480.dp,
+            isSequelComposed = true,
+            isSequelSettled = true
+        )
+        assertEquals(225.dp, inHysteresisBand.primaryWidth)
+        assertEquals(225.dp, inHysteresisBand.sequelWidth)
+    }
+
+    @Test
+    fun shrinkingExpandedTwoColumnSidebarAdaptsBothColumnsWithoutClippingSequel() {
+        var containerWidth by mutableStateOf(560.dp)
+
+        composeTestRule.setContent {
+            AppTheme(appearance = AppearanceSettings()) {
+                CompositionLocalProvider(LocalDensity provides Density(1f)) {
+                    ToolkitFloatingSidebar(
+                        navigationKey = "plugins",
+                        animateSequelWidth = false,
+                        sequelVisible = true,
+                        sequelContent = { Text("Sequel Column") },
+                        modifier = Modifier.width(containerWidth).height(500.dp)
+                    ) {
+                        Text("Primary Column")
+                    }
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        val initialSequelBounds = composeTestRule.onNodeWithTag("toolkit_floating_sidebar_sequel").getUnclippedBoundsInRoot()
+        assertEquals(260f, initialSequelBounds.right.value - initialSequelBounds.left.value, 1f)
+
+        // Collapse the expanded two-column sidebar slightly to 500dp -> neither column clips
+        containerWidth = 500.dp
+        composeTestRule.waitForIdle()
+        val sidebar500 = composeTestRule.onNodeWithTag("toolkit_floating_sidebar").getUnclippedBoundsInRoot()
+        val primary500 = composeTestRule.onNodeWithTag("toolkit_floating_sidebar_primary").getUnclippedBoundsInRoot()
+        val sequel500 = composeTestRule.onNodeWithTag("toolkit_floating_sidebar_sequel").getUnclippedBoundsInRoot()
+        assertEquals(255f, primary500.right.value - primary500.left.value, 1f)
+        assertEquals(245f, sequel500.right.value - sequel500.left.value, 1f)
+        assertTrue(
+            sequel500.right.value <= sidebar500.right.value + 0.5f,
+            "Sequel right (${sequel500.right}) must not clip past sidebar right (${sidebar500.right})"
+        )
+
+        // Collapse further inside the hysteresis band (460dp) -> still adapts cleanly without clipping
+        containerWidth = 460.dp
+        composeTestRule.waitForIdle()
+        val sidebar460 = composeTestRule.onNodeWithTag("toolkit_floating_sidebar").getUnclippedBoundsInRoot()
+        val primary460 = composeTestRule.onNodeWithTag("toolkit_floating_sidebar_primary").getUnclippedBoundsInRoot()
+        val sequel460 = composeTestRule.onNodeWithTag("toolkit_floating_sidebar_sequel").getUnclippedBoundsInRoot()
+        assertEquals(230f, primary460.right.value - primary460.left.value, 1f)
+        assertEquals(230f, sequel460.right.value - sequel460.left.value, 1f)
+        assertTrue(
+            sequel460.right.value <= sidebar460.right.value + 0.5f,
+            "Sequel right (${sequel460.right}) must not clip past sidebar right (${sidebar460.right})"
+        )
+    }
+
+    @Test
+    fun sidebarScaffoldKeepsConsistentTitleAndContentSpacingWithAndWithoutHeaderButton() {
+        var showToggleButton by mutableStateOf(true)
+
+        composeTestRule.setContent {
+            AppTheme(appearance = AppearanceSettings()) {
+                CompositionLocalProvider(LocalDensity provides Density(1f)) {
+                    Box(modifier = Modifier.width(300.dp).height(400.dp)) {
+                        ToolkitFloatingSidebarScaffold(
+                            title = "Sidebar Title",
+                            headerActions = if (showToggleButton) {
+                                {
+                                    ToolkitSequelSidebarToggleButton(
+                                        isExpanded = false,
+                                        onToggle = {}
+                                    )
+                                }
+                            } else null,
+                            headerExtraContent = {
+                                Text("Search Box", modifier = Modifier.testTag("sidebar_search_box"))
+                            }
+                        ) {
+                            Text("Body Content")
+                        }
+                    }
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        val titleWithButton = composeTestRule.onNodeWithText("Sidebar Title").getUnclippedBoundsInRoot()
+        val searchWithButton = composeTestRule.onNodeWithTag("sidebar_search_box").getUnclippedBoundsInRoot()
+
+        showToggleButton = false
+        composeTestRule.waitForIdle()
+        val titleWithoutButton = composeTestRule.onNodeWithText("Sidebar Title").getUnclippedBoundsInRoot()
+        val searchWithoutButton = composeTestRule.onNodeWithTag("sidebar_search_box").getUnclippedBoundsInRoot()
+
+        assertEquals(titleWithButton.top.value, titleWithoutButton.top.value, 0.5f)
+        assertEquals(titleWithButton.bottom.value, titleWithoutButton.bottom.value, 0.5f)
+        assertEquals(searchWithButton.top.value, searchWithoutButton.top.value, 0.5f)
     }
 }

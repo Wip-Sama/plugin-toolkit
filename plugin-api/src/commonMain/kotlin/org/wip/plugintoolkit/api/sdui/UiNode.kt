@@ -585,7 +585,8 @@ data class SplitPaneNode @JvmOverloads constructor(
     val splitFraction: Float = 0.35f,
     val isHorizontal: Boolean = true,
     override val modifier: UiModifier = UiModifier.None,
-    val resizable: Boolean = true
+    val resizable: Boolean = true,
+    val collapsible: Boolean = true
 ) : UiNode
 
 @Serializable
@@ -754,6 +755,7 @@ data class TableNode @JvmOverloads constructor(
     val emptyText: String? = null,
     val maxHeightDp: Int? = null,
     val action: String? = null,
+    val title: String? = null,
     override val modifier: UiModifier = UiModifier.None
 ) : UiNode
 
@@ -828,6 +830,7 @@ data class MultiSelectDropdownNode @JvmOverloads constructor(
     val placeholder: String? = null,
     val searchable: Boolean = true,
     val showSelectAll: Boolean = true,
+    val showSelectedChips: Boolean = true,
     override val modifier: UiModifier = UiModifier.None
 ) : UiNode
 

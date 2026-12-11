@@ -1,3 +1,19 @@
+Version: 4.2.0
+Date: 11-12-2026
+Added:
+	- Support for Snap Layouts on windows
+Changes:
+	- New icons in the app bar
+	- Trying to open multiple istances of the app will now open teh already open one, if multi istance is enabled it will start multiple istances (May be removed in the future)
+	- Only a singular click needed to reopen the app from icon
+	- Switched to material3 contextual menu
+	- Updated execute menu for flows and capabilities
+	- Updated the version selecto in the changelog menu
+Fixed:
+	- The settings would not update correctly teh theme upn switching it  
+	- Double column sidebar could be made clip it's content by resizing it after it expanded
+	- Sometimes the progress bar in teh job report card would stay stuck in animating mode even after the job completed
+----------------------------------------------------------------------------------------------------
 Version: 4.1.0
 Date: 30-11-2026
 Added:

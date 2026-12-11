@@ -34,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import kotlinx.coroutines.delay
@@ -79,6 +80,31 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import kotlin.time.Clock
+
+internal const val CAPABILITY_BREAKDOWN_PROGRESS_TAG_PREFIX = "capability_breakdown_progress_"
+
+/**
+ * Returns whether progress indicators for a job in the given [status] should render in the
+ * animated wavy style rather than the static flat bar style.
+ */
+internal fun isJobProgressAnimating(status: JobStatus): Boolean =
+    status == JobStatus.Running ||
+        status == JobStatus.Queued ||
+        status == JobStatus.PauseRequested
+
+/**
+ * Shared modifier sizing for linear progress bars that switch between the intrinsic wavy height
+ * while animating and the compact static bar height once paused or concluded.
+ */
+@Composable
+internal fun jobProgressBarModifier(isAnimating: Boolean): Modifier =
+    if (isAnimating) {
+        Modifier.fillMaxWidth()
+    } else {
+        Modifier
+            .fillMaxWidth()
+            .height(ToolkitTheme.dimensions.capabilityProgressBarHeight)
+    }
 
 private data class LiveResourceSnapshot(
     val memoryBytes: Long,
@@ -300,6 +326,8 @@ internal fun ExecutionInfoSection(
             val totalMs = maxOf(durationMs ?: 0L, totalAllCapMs).coerceAtLeast(1L)
             val overheadMs = (totalMs - totalAllCapMs).coerceAtLeast(0L)
 
+            val isProgressAnimating = isJobProgressAnimating(job.status)
+
             Column(
                 verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.small),
                 modifier = Modifier.fillMaxWidth()
@@ -308,7 +336,8 @@ internal fun ExecutionInfoSection(
                     CapabilityBreakdownCard(
                         capabilityName = capName,
                         executions = executions,
-                        totalJobDurationMs = totalMs
+                        totalJobDurationMs = totalMs,
+                        isAnimating = isProgressAnimating
                     )
                 }
                 if (overheadMs > 0L) {
@@ -377,6 +406,7 @@ private fun CapabilityBreakdownCard(
     capabilityName: String,
     executions: List<CapabilityExecutionMetric>,
     totalJobDurationMs: Long,
+    isAnimating: Boolean,
     modifier: Modifier = Modifier
 ) {
     val count = executions.size
@@ -456,8 +486,9 @@ private fun CapabilityBreakdownCard(
         Spacer(modifier = Modifier.height(ToolkitTheme.spacing.extraSmall))
         ToolkitLinearProgressIndicator(
             progress = fraction,
-            wavy = true,
-            modifier = Modifier.fillMaxWidth(),
+            wavy = isAnimating,
+            modifier = jobProgressBarModifier(isAnimating)
+                .testTag("$CAPABILITY_BREAKDOWN_PROGRESS_TAG_PREFIX$capabilityName"),
             color = MaterialTheme.colorScheme.primary,
             trackColor = MaterialTheme.colorScheme.surfaceVariant
         )

@@ -1,6 +1,10 @@
 package org.wip.plugintoolkit.features.plugin.sdui
 
-import androidx.compose.material3.ExposedDropdownMenu
+import androidx.compose.material3.DropdownMenuGroup
+import androidx.compose.material3.DropdownMenuPopup
+import androidx.compose.material3.MenuAnchorPosition
+import androidx.compose.material3.MenuDefaults
+import androidx.compose.ui.window.PopupProperties
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -538,24 +542,37 @@ internal fun RenderSearchBar(
                 }
         )
 
-        ExposedDropdownMenu(
+        DropdownMenuPopup(
             expanded = isEnabled && isFocused && suggestionsExpanded && filteredSuggestions.isNotEmpty(),
             onDismissRequest = { suggestionsExpanded = false },
-            shape = ToolkitTheme.shapes.medium,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+            modifier = Modifier
+                .widthIn(min = ToolkitTheme.dimensions.menuMinWidth)
+                .verticalScroll(rememberScrollState()),
+            popupPositionProvider = MenuDefaults.rememberDropdownMenuPopupPositionProvider(
+                MenuAnchorPosition.Below
+            ),
+            properties = PopupProperties(focusable = false)
         ) {
-            filteredSuggestions.forEach { suggestion ->
-                DropdownMenuItem(
-                    text = { Text(suggestion, style = ToolkitTheme.typography.bodyMedium) },
-                    onClick = {
-                        localQuery = suggestion
-                        suggestionsExpanded = false
-                        onEvent(UiEvent.TextChanged(node.id, suggestion))
-                        if (node.action != null) {
-                            onEvent(UiEvent.Click(node.id, node.action))
-                        }
-                    }
-                )
+            DropdownMenuGroup(
+                shapes = MenuDefaults.groupShape(index = 0, count = 1),
+                containerColor = MenuDefaults.groupStandardContainerColor,
+                tonalElevation = ToolkitTheme.spacing.none,
+                shadowElevation = ToolkitTheme.dimensions.menuElevation
+            ) {
+                filteredSuggestions.forEachIndexed { index, suggestion ->
+                    DropdownMenuItem(
+                        onClick = {
+                            localQuery = suggestion
+                            suggestionsExpanded = false
+                            onEvent(UiEvent.TextChanged(node.id, suggestion))
+                            if (node.action != null) {
+                                onEvent(UiEvent.Click(node.id, node.action))
+                            }
+                        },
+                        text = { Text(suggestion, style = ToolkitTheme.typography.bodyMedium) },
+                        shape = MenuDefaults.itemShape(index = index, count = filteredSuggestions.size).shape
+                    )
+                }
             }
         }
     }

@@ -23,7 +23,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.AppBarRow
+import org.wip.plugintoolkit.shared.components.menu.ToolkitAppBarRow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -71,6 +71,7 @@ import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
 import org.wip.plugintoolkit.ui.desktopNavTransitionSpec
+import org.wip.plugintoolkit.ui.detailPaneSurfaceColor
 import org.wip.plugintoolkit.ui.opaqueNavEntry
 import androidx.savedstate.serialization.SavedStateConfiguration
 import kotlinx.serialization.Serializable
@@ -245,7 +246,6 @@ fun SettingsScreen(
     )
 
     val scope = rememberCoroutineScope()
-    val detailSurfaceColor = MaterialTheme.colorScheme.surfaceContainerLowest
 
     ToolkitAdaptiveListDetailWorkspace<SettingNavKey>(
         listPaneWidth = ToolkitTheme.dimensions.floatingSidebarDefaultWidth,
@@ -377,11 +377,8 @@ fun SettingsScreen(
                             val resetMsg = stringResource(Res.string.shortcuts_reset_all_confirm)
                             val hasCustomBindings = settings.shortcuts.customBindings.isNotEmpty() ||
                                 settings.shortcuts.customRelativePriorities.isNotEmpty()
-                            AppBarRow(
-                                maxItemCount = 1,
-                                overflowIndicator = { menuState ->
-                                    AdaptiveAppBarOverflowButton(menuState = menuState)
-                                }
+                            ToolkitAppBarRow(
+                                maxItemCount = 1
                             ) {
                                 clickableItem(
                                     onClick = {
@@ -479,15 +476,15 @@ fun SettingsScreen(
                                 popTransitionSpec = desktopNavTransitionSpec()
                             ) { key ->
                                 when (key) {
-                                    SettingNavKey.Appearance -> opaqueNavEntry(key, containerColor = detailSurfaceColor) {
+                                    SettingNavKey.Appearance -> opaqueNavEntry(key, containerColor = detailPaneSurfaceColor) {
                                         AutoSettingsView(key as SettingNavKey, viewModel, registry)
                                     }
 
-                                    SettingNavKey.SystemSettings -> opaqueNavEntry(key, containerColor = detailSurfaceColor) {
+                                    SettingNavKey.SystemSettings -> opaqueNavEntry(key, containerColor = detailPaneSurfaceColor) {
                                         AutoSettingsView(key as SettingNavKey, viewModel, registry)
                                     }
 
-                                    SettingNavKey.Shortcuts -> opaqueNavEntry(key, containerColor = detailSurfaceColor) {
+                                    SettingNavKey.Shortcuts -> opaqueNavEntry(key, containerColor = detailPaneSurfaceColor) {
                                         ShortcutsSettingsView(
                                             shortcutManager = shortcutManager,
                                             settingsViewModel = viewModel,
@@ -495,15 +492,15 @@ fun SettingsScreen(
                                         )
                                     }
 
-                                    SettingNavKey.NotificationHistory -> opaqueNavEntry(key, containerColor = detailSurfaceColor) {
+                                    SettingNavKey.NotificationHistory -> opaqueNavEntry(key, containerColor = detailPaneSurfaceColor) {
                                         NotificationHistoryView()
                                     }
 
-                                    SettingNavKey.About -> opaqueNavEntry(key, containerColor = detailSurfaceColor) {
+                                    SettingNavKey.About -> opaqueNavEntry(key, containerColor = detailPaneSurfaceColor) {
                                         AboutView()
                                     }
 
-                                    SettingNavKey.BroadSearch -> opaqueNavEntry(key, containerColor = detailSurfaceColor) {
+                                    SettingNavKey.BroadSearch -> opaqueNavEntry(key, containerColor = detailPaneSurfaceColor) {
                                         BroadSearchResultsView(
                                             searchQuery = searchQuery,
                                             allDefinitions = allDefinitions,
@@ -520,7 +517,7 @@ fun SettingsScreen(
                                         )
                                     }
 
-                                    else -> opaqueNavEntry(key, containerColor = detailSurfaceColor) { PlaceholderView("Error") }
+                                    else -> opaqueNavEntry(key, containerColor = detailPaneSurfaceColor) { PlaceholderView("Error") }
                                 }
                             }
                         }

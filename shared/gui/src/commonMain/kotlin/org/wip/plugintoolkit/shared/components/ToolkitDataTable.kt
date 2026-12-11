@@ -97,6 +97,7 @@ fun ToolkitDataTable(
     columns: List<ToolkitTableColumn>,
     rows: List<ToolkitTableRow>,
     modifier: Modifier = Modifier,
+    title: String? = null,
     selectedRowKeys: Set<String> = emptySet(),
     sortColumnKey: String? = null,
     sortAscending: Boolean = true,
@@ -118,12 +119,31 @@ fun ToolkitDataTable(
                     MaterialTheme.colorScheme.outlineVariant
                 )
             ) {
-                if (columns.isEmpty()) {
-                    EmptyTablePlaceholder(emptyText = emptyText)
-                    return@Surface
-                }
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    title?.let { headerTitle ->
+                        Text(
+                            text = headerTitle,
+                            style = ToolkitTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                .padding(
+                                    horizontal = ToolkitTheme.spacing.md,
+                                    vertical = ToolkitTheme.spacing.sm
+                                )
+                        )
+                        HorizontalDivider(
+                            thickness = ToolkitTheme.dimensions.borderUnselected,
+                            color = MaterialTheme.colorScheme.outlineVariant
+                        )
+                    }
+                    if (columns.isEmpty()) {
+                        EmptyTablePlaceholder(emptyText = emptyText)
+                        return@Column
+                    }
 
-                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                     val horizontalScrollState = rememberScrollState()
                     val verticalScrollState = rememberScrollState()
                     val minColWidth = ToolkitTheme.dimensions.sduiTableColumnMinWidth
@@ -251,6 +271,7 @@ fun ToolkitDataTable(
                             )
                         }
                     }
+                }
                 }
             }
         }

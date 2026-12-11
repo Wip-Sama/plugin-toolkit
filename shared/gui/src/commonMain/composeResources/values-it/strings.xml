@@ -598,6 +598,9 @@
     <string name="changelog_filter_major">Major</string>
     <string name="changelog_filter_minor">Minor</string>
     <string name="changelog_filter_patch">Patch</string>
+    <string name="changelog_filter_all">Tutti</string>
+    <string name="changelog_filter_reset">Ripristina</string>
+    <string name="plugin_fix_parameter_errors">Correggi gli errori dei parametri prima di eseguire</string>
     <string name="job_execution_info_title">Info di Esecuzione</string>
     <string name="job_started_at_label">Avviato</string>
     <string name="job_completed_at_label">Completato</string>
@@ -1172,4 +1175,6 @@
     <string name="pane_drag_to_resize_or_collapse">Clicca per comprimere · Trascina per ridimensionare</string>
     <string name="pane_drag_or_click_to_expand">Clicca o trascina per espandere</string>
     <string name="flow_toolbar_no_custom_colors">Nessun colore personalizzato nel flusso</string>
+    <string name="tray_open">Apri</string>
+    <string name="tray_exit">Esci</string>
 </resources>

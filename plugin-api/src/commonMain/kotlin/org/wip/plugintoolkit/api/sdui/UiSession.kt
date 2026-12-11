@@ -566,6 +566,7 @@ abstract class UiContainerBuilder {
         placeholder: String? = null,
         searchable: Boolean = true,
         showSelectAll: Boolean = true,
+        showSelectedChips: Boolean = true,
         modifier: UiModifier = UiModifier.None
     ) {
         add(
@@ -577,6 +578,7 @@ abstract class UiContainerBuilder {
                 placeholder = placeholder,
                 searchable = searchable,
                 showSelectAll = showSelectAll,
+                showSelectedChips = showSelectedChips,
                 modifier = modifier
             )
         )
@@ -943,6 +945,7 @@ abstract class UiContainerBuilder {
         splitFraction: Float = 0.35f,
         isHorizontal: Boolean = true,
         resizable: Boolean = true,
+        collapsible: Boolean = true,
         modifier: UiModifier = UiModifier.None,
         first: UiContainerBuilder.() -> Unit,
         second: UiContainerBuilder.() -> Unit
@@ -957,7 +960,8 @@ abstract class UiContainerBuilder {
                 splitFraction = splitFraction,
                 isHorizontal = isHorizontal,
                 modifier = modifier,
-                resizable = resizable
+                resizable = resizable,
+                collapsible = collapsible
             )
         )
     }
@@ -1174,6 +1178,7 @@ abstract class UiContainerBuilder {
         emptyText: String? = null,
         maxHeightDp: Int? = null,
         action: String? = null,
+        title: String? = null,
         modifier: UiModifier = UiModifier.None
     ) {
         add(
@@ -1187,6 +1192,7 @@ abstract class UiContainerBuilder {
                 emptyText = emptyText,
                 maxHeightDp = maxHeightDp,
                 action = action,
+                title = title,
                 modifier = modifier
             )
         )
@@ -1200,6 +1206,7 @@ abstract class UiContainerBuilder {
         emptyText: String? = null,
         maxHeightDp: Int? = null,
         action: String? = null,
+        title: String? = null,
         modifier: UiModifier = UiModifier.None,
         block: TableBuilder.() -> Unit
     ) {
@@ -1215,6 +1222,7 @@ abstract class UiContainerBuilder {
                 emptyText = emptyText,
                 maxHeightDp = maxHeightDp,
                 action = action,
+                title = title,
                 modifier = modifier
             )
         )

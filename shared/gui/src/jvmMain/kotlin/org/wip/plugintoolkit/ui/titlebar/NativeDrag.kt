@@ -82,6 +82,18 @@ object NativeDrag {
      */
     @JvmStatic external fun setDraggableRects(hwnd: Long, rects: IntArray): Boolean
 
+    /**
+     * Sets the Maximize/Restore button bounds in physical client pixels for Windows 11 Snap Layouts (`HTMAXBUTTON`).
+     * Passing `widthPx <= 0` or `heightPx <= 0` clears the registered maximize button region.
+     */
+    @JvmStatic external fun setMaximizeButtonRect(
+        hwnd: Long,
+        xPx: Int,
+        yPx: Int,
+        widthPx: Int,
+        heightPx: Int
+    ): Boolean
+
     // ── High-level safe wrappers ───────────────────────────────────────────────
 
     /**
@@ -212,6 +224,30 @@ object NativeDrag {
             Logger.w(e) { "NativeDrag: setDraggableRects failed" }
             false
         }
+    }
+
+    /**
+     * Sets the Maximize/Restore button bounds in DP so Windows 11 displays native Snap Layouts
+     * when hovering over the button (`HTMAXBUTTON`).
+     */
+    fun setMaximizeButtonRectFor(window: Window, rect: TitleBarRect): Boolean {
+        if (!PlatformUtils.isWindows) return false
+        if (!ensureLoaded()) return false
+        val hwnd = WindowFrameUtils.getHwndAsLong(window)
+        if (hwnd == 0L) return false
+        return try {
+            setMaximizeButtonRect(hwnd, rect.x, rect.y, rect.width, rect.height)
+        } catch (e: Throwable) {
+            Logger.w(e) { "NativeDrag: setMaximizeButtonRect failed" }
+            false
+        }
+    }
+
+    /**
+     * Clears the registered Maximize/Restore button bounds for the given window.
+     */
+    fun clearMaximizeButtonRectFor(window: Window): Boolean {
+        return setMaximizeButtonRectFor(window, TitleBarRect(0, 0, 0, 0))
     }
 
     /**
