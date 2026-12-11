@@ -6,8 +6,10 @@ import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
 import com.sun.jna.Structure
+import com.sun.jna.platform.win32.Advapi32Util
 import com.sun.jna.platform.win32.WinDef
 import com.sun.jna.platform.win32.WinNT
+import com.sun.jna.platform.win32.WinReg
 import com.sun.jna.ptr.IntByReference
 import org.wip.plugintoolkit.core.utils.PlatformUtils
 import java.awt.Frame
@@ -75,8 +77,18 @@ object WindowFrameUtils {
     // DWM window attribute constants
     private const val DWMWA_USE_IMMERSIVE_DARK_MODE = 20
     private const val DWMWA_WINDOW_CORNER_PREFERENCE = 33
+    private const val DWMWA_BORDER_COLOR = 34
     private const val DWMWA_CAPTION_COLOR = 35
     private const val DWMWA_TEXT_COLOR = 36
+
+    // DWM border color sentinel (0xFFFFFFFF -> system default inactive/active border)
+    internal const val DWMWA_COLOR_DEFAULT = -1
+
+    // Windows DWM registry path & keys for accent border preference
+    private const val DWM_REG_PATH = "Software\\Microsoft\\Windows\\DWM"
+    private const val DWM_REG_COLOR_PREVALENCE = "ColorPrevalence"
+    private const val DWM_REG_ACCENT_COLOR = "AccentColor"
+    private const val DWM_REG_COLORIZATION_COLOR = "ColorizationColor"
 
     // Corner preference values
     private const val DWMWCP_ROUND = 2
@@ -142,6 +154,77 @@ object WindowFrameUtils {
             }
         } catch (e: Throwable) {
             Logger.w(e) { "DWM: Failed to apply native title bar theme" }
+        }
+    }
+
+    /**
+     * Resolves the Win32 `COLORREF` (`0x00BBGGRR`) to pass to `DWMWA_BORDER_COLOR` for a
+     * focused custom-chrome window, honoring the Windows "Show accent color on title bars
+     * and window borders" (`ColorPrevalence == 1`) setting.
+     *
+     * @param colorPrevalence Registry value of `HKCU\Software\Microsoft\Windows\DWM\ColorPrevalence`.
+     * @param accentColorAbgr Registry value of `AccentColor` in `0xAABBGGRR` layout, if present.
+     * @param colorizationArgb Fallback registry value of `ColorizationColor` in `0xAARRGGBB` layout.
+     */
+    internal fun resolveActiveBorderColorRef(
+        colorPrevalence: Int,
+        accentColorAbgr: Int?,
+        colorizationArgb: Int? = null
+    ): Int {
+        if (colorPrevalence != 1) return DWMWA_COLOR_DEFAULT
+        if (accentColorAbgr != null) {
+            return accentColorAbgr and 0x00FFFFFF
+        }
+        if (colorizationArgb != null) {
+            val r = (colorizationArgb ushr 16) and 0xFF
+            val g = (colorizationArgb ushr 8) and 0xFF
+            val b = colorizationArgb and 0xFF
+            return (b shl 16) or (g shl 8) or r
+        }
+        return DWMWA_COLOR_DEFAULT
+    }
+
+    /**
+     * Synchronizes the Windows 11 DWM 1px rounded border color with window focus state for
+     * custom-chrome windows (where `WM_NCCALCSIZE` + cleared `WS_SYSMENU` suppresses DWM's
+     * automatic active accent border).
+     */
+    fun updateCustomChromeBorderFocus(window: Window, isFocused: Boolean) {
+        if (!PlatformUtils.isWindows || !window.isDisplayable) return
+        val dwm = DwmapiLib.INSTANCE ?: return
+        try {
+            val hwnd = getHwnd(window) ?: return
+            val borderColorRef = if (isFocused) readWindowsAccentBorderColorRef() else DWMWA_COLOR_DEFAULT
+            val borderVal = IntByReference(borderColorRef)
+            dwm.DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, borderVal.pointer, 4)
+        } catch (e: Throwable) {
+            Logger.w(e) { "DWM: Failed to update custom chrome focus border (isFocused=$isFocused)" }
+        }
+    }
+
+    private fun readWindowsAccentBorderColorRef(): Int {
+        return try {
+            val prevalence = if (Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, DWM_REG_PATH, DWM_REG_COLOR_PREVALENCE)) {
+                Advapi32Util.registryGetIntValue(WinReg.HKEY_CURRENT_USER, DWM_REG_PATH, DWM_REG_COLOR_PREVALENCE)
+            } else {
+                0
+            }
+            if (prevalence != 1) return DWMWA_COLOR_DEFAULT
+
+            val accentAbgr = if (Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, DWM_REG_PATH, DWM_REG_ACCENT_COLOR)) {
+                Advapi32Util.registryGetIntValue(WinReg.HKEY_CURRENT_USER, DWM_REG_PATH, DWM_REG_ACCENT_COLOR)
+            } else {
+                null
+            }
+            val colorizationArgb = if (accentAbgr == null && Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, DWM_REG_PATH, DWM_REG_COLORIZATION_COLOR)) {
+                Advapi32Util.registryGetIntValue(WinReg.HKEY_CURRENT_USER, DWM_REG_PATH, DWM_REG_COLORIZATION_COLOR)
+            } else {
+                null
+            }
+            resolveActiveBorderColorRef(prevalence, accentAbgr, colorizationArgb)
+        } catch (e: Throwable) {
+            Logger.w(e) { "DWM: Failed to read Windows accent border preference from registry" }
+            DWMWA_COLOR_DEFAULT
         }
     }
 

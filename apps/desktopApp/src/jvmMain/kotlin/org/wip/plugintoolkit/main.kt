@@ -98,6 +98,8 @@ import plugintoolkit.composeapp.generated.resources.app_name
 import plugintoolkit.composeapp.generated.resources.tray_exit
 import plugintoolkit.composeapp.generated.resources.tray_open
 import java.awt.Dimension
+import java.awt.event.WindowEvent
+import java.awt.event.WindowFocusListener
 import java.io.File
 import javax.swing.JOptionPane
 import javax.swing.JOptionPane.showMessageDialog
@@ -628,6 +630,7 @@ fun runMain(
                         // subclasses WndProc for WM_NCCALCSIZE (removes native title bar), and
                         // activates DWM drop shadow + rounded corners via native JNI DLL.
                         NativeDrag.initWindowFor(window)
+                        WindowFrameUtils.updateCustomChromeBorderFocus(window, isFocused = window.isFocused)
                     } else {
                         val isDark = when (appSettings.appearance.theme) {
                             AppTheme.Dark, AppTheme.Amoled -> true
@@ -638,6 +641,27 @@ fun runMain(
                             window = window,
                             isDark = isDark
                         )
+                    }
+                }
+
+                DisposableEffect(window, useCustomTitleBar) {
+                    if (!useCustomTitleBar || !PlatformUtils.isWindows) {
+                        onDispose {}
+                    } else {
+                        val focusListener = object : WindowFocusListener {
+                            override fun windowGainedFocus(e: WindowEvent?) {
+                                WindowFrameUtils.updateCustomChromeBorderFocus(window, isFocused = true)
+                            }
+
+                            override fun windowLostFocus(e: WindowEvent?) {
+                                WindowFrameUtils.updateCustomChromeBorderFocus(window, isFocused = false)
+                            }
+                        }
+                        window.addWindowFocusListener(focusListener)
+                        onDispose {
+                            window.removeWindowFocusListener(focusListener)
+                            WindowFrameUtils.updateCustomChromeBorderFocus(window, isFocused = false)
+                        }
                     }
                 }
 
