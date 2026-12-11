@@ -17,6 +17,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
 import org.jetbrains.compose.resources.stringResource
 import org.junit.Rule
 import org.wip.plugintoolkit.shared.components.settings.ExpressiveMenu
@@ -144,6 +145,45 @@ class ExpressiveMenusTest {
         composeTestRule.waitForIdle()
 
         assertEquals("Delete", lastAction)
+    }
+
+    @Test
+    fun toolkitDropdownMenuScrollsInsideRoundedGroupWhenBounded() {
+        var expanded by mutableStateOf(false)
+        var picked by mutableStateOf("")
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                Box {
+                    Button(onClick = { expanded = true }) {
+                        Text("Open Long Menu")
+                    }
+                    ToolkitDropdownMenu(
+                        expanded = expanded,
+                        onDismissRequest = { expanded = false },
+                        maxHeight = 160.dp
+                    ) {
+                        (1..25).forEach { idx ->
+                            val label = "Version 1.$idx.0"
+                            ToolkitDropdownMenuItem(
+                                text = { Text(label) },
+                                onClick = {
+                                    picked = label
+                                    expanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        composeTestRule.onNodeWithText("Open Long Menu").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Version 1.1.0").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("Version 1.1.0", picked)
     }
 
     @Test

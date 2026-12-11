@@ -5,8 +5,8 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -14,18 +14,23 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,10 +38,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.serialization.json.JsonElement
 import org.jetbrains.compose.resources.stringResource
 import org.wip.plugintoolkit.api.FileAccess
@@ -44,8 +48,6 @@ import org.wip.plugintoolkit.api.ParameterMetadata
 import org.wip.plugintoolkit.api.ParameterRole
 import org.wip.plugintoolkit.core.theme.ToolkitTheme
 import org.wip.plugintoolkit.features.plugin.logic.ParameterDependencyGraph
-import org.wip.plugintoolkit.shared.components.ToolkitCard
-import org.wip.plugintoolkit.shared.components.SectionHeader
 import plugintoolkit.composeapp.generated.resources.Res
 import plugintoolkit.composeapp.generated.resources.action_hide_advanced
 import plugintoolkit.composeapp.generated.resources.action_show_advanced
@@ -67,6 +69,13 @@ data class ExecutionParameter(
     val customExtensions: List<String>? = null
 )
 
+/**
+ * Material 3 Expressive execution parameters layout.
+ *
+ * Sits directly on the detail pane canvas (`surfaceContainerLowest`) without an outer card wrapper,
+ * grouping parameters into borderless tonal `surfaceContainerLow` sections for clean visual hierarchy.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ExecutionParametersCard(
     title: String,
@@ -85,71 +94,119 @@ fun ExecutionParametersCard(
     modifier: Modifier = Modifier
 ) {
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
+    val motion = MaterialTheme.motionScheme
 
-    ToolkitCard(modifier = modifier.fillMaxWidth()) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.medium)
+    ) {
+        // Header row: expressive tonal icon badge, title/description, and Save Results switch
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.small),
             itemVerticalAlignment = Alignment.CenterVertically
         ) {
-            Column(
+            Row(
                 modifier = Modifier
                     .widthIn(min = ToolkitTheme.dimensions.sduiTextColumnMinWidth)
-                    .weight(1f, fill = false)
+                    .weight(1f, fill = false),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.medium)
             ) {
-                SectionHeader(
-                    title = title,
-                    icon = icon
-                )
-                if (fileAccess != null && (fileAccess.readsFiles || fileAccess.writesFiles || fileAccess.isDestructive)) {
-                    Spacer(modifier = Modifier.height(ToolkitTheme.spacing.small))
-                    FileAccessChips(fileAccess = fileAccess)
+                Surface(
+                    modifier = Modifier.size(ToolkitTheme.dimensions.settingsIconContainerSize),
+                    shape = ToolkitTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.primaryContainer
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(ToolkitTheme.dimensions.iconMediumSmall)
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.extraSmall)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!description.isNullOrBlank()) {
+                        Text(
+                            text = description,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    stringResource(Res.string.plugin_save_results),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
-                Spacer(modifier = Modifier.width(ToolkitTheme.spacing.small))
-                Switch(
-                    checked = saveResults,
-                    onCheckedChange = onSaveResultsChange,
-                    modifier = Modifier.scale(0.8f)
-                )
+            Surface(
+                shape = ToolkitTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceContainerLow
+            ) {
+                Row(
+                    modifier = Modifier.padding(
+                        horizontal = ToolkitTheme.spacing.mediumSmall,
+                        vertical = ToolkitTheme.spacing.extraSmall
+                    ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.small)
+                ) {
+                    Text(
+                        text = stringResource(Res.string.plugin_save_results),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                    CompositionLocalProvider(
+                        LocalMinimumInteractiveComponentSize provides ToolkitTheme.dimensions.desktopTouchTargetSize
+                    ) {
+                        Switch(
+                            checked = saveResults,
+                            onCheckedChange = onSaveResultsChange
+                        )
+                    }
+                }
             }
         }
 
-        if (!description.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(ToolkitTheme.spacing.small))
-            Text(
-                description,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+        if (fileAccess != null && (fileAccess.readsFiles || fileAccess.writesFiles || fileAccess.isDestructive)) {
+            FileAccessChips(fileAccess = fileAccess)
         }
 
         if (isDestructive) {
-            Spacer(modifier = Modifier.height(ToolkitTheme.spacing.small))
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 color = MaterialTheme.colorScheme.errorContainer,
-                shape = MaterialTheme.shapes.small
+                shape = ToolkitTheme.shapes.medium
             ) {
-                Text(
-                    stringResource(Res.string.plugin_destructive_warning),
-                    color = MaterialTheme.colorScheme.onErrorContainer,
+                Row(
                     modifier = Modifier.padding(ToolkitTheme.spacing.medium),
-                    style = MaterialTheme.typography.labelMedium
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.small)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Warning,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(ToolkitTheme.dimensions.iconMediumSmall)
+                    )
+                    Text(
+                        text = stringResource(Res.string.plugin_destructive_warning),
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
             }
         }
-
-        Spacer(modifier = Modifier.height(ToolkitTheme.spacing.large))
 
         if (parameters.isNotEmpty()) {
             val currentParamElements = remember(parameters) {
@@ -212,13 +269,15 @@ fun ExecutionParametersCard(
             }
 
             if (advancedParams.isNotEmpty()) {
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = { showAdvanced = !showAdvanced },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = ToolkitTheme.shapes.large
                 ) {
                     Icon(
                         imageVector = if (showAdvanced) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = null
+                        contentDescription = null,
+                        modifier = Modifier.size(ToolkitTheme.dimensions.iconMediumSmall)
                     )
                     Spacer(modifier = Modifier.width(ToolkitTheme.spacing.small))
                     Text(
@@ -232,10 +291,10 @@ fun ExecutionParametersCard(
 
                 AnimatedVisibility(
                     visible = showAdvanced,
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically()
+                    enter = fadeIn(motion.fastEffectsSpec()) + expandVertically(motion.defaultSpatialSpec()),
+                    exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(motion.defaultSpatialSpec())
                 ) {
-                    Column(modifier = Modifier.padding(top = ToolkitTheme.spacing.medium)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.medium)) {
                         val advStandard = advancedParams.filter { it.metadata.role == ParameterRole.STANDARD }
                         val advInputLoc = advancedParams.filter { it.metadata.role == ParameterRole.INPUT_LOCATION }
                         val advOutputLoc = advancedParams.filter { it.metadata.role == ParameterRole.OUTPUT_LOCATION }
@@ -292,40 +351,43 @@ private fun ParameterGroup(
     pluginId: String = "",
     onNavigateToPluginSetting: ((pluginId: String, settingKey: String) -> Unit)? = null
 ) {
-    Text(
-        title,
-        style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.Bold,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(vertical = ToolkitTheme.spacing.small)
-    )
-    Surface(
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = ToolkitTheme.shapes.small,
-        border = BorderStroke(ToolkitTheme.dimensions.borderUnselected, MaterialTheme.colorScheme.outlineVariant)
+        verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.small)
     ) {
-        Column(
-            modifier = Modifier.padding(ToolkitTheme.spacing.medium),
-            verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.medium)
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(start = ToolkitTheme.spacing.extraSmall)
+        )
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = ToolkitTheme.shapes.large
         ) {
-            parameters.forEach { param ->
-                DynamicParameterInput(
-                    name = param.name,
-                    metadata = param.metadata,
-                    value = param.value,
-                    onValueChange = param.onValueChange,
-                    enabled = param.enabled,
-                    isAutoGenerated = param.isAutoGenerated,
-                    providedSettings = providedSettings,
-                    providedLocks = providedLocks,
-                    hasUnsavedChanges = hasUnsavedChanges,
-                    pluginId = param.pluginId.ifBlank { pluginId },
-                    onNavigateToPluginSetting = onNavigateToPluginSetting,
-                    customExtensions = param.customExtensions
-                )
+            Column(
+                modifier = Modifier.padding(ToolkitTheme.spacing.medium),
+                verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.medium)
+            ) {
+                parameters.forEach { param ->
+                    DynamicParameterInput(
+                        name = param.name,
+                        metadata = param.metadata,
+                        value = param.value,
+                        onValueChange = param.onValueChange,
+                        enabled = param.enabled,
+                        isAutoGenerated = param.isAutoGenerated,
+                        providedSettings = providedSettings,
+                        providedLocks = providedLocks,
+                        hasUnsavedChanges = hasUnsavedChanges,
+                        pluginId = param.pluginId.ifBlank { pluginId },
+                        onNavigateToPluginSetting = onNavigateToPluginSetting,
+                        customExtensions = param.customExtensions
+                    )
+                }
             }
         }
     }
-    Spacer(modifier = Modifier.height(ToolkitTheme.spacing.medium))
 }

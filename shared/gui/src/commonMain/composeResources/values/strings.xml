@@ -602,6 +602,9 @@
     <string name="changelog_filter_major">Major</string>
     <string name="changelog_filter_minor">Minor</string>
     <string name="changelog_filter_patch">Patch</string>
+    <string name="changelog_filter_all">All</string>
+    <string name="changelog_filter_reset">Reset</string>
+    <string name="plugin_fix_parameter_errors">Fix parameter errors before executing</string>
     <string name="job_execution_info_title">Execution Info</string>
     <string name="job_started_at_label">Started</string>
     <string name="job_completed_at_label">Completed</string>

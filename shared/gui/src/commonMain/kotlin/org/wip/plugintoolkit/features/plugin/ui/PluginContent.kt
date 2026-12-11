@@ -27,8 +27,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -66,6 +66,7 @@ import plugintoolkit.composeapp.generated.resources.action_set_as_default
 import plugintoolkit.composeapp.generated.resources.plugin_execute_capability
 import plugintoolkit.composeapp.generated.resources.plugin_execute_capability_running
 import plugintoolkit.composeapp.generated.resources.plugin_execution_results
+import plugintoolkit.composeapp.generated.resources.plugin_fix_parameter_errors
 import plugintoolkit.composeapp.generated.resources.plugin_id_format
 import plugintoolkit.composeapp.generated.resources.plugin_mem_format
 import plugintoolkit.composeapp.generated.resources.plugin_no_parameters
@@ -273,9 +274,8 @@ fun CapabilityItem(
 ) {
     Surface(
         onClick = onClick,
-        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-        shape = ToolkitTheme.shapes.medium,
-        border = if (isSelected) BorderStroke(ToolkitTheme.dimensions.borderUnselected, MaterialTheme.colorScheme.primary) else null
+        color = if (isSelected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = ToolkitTheme.shapes.large
     ) {
         Column(modifier = Modifier.padding(ToolkitTheme.spacing.medium).fillMaxWidth()) {
             Text(capability.name, fontWeight = FontWeight.Bold)
@@ -418,8 +418,7 @@ fun CapabilityTester(
     if (!isPluginReady && notReadyReason != null) {
         Surface(
             color = MaterialTheme.colorScheme.errorContainer,
-            shape = ToolkitTheme.shapes.small,
-            border = BorderStroke(ToolkitTheme.dimensions.borderThin, MaterialTheme.colorScheme.error.copy(alpha = ToolkitTheme.opacity.borderLow)),
+            shape = ToolkitTheme.shapes.medium,
             modifier = Modifier.fillMaxWidth().padding(bottom = ToolkitTheme.spacing.medium)
         ) {
             Row(
@@ -430,7 +429,7 @@ fun CapabilityTester(
                 Icon(
                     imageVector = Icons.Default.Info,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.error,
+                    tint = MaterialTheme.colorScheme.onErrorContainer,
                     modifier = Modifier.size(ToolkitTheme.dimensions.iconSmall)
                 )
                 Text(
@@ -444,20 +443,20 @@ fun CapabilityTester(
 
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.smallMedium),
+        horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.small),
         verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.small)
     ) {
-        OutlinedButton(
+        FilledTonalButton(
             onClick = onSetAsDefault,
             enabled = isValid,
-            shape = MaterialTheme.shapes.medium
+            shape = ToolkitTheme.shapes.large
         ) {
             Icon(
                 Icons.Default.Bookmark,
                 contentDescription = null,
                 modifier = Modifier.size(ToolkitTheme.dimensions.iconSmall)
             )
-            Spacer(modifier = Modifier.width(ToolkitTheme.spacing.extraSmall))
+            Spacer(modifier = Modifier.width(ToolkitTheme.spacing.small))
             Text(
                 text = stringResource(Res.string.action_set_as_default),
                 maxLines = 1,
@@ -466,16 +465,16 @@ fun CapabilityTester(
             )
         }
 
-        OutlinedButton(
+        FilledTonalButton(
             onClick = onResetDefaults,
-            shape = MaterialTheme.shapes.medium
+            shape = ToolkitTheme.shapes.large
         ) {
             Icon(
                 Icons.Default.Refresh,
                 contentDescription = null,
                 modifier = Modifier.size(ToolkitTheme.dimensions.iconSmall)
             )
-            Spacer(modifier = Modifier.width(ToolkitTheme.spacing.extraSmall))
+            Spacer(modifier = Modifier.width(ToolkitTheme.spacing.small))
             Text(
                 text = stringResource(Res.string.action_reset_to_default),
                 maxLines = 1,
@@ -503,7 +502,7 @@ fun CapabilityTester(
                         )
                     }
                 ),
-            shape = MaterialTheme.shapes.medium,
+            shape = ToolkitTheme.shapes.large,
             enabled = isValid
         ) {
             if (activeJobs.isNotEmpty()) {
@@ -566,7 +565,7 @@ fun CapabilityTester(
         }
     } else if (validationErrors.isNotEmpty()) {
         Text(
-            text = "Fix parameter errors before executing",
+            text = stringResource(Res.string.plugin_fix_parameter_errors),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.error,
             modifier = Modifier.padding(top = ToolkitTheme.spacing.extraSmall)

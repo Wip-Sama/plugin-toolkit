@@ -219,12 +219,15 @@ internal fun JobResultProgressSection(
     progress: JobProgress,
     modifier: Modifier = Modifier
 ) {
+    val isAnimating = isJobProgressAnimating(job.status)
+    val linearBarModifier = jobProgressBarModifier(isAnimating)
+
     Column(modifier = modifier.fillMaxWidth()) {
         // Main Progress Indicator
         ToolkitLinearProgressIndicator(
-            progress = if (progress.mainDisplayMode == ProgressDisplayMode.INDETERMINATE) null else progress.mainProgress,
-            wavy = true,
-            modifier = Modifier.fillMaxWidth(),
+            progress = if (progress.mainDisplayMode == ProgressDisplayMode.INDETERMINATE && isAnimating) null else progress.mainProgress,
+            wavy = isAnimating,
+            modifier = linearBarModifier,
             color = MaterialTheme.colorScheme.primary,
             trackColor = MaterialTheme.colorScheme.surfaceVariant
         )
@@ -316,9 +319,9 @@ internal fun JobResultProgressSection(
             Spacer(modifier = Modifier.height(ToolkitTheme.spacing.extraSmall))
             if (progress.secondaryDisplayMode == ProgressDisplayMode.INDETERMINATE || (secProgress == null && !secMessage.isNullOrBlank())) {
                 ToolkitLinearProgressIndicator(
-                    progress = null,
-                    wavy = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    progress = if (isAnimating) null else (secProgress ?: 0f),
+                    wavy = isAnimating,
+                    modifier = linearBarModifier,
                     color = MaterialTheme.colorScheme.tertiary,
                     trackColor = MaterialTheme.colorScheme.surfaceVariant
                 )
@@ -380,17 +383,17 @@ internal fun JobResultProgressSection(
             Spacer(modifier = Modifier.height(ToolkitTheme.spacing.extraSmall))
             if (detailed?.displayMode == ProgressDisplayMode.INDETERMINATE) {
                 ToolkitLinearProgressIndicator(
-                    progress = null,
-                    wavy = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    progress = if (isAnimating) null else subProg,
+                    wavy = isAnimating,
+                    modifier = linearBarModifier,
                     color = MaterialTheme.colorScheme.secondary,
                     trackColor = MaterialTheme.colorScheme.surfaceVariant
                 )
             } else {
                 ToolkitLinearProgressIndicator(
                     progress = subProg,
-                    wavy = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    wavy = isAnimating,
+                    modifier = linearBarModifier,
                     color = MaterialTheme.colorScheme.secondary,
                     trackColor = MaterialTheme.colorScheme.surfaceVariant
                 )

@@ -118,6 +118,8 @@ data class Dimensions(
     val iconMicro: Dp = 12.dp,
     val menuElevation: Dp = 4.dp,
     val menuMinWidth: Dp = 180.dp,
+    val menuMaxHeight: Dp = 320.dp,
+    val versionDropdownWidth: Dp = 140.dp,
     val iconExtraLarge: Dp = 64.dp,
     val breakpointCompact: Dp = 750.dp,
     val breakpointMedium: Dp = 600.dp,

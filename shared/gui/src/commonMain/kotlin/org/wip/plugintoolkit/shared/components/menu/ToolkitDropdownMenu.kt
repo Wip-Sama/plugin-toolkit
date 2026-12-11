@@ -1,7 +1,9 @@
 package org.wip.plugintoolkit.shared.components.menu
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -21,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.PopupProperties
@@ -37,12 +40,15 @@ import org.wip.plugintoolkit.core.theme.ToolkitTheme
  * - Container color: [MenuDefaults.groupStandardContainerColor]
  * - Shadow elevation: [ToolkitTheme.dimensions.menuElevation]
  * - Tonal elevation: 0dp
+ * - Bounded maximum height ([maxHeight]) with vertical scrolling so long lists stay within the viewport
  */
 @Composable
 fun ToolkitDropdownMenu(
     expanded: Boolean,
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
+    minWidth: Dp = ToolkitTheme.dimensions.menuMinWidth,
+    maxHeight: Dp = ToolkitTheme.dimensions.menuMaxHeight,
     offset: DpOffset = DpOffset(0.dp, 0.dp),
     properties: PopupProperties = MenuDefaults.DefaultMenuProperties,
     content: @Composable ColumnScope.() -> Unit
@@ -50,9 +56,7 @@ fun ToolkitDropdownMenu(
     DropdownMenuPopup(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
-        modifier = modifier
-            .widthIn(min = ToolkitTheme.dimensions.menuMinWidth)
-            .verticalScroll(rememberScrollState()),
+        modifier = modifier,
         popupPositionProvider = MenuDefaults.rememberDropdownMenuPopupPositionProvider(
             dropdownMenuAnchorPosition = MenuAnchorPosition.Below,
             offset = offset
@@ -61,11 +65,18 @@ fun ToolkitDropdownMenu(
     ) {
         DropdownMenuGroup(
             shapes = MenuDefaults.groupShape(index = 0, count = 1),
+            modifier = Modifier
+                .widthIn(min = minWidth)
+                .heightIn(max = maxHeight),
             containerColor = MenuDefaults.groupStandardContainerColor,
             tonalElevation = ToolkitTheme.spacing.none,
-            shadowElevation = ToolkitTheme.dimensions.menuElevation,
-            content = content
-        )
+            shadowElevation = ToolkitTheme.dimensions.menuElevation
+        ) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                content = content
+            )
+        }
     }
 }
 

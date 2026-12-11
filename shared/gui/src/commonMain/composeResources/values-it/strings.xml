@@ -598,6 +598,9 @@
     <string name="changelog_filter_major">Major</string>
     <string name="changelog_filter_minor">Minor</string>
     <string name="changelog_filter_patch">Patch</string>
+    <string name="changelog_filter_all">Tutti</string>
+    <string name="changelog_filter_reset">Ripristina</string>
+    <string name="plugin_fix_parameter_errors">Correggi gli errori dei parametri prima di eseguire</string>
     <string name="job_execution_info_title">Info di Esecuzione</string>
     <string name="job_started_at_label">Avviato</string>
     <string name="job_completed_at_label">Completato</string>

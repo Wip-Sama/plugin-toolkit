@@ -18,7 +18,10 @@ import org.wip.plugintoolkit.core.theme.ToolkitTheme
 import org.wip.plugintoolkit.shared.components.ToolkitChip
 import org.wip.plugintoolkit.shared.components.ToolkitChipStyle
 import org.jetbrains.compose.resources.stringResource
-import plugintoolkit.composeapp.generated.resources.*
+import plugintoolkit.composeapp.generated.resources.Res
+import plugintoolkit.composeapp.generated.resources.plugin_access_delete
+import plugintoolkit.composeapp.generated.resources.plugin_access_read
+import plugintoolkit.composeapp.generated.resources.plugin_access_write
 
 @Composable
 fun FileAccessChips(
@@ -31,16 +34,17 @@ fun FileAccessChips(
 
     Row(
         modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.mediumSmall),
+        horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.small),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (fileAccess.readsFiles) {
+            val readLabel = stringResource(Res.string.plugin_access_read)
             ToolkitChip(
-                text = "Read", //TODO: localize
+                text = readLabel,
                 icon = {
                     Icon(
                         imageVector = Icons.Default.Visibility,
-                        contentDescription = stringResource(Res.string.plugin_access_read), //TODO: localize
+                        contentDescription = readLabel,
                         modifier = Modifier.size(ToolkitTheme.dimensions.iconSmall),
                         tint = MaterialTheme.colorScheme.onPrimaryContainer
                     )
@@ -52,12 +56,13 @@ fun FileAccessChips(
             )
         }
         if (fileAccess.writesFiles) {
+            val writeLabel = stringResource(Res.string.plugin_access_write)
             ToolkitChip(
-                text = "Write", //TODO: localize
+                text = writeLabel,
                 icon = {
                     Icon(
                         imageVector = Icons.Default.Edit,
-                        contentDescription = stringResource(Res.string.plugin_access_write), //TODO: localize
+                        contentDescription = writeLabel,
                         modifier = Modifier.size(ToolkitTheme.dimensions.iconSmall),
                         tint = MaterialTheme.colorScheme.onSecondaryContainer
                     )
@@ -69,12 +74,13 @@ fun FileAccessChips(
             )
         }
         if (fileAccess.isDestructive) {
+            val deleteLabel = stringResource(Res.string.plugin_access_delete)
             ToolkitChip(
-                text = "Delete", //TODO: localize
+                text = deleteLabel,
                 icon = {
                     Icon(
                         imageVector = Icons.Default.Delete,
-                        contentDescription = stringResource(Res.string.plugin_access_delete), //TODO: localize
+                        contentDescription = deleteLabel,
                         modifier = Modifier.size(ToolkitTheme.dimensions.iconSmall),
                         tint = MaterialTheme.colorScheme.onErrorContainer
                     )

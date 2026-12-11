@@ -25,13 +25,14 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -80,6 +81,7 @@ import org.wip.plugintoolkit.shared.components.AdaptiveBackNavigationButton
 import org.wip.plugintoolkit.shared.components.ToolkitAdaptiveListDetailWorkspace
 import org.wip.plugintoolkit.shared.components.ToolkitEmptyState
 import org.wip.plugintoolkit.shared.components.ToolkitTextField
+import org.wip.plugintoolkit.shared.components.ToolkitTooltipBox
 import org.wip.plugintoolkit.shared.components.plugin.DynamicParameterInput
 import org.wip.plugintoolkit.shared.components.plugin.JobResultCard
 import org.wip.plugintoolkit.shared.components.sidebar.SidebarElement
@@ -89,6 +91,7 @@ import org.wip.plugintoolkit.shared.components.sidebar.ToolkitFloatingSidebar
 import org.wip.plugintoolkit.shared.components.sidebar.ToolkitFloatingSidebarScaffold
 import org.wip.plugintoolkit.features.navigation.LocalGlobalRouter
 import plugintoolkit.composeapp.generated.resources.Res
+import plugintoolkit.composeapp.generated.resources.action_clear
 import plugintoolkit.composeapp.generated.resources.action_edit
 import plugintoolkit.composeapp.generated.resources.flow_collected_automatically
 import plugintoolkit.composeapp.generated.resources.flow_execute_button
@@ -258,12 +261,15 @@ fun FlowRunnerView(
                             },
                             trailingIcon = if (searchQuery.isNotEmpty()) {
                                 {
-                                    IconButton(onClick = { searchQuery = "" }) {
-                                        Icon(
-                                            Icons.Default.Close,
-                                            contentDescription = "Clear",
-                                            modifier = Modifier.size(ToolkitTheme.dimensions.iconSmall)
-                                        )
+                                    val clearLabel = stringResource(Res.string.action_clear)
+                                    ToolkitTooltipBox(tooltip = clearLabel) {
+                                        IconButton(onClick = { searchQuery = "" }) {
+                                            Icon(
+                                                Icons.Default.Close,
+                                                contentDescription = clearLabel,
+                                                modifier = Modifier.size(ToolkitTheme.dimensions.iconSmall)
+                                            )
+                                        }
                                     }
                                 }
                             } else null,
@@ -614,12 +620,16 @@ fun FlowRunnerView(
 
                 // Expected Outputs (including SAVE node outputs)
                 if (outputs.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(ToolkitTheme.spacing.large))
                     Text(
-                        stringResource(Res.string.flow_outputs_title),
+                        text = stringResource(Res.string.flow_outputs_title),
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.padding(vertical = ToolkitTheme.spacing.small)
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(
+                            start = ToolkitTheme.spacing.extraSmall,
+                            bottom = ToolkitTheme.spacing.small
+                        )
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.small)) {
                         outputs.forEach { param ->
@@ -639,20 +649,28 @@ fun FlowRunnerView(
                                     )
                                 }
 
-                                DynamicParameterInput(
-                                    name = param.label,
-                                    metadata = metadata,
-                                    value = value,
-                                    onValueChange = { newValue ->
-                                        value = newValue
-                                        parameterValues["${param.nodeId}_${param.portId}"] = newValue
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    shape = ToolkitTheme.shapes.large
+                                ) {
+                                    Box(modifier = Modifier.padding(ToolkitTheme.spacing.medium)) {
+                                        DynamicParameterInput(
+                                            name = param.label,
+                                            metadata = metadata,
+                                            value = value,
+                                            onValueChange = { newValue ->
+                                                value = newValue
+                                                parameterValues["${param.nodeId}_${param.portId}"] = newValue
+                                            }
+                                        )
                                     }
-                                )
+                                }
                             } else {
                                 Surface(
                                     modifier = Modifier.fillMaxWidth(),
-                                    color = MaterialTheme.colorScheme.surfaceContainer,
-                                    shape = MaterialTheme.shapes.medium
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    shape = ToolkitTheme.shapes.large
                                 ) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth().padding(ToolkitTheme.spacing.medium),
@@ -662,11 +680,11 @@ fun FlowRunnerView(
                                         Text(
                                             "${param.label} (${param.dataType.format()})",
                                             style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Bold
+                                            fontWeight = FontWeight.SemiBold
                                         )
                                         Text(
                                             stringResource(Res.string.flow_collected_automatically),
-                                            style = MaterialTheme.typography.labelSmall,
+                                            style = MaterialTheme.typography.labelMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
@@ -674,8 +692,9 @@ fun FlowRunnerView(
                             }
                         }
                     }
-                    Spacer(modifier = Modifier.height(ToolkitTheme.spacing.large))
                 }
+
+                Spacer(modifier = Modifier.height(ToolkitTheme.spacing.large))
 
                 // Validate all flow parameters
                 val isFlowValid = remember(parameterValues.toMap(), flowParameters) {
@@ -699,20 +718,20 @@ fun FlowRunnerView(
 
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.smallMedium),
+                    horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.small),
                     verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.small)
                 ) {
-                    OutlinedButton(
+                    FilledTonalButton(
                         onClick = { viewModel.saveFlowDefaults(currentFlow, parameterValues.toMap()) },
                         enabled = !isFlowLocked,
-                        shape = MaterialTheme.shapes.medium
+                        shape = ToolkitTheme.shapes.large
                     ) {
                         Icon(
                             Icons.Default.Bookmark,
                             contentDescription = null,
                             modifier = Modifier.size(ToolkitTheme.dimensions.iconSmall)
                         )
-                        Spacer(modifier = Modifier.width(ToolkitTheme.spacing.extraSmall))
+                        Spacer(modifier = Modifier.width(ToolkitTheme.spacing.small))
                         Text(
                             text = stringResource(Res.string.action_set_as_default),
                             maxLines = 1,
@@ -721,7 +740,7 @@ fun FlowRunnerView(
                         )
                     }
 
-                    OutlinedButton(
+                    FilledTonalButton(
                         onClick = {
                             flowParameters.forEach { param ->
                                 if (param.type != ParameterType.OUTPUT) {
@@ -730,14 +749,14 @@ fun FlowRunnerView(
                             }
                         },
                         enabled = currentFlow.defaultValues.isNotEmpty(),
-                        shape = MaterialTheme.shapes.medium
+                        shape = ToolkitTheme.shapes.large
                     ) {
                         Icon(
                             Icons.Default.Refresh,
                             contentDescription = null,
                             modifier = Modifier.size(ToolkitTheme.dimensions.iconSmall)
                         )
-                        Spacer(modifier = Modifier.width(ToolkitTheme.spacing.extraSmall))
+                        Spacer(modifier = Modifier.width(ToolkitTheme.spacing.small))
                         Text(
                             text = stringResource(Res.string.action_reset_to_default),
                             maxLines = 1,
@@ -746,7 +765,7 @@ fun FlowRunnerView(
                         )
                     }
 
-                    OutlinedButton(
+                    FilledTonalButton(
                         onClick = {
                             if (onEditFlow != null) {
                                 onEditFlow(currentFlow.name)
@@ -754,14 +773,14 @@ fun FlowRunnerView(
                                 router.navigateTo(Screen.FlowEditor(currentFlow.name))
                             }
                         },
-                        shape = MaterialTheme.shapes.medium
+                        shape = ToolkitTheme.shapes.large
                     ) {
                         Icon(
                             Icons.Default.Edit,
                             contentDescription = null,
                             modifier = Modifier.size(ToolkitTheme.dimensions.iconSmall)
                         )
-                        Spacer(modifier = Modifier.width(ToolkitTheme.spacing.extraSmall))
+                        Spacer(modifier = Modifier.width(ToolkitTheme.spacing.small))
                         Text(
                             text = stringResource(Res.string.action_edit),
                             maxLines = 1,
@@ -774,7 +793,7 @@ fun FlowRunnerView(
                         onClick = { viewModel.executeFlow(currentFlow, parameterValues.toMap()) },
                         modifier = Modifier.widthIn(min = ToolkitTheme.dimensions.genericInputWidthLarge),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                        shape = MaterialTheme.shapes.medium,
+                        shape = ToolkitTheme.shapes.large,
                         enabled = isFlowValid
                     ) {
                         Icon(Icons.Default.PlayArrow, contentDescription = null)
@@ -798,36 +817,55 @@ fun FlowRunnerView(
 
                 Spacer(modifier = Modifier.height(ToolkitTheme.spacing.large))
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = ToolkitTheme.spacing.small),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = ToolkitTheme.shapes.large
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            stringResource(Res.string.flow_max_concurrent_executions),
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            stringResource(Res.string.setting_max_concurrent_executions_unlimited),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(ToolkitTheme.spacing.medium),
+                        horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.medium),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            modifier = Modifier.size(ToolkitTheme.dimensions.settingsIconContainerSize),
+                            shape = ToolkitTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Tune,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(ToolkitTheme.dimensions.settingsIconSize)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(Res.string.flow_max_concurrent_executions),
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = stringResource(Res.string.setting_max_concurrent_executions_unlimited),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        ToolkitTextField(
+                            value = currentFlow.maxConcurrentExecutions?.toString() ?: "",
+                            onValueChange = { input ->
+                                val num = input.filter { it.isDigit() }.toIntOrNull()
+                                viewModel.updateFlowMaxConcurrency(currentFlow.name, num)
+                            },
+                            modifier = Modifier.width(ToolkitTheme.dimensions.genericInputWidth),
+                            placeholder = { Text("∞", style = MaterialTheme.typography.bodySmall) },
+                            singleLine = true
                         )
                     }
-                    Spacer(modifier = Modifier.width(ToolkitTheme.spacing.medium))
-                    ToolkitTextField(
-                        value = currentFlow.maxConcurrentExecutions?.toString() ?: "",
-                        onValueChange = { input ->
-                            val num = input.filter { it.isDigit() }.toIntOrNull()
-                            viewModel.updateFlowMaxConcurrency(currentFlow.name, num)
-                        },
-                        modifier = Modifier.width(ToolkitTheme.dimensions.genericInputWidth),
-                        placeholder = { Text("∞", style = MaterialTheme.typography.bodySmall) },
-                        singleLine = true
-                    )
                 }
 
                 Spacer(modifier = Modifier.height(ToolkitTheme.spacing.large))
@@ -867,7 +905,18 @@ fun FlowRunnerView(
                 }
 
                 if (flowJobs.isEmpty()) {
-                    Text(stringResource(Res.string.flow_no_history), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = ToolkitTheme.shapes.large
+                    ) {
+                        Text(
+                            text = stringResource(Res.string.flow_no_history),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(ToolkitTheme.spacing.medium)
+                        )
+                    }
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.medium)) {
                         flowJobs.forEach { job ->
