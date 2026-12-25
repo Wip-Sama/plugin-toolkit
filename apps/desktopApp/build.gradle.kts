@@ -5,9 +5,12 @@ import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.provider.Provider
 import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.JavaExec
 import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
 import org.gradle.jvm.tasks.Jar
 import org.gradle.process.CommandLineArgumentProvider
@@ -110,6 +113,7 @@ compose.desktop {
                 "java.logging",
                 "jdk.charsets"
             )
+            appResourcesRootDir.set(layout.buildDirectory.dir("compose/app-resources"))
         }
 
         jvmArgs("-Dcompose.desktop.verbose=true", "-Xmx2G")
@@ -121,11 +125,128 @@ compose.desktop {
     }
 }
 
-val packagePortableZip by tasks.registering(Zip::class) {
-    group = "compose desktop"
-    description = "Packages a portable zip distribution containing the application and a .portable marker file."
+abstract class StageBundledCliTask : DefaultTask() {
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val cliDistDir: DirectoryProperty
 
-    dependsOn(tasks.named("createDistributable"))
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun stage() {
+        val targetRoot = outputDir.get().asFile
+        if (targetRoot.exists()) {
+            targetRoot.deleteRecursively()
+        }
+        val libOut = File(targetRoot, "lib").apply { mkdirs() }
+        val binOut = File(targetRoot, "bin").apply { mkdirs() }
+
+        val srcLib = File(cliDistDir.get().asFile, "lib")
+        srcLib.listFiles()?.filter { it.isFile && it.extension.equals("jar", ignoreCase = true) }?.forEach { jar ->
+            jar.copyTo(File(libOut, jar.name), overwrite = true)
+        }
+
+        val winLauncher = buildWindowsLauncher()
+        val unixLauncher = buildUnixLauncher()
+        listOf("plugin-toolkit", "ptk").forEach { name ->
+            File(binOut, "$name.bat").writeText(winLauncher, Charsets.UTF_8)
+            val shFile = File(binOut, name)
+            shFile.writeText(unixLauncher, Charsets.UTF_8)
+            shFile.setExecutable(true, false)
+        }
+    }
+
+    private fun buildWindowsLauncher(): String = """
+        @echo off
+        setlocal
+        set "CLI_BIN=%~dp0"
+        for %%I in ("%CLI_BIN%..") do set "CLI_HOME=%%~fI"
+
+        set "JAVA_CMD="
+        for %%R in ("%CLI_HOME%\.." "%CLI_HOME%\..\..\..") do (
+            if not defined JAVA_CMD if exist "%%~fR\runtime\bin\java.exe" (
+                set "JAVA_CMD=%%~fR\runtime\bin\java.exe"
+                set "APP_ROOT=%%~fR"
+            )
+        )
+        if not defined JAVA_CMD if defined JAVA_HOME if exist "%JAVA_HOME%\bin\java.exe" set "JAVA_CMD=%JAVA_HOME%\bin\java.exe"
+        if not defined JAVA_CMD set "JAVA_CMD=java"
+
+        set "PORTABLE_ARGS="
+        if defined APP_ROOT if exist "%APP_ROOT%\.portable" (
+            set "PORTABLE_ARGS=-Dplugintoolkit.portable=true "-Dplugintoolkit.portable.dir=%APP_ROOT%""
+        )
+        if not defined PORTABLE_ARGS (
+            for %%R in ("%CLI_HOME%\.." "%CLI_HOME%\..\..\..") do (
+                if not defined PORTABLE_ARGS if exist "%%~fR\.portable" (
+                    set "PORTABLE_ARGS=-Dplugintoolkit.portable=true "-Dplugintoolkit.portable.dir=%%~fR""
+                )
+            )
+        )
+
+        "%JAVA_CMD%" --enable-native-access=ALL-UNNAMED %PORTABLE_ARGS% -cp "%CLI_HOME%\lib\*" org.wip.plugintoolkit.cli.MainKt %*
+        exit /b %ERRORLEVEL%
+    """.trimIndent().replace("\n", "\r\n") + "\r\n"
+
+    private fun buildUnixLauncher(): String {
+        val d = '$'
+        return """
+        #!/bin/sh
+        SCRIPT_DIR="${d}(CDPATH= cd -- "${d}(dirname -- "${d}0")" && pwd)"
+        CLI_HOME="${d}(CDPATH= cd -- "${d}SCRIPT_DIR/.." && pwd)"
+
+        JAVA_CMD=""
+        APP_ROOT=""
+        for candidate in "${d}CLI_HOME/.." "${d}CLI_HOME/../.." "${d}CLI_HOME/../../.."; do
+            if [ -z "${d}JAVA_CMD" ] && [ -x "${d}candidate/lib/runtime/bin/java" ]; then
+                JAVA_CMD="${d}candidate/lib/runtime/bin/java"
+                APP_ROOT="${d}(CDPATH= cd -- "${d}candidate" && pwd)"
+            elif [ -z "${d}JAVA_CMD" ] && [ -x "${d}candidate/runtime/Contents/Home/bin/java" ]; then
+                JAVA_CMD="${d}candidate/runtime/Contents/Home/bin/java"
+                APP_ROOT="${d}(CDPATH= cd -- "${d}candidate" && pwd)"
+            fi
+        done
+
+        if [ -z "${d}JAVA_CMD" ] && [ -n "${d}JAVA_HOME" ] && [ -x "${d}JAVA_HOME/bin/java" ]; then
+            JAVA_CMD="${d}JAVA_HOME/bin/java"
+        fi
+        if [ -z "${d}JAVA_CMD" ]; then
+            JAVA_CMD="java"
+        fi
+
+        if [ -n "${d}APP_ROOT" ] && [ -f "${d}APP_ROOT/.portable" ]; then
+            exec "${d}JAVA_CMD" --enable-native-access=ALL-UNNAMED "-Dplugintoolkit.portable=true" "-Dplugintoolkit.portable.dir=${d}APP_ROOT" -cp "${d}CLI_HOME/lib/*" org.wip.plugintoolkit.cli.MainKt "${d}@"
+        fi
+        for candidate in "${d}CLI_HOME/.." "${d}CLI_HOME/../.." "${d}CLI_HOME/../../.."; do
+            if [ -f "${d}candidate/.portable" ]; then
+                RESOLVED_ROOT="${d}(CDPATH= cd -- "${d}candidate" && pwd)"
+                exec "${d}JAVA_CMD" --enable-native-access=ALL-UNNAMED "-Dplugintoolkit.portable=true" "-Dplugintoolkit.portable.dir=${d}RESOLVED_ROOT" -cp "${d}CLI_HOME/lib/*" org.wip.plugintoolkit.cli.MainKt "${d}@"
+            fi
+        done
+
+        exec "${d}JAVA_CMD" --enable-native-access=ALL-UNNAMED -cp "${d}CLI_HOME/lib/*" org.wip.plugintoolkit.cli.MainKt "${d}@"
+        """.trimIndent() + "\n"
+    }
+}
+
+val stageBundledCli = tasks.register<StageBundledCliTask>("stageBundledCli") {
+    group = "compose desktop"
+    description = "Stages the CLI runtime JARs and JRE-aware launchers (plugin-toolkit / ptk) for Desktop packaging."
+    dependsOn(":apps:cliApp:installDist")
+    cliDistDir.set(project(":apps:cliApp").layout.buildDirectory.dir("install/plugin-toolkit"))
+    outputDir.set(layout.buildDirectory.dir("compose/app-resources/common/cli"))
+}
+
+tasks.matching { it.name == "prepareAppResources" }.configureEach {
+    dependsOn(stageBundledCli)
+}
+
+val packagePortableZip = tasks.register<Zip>("packagePortableZip") {
+    group = "compose desktop"
+    description = "Packages a portable zip distribution containing the application, bundled CLI (cli/bin/ptk), and a .portable marker file."
+
+    dependsOn(tasks.named("createDistributable"), stageBundledCli)
 
     val appName = "PluginToolkit"
     val osName = System.getProperty("os.name", "").lowercase()
@@ -142,6 +263,13 @@ val packagePortableZip by tasks.registering(Zip::class) {
 
     from(layout.buildDirectory.dir("compose/binaries/main/app/$appName")) {
         into(appName)
+        exclude("app/resources/cli/**")
+        exclude("Contents/Resources/cli/**")
+        exclude("lib/app/resources/cli/**")
+    }
+
+    from(stageBundledCli.flatMap { it.outputDir }) {
+        into("$appName/cli")
     }
 
     val markerDir = layout.buildDirectory.dir("tmp/portable-marker")

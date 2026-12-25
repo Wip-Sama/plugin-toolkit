@@ -30,6 +30,7 @@ mockk = "1.14.12"
 buildkonfig = "0.24.1"
 turbine = "1.2.1"
 clikt = "5.2.1"
+mordant = "3.1.1"
 kover = "0.9.11"
 coil = "3.6.3"
 material-kolor = "6.1.0"
@@ -110,6 +111,7 @@ kotlinpoet-ksp = { module = "com.squareup:kotlinpoet-ksp", version.ref = "kotlin
 kermit = { module = "co.touchlab:kermit", version.ref = "kermit" }
 slf4j-simple = { module = "org.slf4j:slf4j-simple", version.ref = "slf4j" }
 clikt = { module = "com.github.ajalt.clikt:clikt", version.ref = "clikt" }
+mordant = { module = "com.github.ajalt.mordant:mordant", version.ref = "mordant" }
 
 
 # Testing

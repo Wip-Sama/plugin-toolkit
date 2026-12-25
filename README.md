@@ -5,13 +5,14 @@ This is a modular Kotlin Multiplatform project targeting Desktop (JVM) and Headl
 ## Module Structure
 
 ### Shared Modules
-- [**`:shared:core`**](./shared/core): Foundational pure Kotlin data models, IO utilities, system configurations, and coroutine dispatchers. Zero UI dependencies.
-- [**`:shared:logic`**](./shared/logic): Headless core business domain logic including `PluginManager`, `JobManager`, `FlowEngine`, security, sandboxing, and repositories.
+- [**`:shared:core`**](./shared/core): Foundational pure Kotlin data models, IO utilities, system configurations, single-instance locking (`AppLockManager`), and coroutine dispatchers. Zero UI dependencies.
+- [**`:shared:logic`**](./shared/logic): Headless core business domain logic including `PluginManager`, `JobManager`, `FlowEngine`, execution/transfer/repository services, security, sandboxing, and repositories.
+- [**`:shared:control`**](./shared/control): Control-plane protocol, DTOs, `ToolkitClient` abstraction, in-process & remote JSON-RPC 2.0 implementations, and Hybrid Auto-Attach connector shared by Desktop GUI, CLI, and future TUI/MCP clients.
 - [**`:shared:gui`**](./shared/gui): Compose Multiplatform UI components, themes (`ToolkitTheme`), screens, ViewModels, and localized Compose resources.
 
 ### Applications
-- [**`:apps:desktopApp`**](./apps/desktopApp): Standalone Compose Multiplatform desktop runner with AWT/Swing splash screen, system tray support, and native packaging.
-- [**`:apps:cliApp`**](./apps/cliApp): Standalone headless command-line interface powered by Clikt (`--capabilities`, `--plugins`, `--help`).
+- [**`:apps:desktopApp`**](./apps/desktopApp): Standalone Compose Multiplatform desktop runner with AWT/Swing splash screen, system tray support, local JSON-RPC IPC server, bundled CLI (`plugin-toolkit` / `ptk`), and native packaging.
+- [**`:apps:cliApp`**](./apps/cliApp): Full-parity headless CLI (`plugin-toolkit` / `ptk`) powered by Clikt & Mordant with `--json`/`--ndjson` automation output and automatic IPC attachment to running Desktop instances. See [`docs/CLI.md`](./docs/CLI.md).
 
 ### Plugin API & Examples
 - [**`:plugin-api`**](./plugin-api): Public API interfaces, models, and KSP processor contracts for developing 3rd-party plugins.
@@ -60,18 +61,26 @@ Direct CLI flags and JVM properties are also supported: `--portable`, `--portabl
 
 ### Running the Headless CLI
 
-To run the command-line interface:
+The CLI is exposed as `plugin-toolkit` (with short alias `ptk`) and supports Hybrid Auto-Attach to a running Desktop instance as well as standalone execution. See the complete reference in [**`docs/CLI.md`**](./docs/CLI.md).
 - **Help / Commands:**
   ```shell
   .\gradlew.bat :apps:cliApp:run --args="--help"
   ```
+- **System Status (JSON):**
+  ```shell
+  .\gradlew.bat :apps:cliApp:run --args="--json system status"
+  ```
 - **List Installed Plugins:**
   ```shell
-  .\gradlew.bat :apps:cliApp:run --args="--plugins"
+  .\gradlew.bat :apps:cliApp:run --args="plugin list"
   ```
 - **Query Plugin Capabilities:**
   ```shell
-  .\gradlew.bat :apps:cliApp:run --args="--capabilities"
+  .\gradlew.bat :apps:cliApp:run --args="cap list"
+  ```
+- **Build Standalone CLI Distribution (`bin/plugin-toolkit` & `bin/ptk`):**
+  ```shell
+  .\gradlew.bat :apps:cliApp:installDist :apps:cliApp:distZip
   ```
 
 ---
@@ -87,7 +96,7 @@ To build a plugin JAR:
 .\gradlew.bat :plugins:completeExample:jar
 .\gradlew.bat :plugins:minimalExample:jar
 ```
-The compiled plugin JARs will be generated inuild/libs/`. `plugins/<pluginName>/b
+The compiled plugin JARs will be generated in `plugins/<pluginName>/build/libs/`.
 
 ---
 
