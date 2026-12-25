@@ -17,12 +17,13 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.wip.plugintoolkit.core.notification.NotificationService
+import org.wip.plugintoolkit.core.update.AppUpdateOrchestrator
+import org.wip.plugintoolkit.core.update.UpdateDownloadOutcome
 import org.wip.plugintoolkit.core.update.UpdateInfo
 import org.wip.plugintoolkit.core.update.UpdateService
 import org.wip.plugintoolkit.core.utils.PlatformLocalization
 import org.wip.plugintoolkit.core.utils.PlatformUtils
 import org.wip.plugintoolkit.features.job.logic.JobManager
-import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.settings.logic.SettingsRepository
 import org.wip.plugintoolkit.features.settings.model.AppLanguage
 import org.wip.plugintoolkit.features.settings.model.AppSettings
@@ -34,7 +35,13 @@ class SettingsViewModel(
     private val repository: SettingsRepository,
     private val updateService: UpdateService,
     private val notificationService: NotificationService,
-    private val jobManager: JobManager
+    private val jobManager: JobManager,
+    private val updateOrchestrator: AppUpdateOrchestrator = AppUpdateOrchestrator(
+        updateService = updateService,
+        settingsRepository = repository,
+        jobManager = jobManager,
+        checksumCalculator = { PlatformUtils.calculateFileChecksum(it) }
+    )
 ) : ViewModel() {
 
     private val _updateState = MutableStateFlow<UpdateState>(UpdateState.Idle)
@@ -85,85 +92,38 @@ class SettingsViewModel(
         val update = availableUpdate ?: return
 
         // Check for running jobs first
-        val runningJobs = jobManager.jobs.value.filter { it.status == JobStatus.Running }
-        if (runningJobs.isNotEmpty()) {
-            _updateState.value = UpdateState.NeedsConfirmation(update, runningJobs.size)
+        val runningCount = updateOrchestrator.activeRunningJobCount()
+        if (runningCount > 0) {
+            _updateState.value = UpdateState.NeedsConfirmation(update, runningCount)
             return
         }
 
-        performUpdate(update)
+        performUpdate(update, forceStopJobs = false)
     }
 
     fun confirmUpdate(force: Boolean) {
         val update = availableUpdate ?: return
-        viewModelScope.launch {
-            if (force) {
-                Logger.i { "Force updating: stopping all jobs" }
-                jobManager.stopAll()
-            }
-            performUpdate(update)
-        }
+        performUpdate(update, forceStopJobs = force)
     }
 
-    private fun performUpdate(update: UpdateInfo) {
+    private fun performUpdate(update: UpdateInfo, forceStopJobs: Boolean = false) {
         viewModelScope.launch {
             isDownloadingUpdate = true
-            val dest = "${repository.getSettingsDir()}/${update.fileName}"
-            val file = java.io.File(dest)
-            val partFile = java.io.File("$dest.part")
-
-            // Caching check: If file exists and size matches, skip download
-            if (file.exists() && file.length() == update.size) {
-                Logger.i { "Update already downloaded: $dest" }
-                PlatformUtils.installUpdate(dest)
-                isDownloadingUpdate = false
-                return@launch
-            }
-
-            var retries = 3
-            var success = false
-
-            while (retries > 0 && !success) {
-                try {
-                    val result = updateService.downloadUpdate(update, dest)
-                    if (result.isSuccess) {
-                        success = true
-                    } else {
-                        retries--
-                        if (partFile.exists()) partFile.delete()
-                        Logger.w { "Download failed. Retries left: $retries" }
-                    }
-                } catch (e: Exception) {
-                    retries--
-                    if (partFile.exists()) partFile.delete()
-                    Logger.e(e) { "Exception during download. Retries left: $retries" }
+            when (val outcome = updateOrchestrator.prepareAndDownload(update, forceStopJobs = forceStopJobs)) {
+                is UpdateDownloadOutcome.NeedsConfirmation -> {
+                    isDownloadingUpdate = false
+                    _updateState.value = UpdateState.NeedsConfirmation(outcome.update, outcome.runningJobCount)
                 }
-            }
-
-            if (success) {
-                // Checksum validation
-                if (update.checksum != null) {
-                    val actualChecksum = PlatformUtils.calculateFileChecksum(dest)
-                    if (actualChecksum != null && !actualChecksum.equals(update.checksum, ignoreCase = true)) {
-                        Logger.e { "Checksum mismatch! Expected: ${update.checksum}, Actual: $actualChecksum" }
-                        if (file.exists()) file.delete()
-                        if (partFile.exists()) partFile.delete()
-                        isDownloadingUpdate = false
-                        _events.emit(SettingsEvent.ShowToast(SettingsToast.UpdateCheckFailed))
-                        _updateState.value = UpdateState.Error
-                        return@launch
-                    } else {
-                        Logger.i { "Checksum validation passed." }
-                    }
+                is UpdateDownloadOutcome.ReadyToInstall -> {
+                    PlatformUtils.installUpdate(outcome.filePath)
+                    isDownloadingUpdate = false
                 }
-
-                PlatformUtils.installUpdate(dest)
-                isDownloadingUpdate = false
-            } else {
-                if (file.exists() && file.length() != update.size) file.delete()
-                isDownloadingUpdate = false
-                _events.emit(SettingsEvent.ShowToast(SettingsToast.UpdateCheckFailed))
-                _updateState.value = UpdateState.Error
+                is UpdateDownloadOutcome.Failed -> {
+                    Logger.e { "Update download/verification failed: ${outcome.reason}" }
+                    isDownloadingUpdate = false
+                    _events.emit(SettingsEvent.ShowToast(SettingsToast.UpdateCheckFailed))
+                    _updateState.value = UpdateState.Error
+                }
             }
         }
     }

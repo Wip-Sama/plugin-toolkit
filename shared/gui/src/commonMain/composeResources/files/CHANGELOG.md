@@ -1,3 +1,13 @@
+Version: 5.0.0
+Date: 11-12-2026
+Added:
+	- Bundled the CLI inside the main application
+	- Wired most action of the application inside the CLI
+Changes:
+	- Flow icon [TODO]
+Fixed:
+	- 
+----------------------------------------------------------------------------------------------------
 Version: 4.2.0
 Date: 11-12-2026
 Added:

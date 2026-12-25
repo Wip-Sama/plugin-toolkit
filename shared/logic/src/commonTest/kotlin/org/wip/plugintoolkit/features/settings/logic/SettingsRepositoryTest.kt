@@ -131,4 +131,49 @@ class SettingsRepositoryTest {
         val loaded = repository.isLoaded.first { it }
         assertTrue(loaded, "isLoaded must become true even when load() fails")
     }
+
+    @Test
+    fun testFlushPersistsPendingUpdatesImmediately() = runTest {
+        val persistence = FakeDelayedSettingsPersistence(AppSettings())
+        val repository = SettingsRepository(persistence, backgroundScope)
+        repository.isLoaded.first { it }
+
+        repository.updateSettings { current ->
+            current.copy(jobs = current.jobs.copy(maxConcurrentJobs = 6))
+        }
+        // Without advancing virtual time past the 500ms debounce, flush must persist immediately
+        assertEquals(0, persistence.saveCallCount)
+        repository.flush()
+        assertEquals(1, persistence.saveCallCount)
+        assertEquals(6, persistence.settings.jobs.maxConcurrentJobs)
+    }
+
+    @Test
+    fun testFlushWithNoChangesIsNoOp() = runTest {
+        val persistence = FakeDelayedSettingsPersistence(AppSettings())
+        val repository = SettingsRepository(persistence, backgroundScope)
+        repository.isLoaded.first { it }
+
+        repository.flush()
+        assertEquals(0, persistence.saveCallCount)
+    }
+
+    @Test
+    fun testFlushWhileInitialLoadPendingPersistsQueuedUpdate() = runTest {
+        val initial = AppSettings(
+            general = org.wip.plugintoolkit.features.settings.model.GeneralSettings(maxMemoryMb = 4096)
+        )
+        val persistence = FakeDelayedSettingsPersistence(initial)
+        val repository = SettingsRepository(persistence, backgroundScope)
+
+        repository.updateSettings { current ->
+            current.copy(general = current.general.copy(singleInstanceLock = false))
+        }
+        repository.flush()
+
+        assertTrue(repository.isLoaded.value)
+        assertEquals(1, persistence.saveCallCount)
+        assertEquals(4096, persistence.settings.general.maxMemoryMb)
+        assertFalse(persistence.settings.general.singleInstanceLock)
+    }
 }

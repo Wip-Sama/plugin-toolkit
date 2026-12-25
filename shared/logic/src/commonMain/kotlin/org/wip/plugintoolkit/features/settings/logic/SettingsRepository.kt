@@ -12,8 +12,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.wip.plugintoolkit.features.settings.model.AppSettings
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -29,6 +32,9 @@ class SettingsRepository(
 ) {
 
     private val loadState = atomic<LoadState>(LoadState.Loading())
+    private val saveMutex = Mutex()
+    private val dirtyVersion = atomic(0L)
+    private val persistedVersion = atomic(0L)
 
     private val _settings = MutableStateFlow(AppSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
@@ -36,7 +42,7 @@ class SettingsRepository(
     private val _isLoaded = MutableStateFlow(false)
     val isLoaded: StateFlow<Boolean> = _isLoaded.asStateFlow()
 
-    private val saveChannel = Channel<AppSettings>(Channel.CONFLATED)
+    private val saveChannel = Channel<Pair<Long, AppSettings>>(Channel.CONFLATED)
 
     init {
         scope.launch {
@@ -58,7 +64,8 @@ class SettingsRepository(
                 }
                 _settings.value = applied
                 if (hadPending) {
-                    saveChannel.trySend(applied)
+                    val version = dirtyVersion.incrementAndGet()
+                    saveChannel.trySend(version to applied)
                 }
             } catch (t: Throwable) {
                 Logger.e(t) { "SettingsRepository: Error loading settings from persistence" }
@@ -70,8 +77,13 @@ class SettingsRepository(
             try {
                 saveChannel.receiveAsFlow()
                     .debounce(500.milliseconds)
-                    .collect {
-                        persistence.save(it)
+                    .collect { (version, snapshot) ->
+                        saveMutex.withLock {
+                            if (version > persistedVersion.value) {
+                                persistence.save(snapshot)
+                                persistedVersion.value = version
+                            }
+                        }
                     }
             } catch (t: Throwable) {
                 Logger.e(t) { "SettingsRepository: Error in saveChannel flow collector" }
@@ -83,14 +95,35 @@ class SettingsRepository(
      * Updates settings atomically and schedules a debounced save to disk.
      */
     fun updateSettings(update: (AppSettings) -> AppSettings) {
+        var updatedSnapshot: AppSettings? = null
         loadState.update { state ->
             when (state) {
                 is LoadState.Loading -> LoadState.Loading(state.pending.add(update))
                 is LoadState.Ready -> state
             }
         }
-        _settings.value = update(_settings.value)
-        saveChannel.trySend(_settings.value)
+        val next = update(_settings.value)
+        _settings.value = next
+        updatedSnapshot = next
+        val version = dirtyVersion.incrementAndGet()
+        saveChannel.trySend(version to updatedSnapshot)
+    }
+
+    /**
+     * Waits for initial settings load and immediately persists any pending debounced changes.
+     * Useful for short-lived CLI processes that must guarantee writes reach disk before exit.
+     */
+    suspend fun flush() {
+        isLoaded.first { it }
+        saveMutex.withLock {
+            val targetVersion = dirtyVersion.value
+            if (persistedVersion.value < targetVersion) {
+                val snapshot = _settings.value
+                Logger.d { "SettingsRepository: Flushing pending settings (version=$targetVersion)" }
+                persistence.save(snapshot)
+                persistedVersion.value = targetVersion
+            }
+        }
     }
 
     fun getSettingsDir(): String = persistence.getSettingsDir()

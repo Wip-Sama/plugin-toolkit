@@ -30,6 +30,7 @@ import org.wip.plugintoolkit.features.job.logic.JobManager
 import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
 import org.wip.plugintoolkit.features.repository.logic.AddRepoResult
+import org.wip.plugintoolkit.features.repository.logic.RepoInstallService
 import org.wip.plugintoolkit.features.repository.logic.RepoManager
 import org.wip.plugintoolkit.features.repository.model.ExtensionFlow
 import org.wip.plugintoolkit.features.repository.model.ExtensionPlugin
@@ -99,19 +100,7 @@ class PluginRepoViewModel(
 
     // pkg -> List of repos offering it
     val conflicts: StateFlow<Map<String, List<ExtensionRepo>>> = repoManager.plugins.map { pluginsMap ->
-        val pkgToRepos = mutableMapOf<String, MutableList<String>>()
-        pluginsMap.forEach { (url, plugins) ->
-            plugins.forEach { plugin ->
-                pkgToRepos.getOrPut(plugin.pkg) { mutableListOf() }.add(url)
-            }
-        }
-
-        val repoUrlsWithConflicts = pkgToRepos.filter { it.value.size > 1 }
-        val repos = repositories.value.associateBy { it.url }
-
-        repoUrlsWithConflicts.mapValues { (_, urls) ->
-            urls.mapNotNull { repos[it] }
-        }
+        RepoInstallService.detectPackageConflicts(pluginsMap, repositories.value)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     val packageSourceOverrides: StateFlow<Map<String, String>> = settingsRepository.settings

@@ -10,12 +10,13 @@ import kotlinx.serialization.json.JsonElement
 import org.wip.plugintoolkit.features.job.logic.JobManager
 import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.plugin.logic.PluginManager
-import org.wip.plugintoolkit.features.plugin.utils.SettingsUtils
+import org.wip.plugintoolkit.features.plugin.logic.PluginSettingsService
 
 class PluginSettingsViewModel(
     val pkg: String,
     private val pluginManager: PluginManager,
     private val jobManager: JobManager,
+    private val pluginSettingsService: PluginSettingsService = PluginSettingsService(pluginManager)
 ) : ViewModel() {
     private val _store = MutableStateFlow(pluginManager.loadPluginSettings(pkg))
     val store = _store.asStateFlow()
@@ -104,19 +105,8 @@ class PluginSettingsViewModel(
 
     fun save() {
         val currentStore = _store.value
-        val mergedSettings = currentStore.settings.toMutableMap()
-        manifest?.settings?.forEach { (key, meta) ->
-            if (!mergedSettings.containsKey(key)) {
-                val eff = SettingsUtils.resolveEffectiveJson(null, meta.defaultValue, meta.type)
-                if (eff != null) {
-                    mergedSettings[key] = eff
-                }
-            }
-        }
-        val toSave = currentStore.copy(settings = mergedSettings)
-        pluginManager.savePluginSettings(pkg, toSave)
         viewModelScope.launch {
-            pluginManager.checkAndResumeSetup(pkg)
+            pluginSettingsService.saveMergedSettings(pkg, currentStore, resumeSetup = true)
         }
     }
 

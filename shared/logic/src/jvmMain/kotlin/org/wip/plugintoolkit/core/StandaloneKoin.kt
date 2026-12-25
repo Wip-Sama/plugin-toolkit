@@ -15,11 +15,13 @@ import org.wip.plugintoolkit.features.job.logic.JobManager
 import org.wip.plugintoolkit.features.job.logic.SandboxCleanupManager
 import org.wip.plugintoolkit.features.job.logic.ScratchDiskManager
 import org.wip.plugintoolkit.features.job.logic.SystemNodeExecutorRegistry
+import org.wip.plugintoolkit.features.plugin.logic.CapabilityExecutionService
 import org.wip.plugintoolkit.features.plugin.logic.PluginLifecycleCoordinator
 import org.wip.plugintoolkit.features.plugin.logic.PluginLifecycleManager
 import org.wip.plugintoolkit.features.plugin.logic.PluginLockProvider
 import org.wip.plugintoolkit.features.plugin.logic.PluginManager
 import org.wip.plugintoolkit.features.plugin.logic.PluginRegistry
+import org.wip.plugintoolkit.features.plugin.logic.PluginSettingsService
 import org.wip.plugintoolkit.features.plugin.sdui.PluginUiSessionManager
 import org.wip.plugintoolkit.features.settings.logic.JvmSettingsPersistence
 import org.wip.plugintoolkit.features.settings.logic.SettingsPersistence
@@ -68,6 +70,8 @@ fun createStandaloneLogicModule(): Module = module {
     single { SandboxCleanupManager() }
     single { ScratchDiskManager() }
     single { JobManager(get(named("LoomScope")), get()) }
+    single { CapabilityExecutionService(get(), get()) }
+    single { PluginSettingsService(get()) }
     single<SystemNodeExecutorRegistry> { DefaultSystemNodeExecutorRegistry(get()) }
     single { PluginUiSessionManager(get(named("AppScope")), getOrNull(), getOrNull()) }
 }

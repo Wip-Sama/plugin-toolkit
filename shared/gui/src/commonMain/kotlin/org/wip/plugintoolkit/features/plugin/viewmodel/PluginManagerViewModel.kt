@@ -30,6 +30,7 @@ import org.wip.plugintoolkit.features.job.model.JobType
 import org.wip.plugintoolkit.features.plugin.logic.PluginManager
 import org.wip.plugintoolkit.features.plugin.model.InstalledPlugin
 import org.wip.plugintoolkit.features.plugin.utils.PluginCompatibilityUtils
+import org.wip.plugintoolkit.features.repository.logic.RepoInstallService
 import org.wip.plugintoolkit.features.repository.logic.RepoManager
 import org.wip.plugintoolkit.features.repository.model.ExtensionPlugin
 import org.wip.plugintoolkit.features.repository.model.ExtensionRepo
@@ -126,23 +127,7 @@ class PluginManagerViewModel(
         jobManager.jobs,
         flowViewModel.state
     ) { jobs, flowState ->
-        val activeJobs = jobs.filter { job ->
-            (job.type == JobType.Capability || job.type == JobType.Flow) &&
-                    (job.status == JobStatus.Running || job.status == JobStatus.Queued)
-        }
-        val locked = mutableSetOf<String>()
-        val allFlows = flowState.flows
-        activeJobs.forEach { job ->
-            if (job.pluginId.isNotBlank() && job.pluginId != "system") {
-                locked.add(job.pluginId)
-            }
-            if (job.type == JobType.Flow) {
-                allFlows.find { it.name == job.capabilityName }?.let { rootFlow ->
-                    locked.addAll(rootFlow.getAllReferencedPluginIds(allFlows))
-                }
-            }
-        }
-        locked
+        RepoInstallService.computeLockedPlugins(jobs, flowState.flows)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
     private val _togglingPlugins = MutableStateFlow<Set<String>>(emptySet())
@@ -284,48 +269,20 @@ class PluginManagerViewModel(
         repoManager.repositories,
         settingsRepository.settings
     ) { installedList, pluginsMap, repos, settings ->
-        val result = mutableMapOf<String, AlternateRepoUpdate>()
-        val reposByUrl = repos.associateBy { it.url }
-
-        for (installed in installedList) {
-            val overrideUrl = settings.extensions.packageSourceOverrides[installed.pkg]
-            val currentRepoUrl = overrideUrl ?: installed.repoUrl
-            val currentRepoPlugin = if (currentRepoUrl != null) {
-                pluginsMap[currentRepoUrl]?.find { it.pkg == installed.pkg }
-            } else null
-
-            val baselineVersion = if (currentRepoPlugin != null && VersionUtils.compare(currentRepoPlugin.version, installed.version) > 0) {
-                currentRepoPlugin.version
-            } else {
-                installed.version
-            }
-
-            var bestAlternate: AlternateRepoUpdate? = null
-
-            for ((repoUrl, pluginList) in pluginsMap) {
-                if (repoUrl == currentRepoUrl) continue
-                val repo = reposByUrl[repoUrl] ?: continue
-                val remotePlugin = pluginList.find { it.pkg == installed.pkg } ?: continue
-                val (isCompatible, _) = PluginCompatibilityUtils.checkCompatibility(remotePlugin)
-                if (!isCompatible) continue
-
-                val targetVersion = bestAlternate?.newerVersion ?: baselineVersion
-                if (VersionUtils.compare(remotePlugin.version, targetVersion) > 0) {
-                    bestAlternate = AlternateRepoUpdate(
-                        pkg = installed.pkg,
-                        installedVersion = installed.version,
-                        newerVersion = remotePlugin.version,
-                        repo = repo,
-                        plugin = remotePlugin
-                    )
-                }
-            }
-
-            if (bestAlternate != null) {
-                result[installed.pkg] = bestAlternate
-            }
+        RepoInstallService.detectAlternateRepoUpdates(
+            installed = installedList,
+            pluginsMap = pluginsMap,
+            repos = repos,
+            overrides = settings.extensions.packageSourceOverrides
+        ).mapValues { (_, info) ->
+            AlternateRepoUpdate(
+                pkg = info.pkg,
+                installedVersion = info.installedVersion,
+                newerVersion = info.newerVersion,
+                repo = info.repo,
+                plugin = info.plugin
+            )
         }
-        result
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
     val sortedPlugins: StateFlow<List<InstalledPlugin>> = combine(

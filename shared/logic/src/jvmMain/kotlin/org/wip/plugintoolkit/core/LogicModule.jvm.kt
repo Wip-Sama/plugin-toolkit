@@ -11,19 +11,23 @@ import org.koin.core.qualifier.named
 import org.koin.dsl.module
 import org.wip.plugintoolkit.core.notification.JvmNotificationService
 import org.wip.plugintoolkit.core.notification.NotificationService
+import org.wip.plugintoolkit.core.update.AppUpdateOrchestrator
 import org.wip.plugintoolkit.core.update.UpdateService
 import org.wip.plugintoolkit.core.utils.DefaultSemanticRegistry
 import org.wip.plugintoolkit.core.utils.FileSystem
 import org.wip.plugintoolkit.core.utils.RealFileSystem
 import org.wip.plugintoolkit.core.utils.SemanticRegistry
 import org.wip.plugintoolkit.features.flows.logic.FlowExecutionGuard
+import org.wip.plugintoolkit.features.flows.logic.FlowExecutionService
 import org.wip.plugintoolkit.features.flows.logic.FlowRepository
+import org.wip.plugintoolkit.features.flows.logic.FlowTransferService
 import org.wip.plugintoolkit.features.flows.logic.ReactiveCapabilityLockTracker
 import org.wip.plugintoolkit.features.job.logic.DefaultSystemNodeExecutorRegistry
 import org.wip.plugintoolkit.features.job.logic.JobManager
 import org.wip.plugintoolkit.features.job.logic.SandboxCleanupManager
 import org.wip.plugintoolkit.features.job.logic.ScratchDiskManager
 import org.wip.plugintoolkit.features.job.logic.SystemNodeExecutorRegistry
+import org.wip.plugintoolkit.features.plugin.logic.CapabilityExecutionService
 import org.wip.plugintoolkit.features.plugin.logic.PluginFolderManager
 import org.wip.plugintoolkit.features.plugin.logic.PluginInstaller
 import org.wip.plugintoolkit.features.plugin.logic.PluginLifecycleCoordinator
@@ -32,7 +36,9 @@ import org.wip.plugintoolkit.features.plugin.logic.PluginLockProvider
 import org.wip.plugintoolkit.features.plugin.logic.PluginManager
 import org.wip.plugintoolkit.features.plugin.logic.PluginRegistry
 import org.wip.plugintoolkit.features.plugin.logic.PluginScanner
+import org.wip.plugintoolkit.features.plugin.logic.PluginSettingsService
 import org.wip.plugintoolkit.features.plugin.sdui.PluginUiSessionManager
+import org.wip.plugintoolkit.features.repository.logic.RepoInstallService
 import org.wip.plugintoolkit.features.repository.logic.RepoManager
 import org.wip.plugintoolkit.features.settings.logic.JvmSettingsPersistence
 import org.wip.plugintoolkit.features.settings.logic.SettingsPersistence
@@ -75,6 +81,12 @@ actual val logicModule: Module = module {
     single { ReactiveCapabilityLockTracker(get()) }
     single<SystemNodeExecutorRegistry> { DefaultSystemNodeExecutorRegistry(get()) }
     single { UpdateService(get(), get()) }
+    single { AppUpdateOrchestrator(get(), get(), get()) }
+    single { CapabilityExecutionService(get(), get()) }
+    single { PluginSettingsService(get()) }
+    single { FlowExecutionService(get(), get(), get()) }
+    single { FlowTransferService(get(), get()) }
+    single { RepoInstallService(get(), get(), get(), get(), get(), get()) }
     single { PluginUiSessionManager(get(named("AppScope")), getOrNull(), getOrNull()) }
 }
 
