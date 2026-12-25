@@ -51,9 +51,16 @@ import org.koin.core.context.startKoin
 import org.koin.core.qualifier.named
 import org.koin.dsl.module
 import org.koin.mp.KoinPlatform.getKoin
+import kotlinx.serialization.json.JsonElement
+import org.wip.plugintoolkit.control.GuiBridge
+import org.wip.plugintoolkit.control.local.InProcessToolkitClient
+import org.wip.plugintoolkit.control.model.GuiNavigationTarget
+import org.wip.plugintoolkit.control.rpc.LocalJsonRpcServer
+import org.wip.plugintoolkit.control.rpc.RemoteJsonRpcToolkitClient
 import org.wip.plugintoolkit.core.DefaultSystemConfig
 import org.wip.plugintoolkit.core.PortableSystemConfig
 import org.wip.plugintoolkit.core.SystemConfig
+import org.wip.plugintoolkit.core.SystemConfigDetector
 import org.wip.plugintoolkit.core.coroutineModule
 import org.wip.plugintoolkit.core.guiModule
 import org.wip.plugintoolkit.core.logging.FileLogWriter
@@ -65,14 +72,18 @@ import org.wip.plugintoolkit.core.notification.NotificationType
 import org.wip.plugintoolkit.core.theme.ToolkitTheme
 import org.wip.plugintoolkit.core.update.UpdateService
 import org.wip.plugintoolkit.core.utils.AppLockManager
+import org.wip.plugintoolkit.core.utils.LockOwnerType
 import org.wip.plugintoolkit.core.utils.LockResult
 import org.wip.plugintoolkit.core.utils.PlatformLocalization
 import org.wip.plugintoolkit.core.utils.PlatformPathUtils
 import org.wip.plugintoolkit.features.job.logic.JobManager
 import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
+import org.wip.plugintoolkit.features.navigation.GuiNavigationBus
+import org.wip.plugintoolkit.features.navigation.model.Screen
 import org.wip.plugintoolkit.features.plugin.logic.PluginManager
 import org.wip.plugintoolkit.features.plugin.logic.PluginRegistry
+import org.wip.plugintoolkit.features.plugin.sdui.PluginUiSessionManager
 import org.wip.plugintoolkit.features.repository.logic.RepoManager
 import org.wip.plugintoolkit.features.settings.logic.JvmSettingsPersistence
 import org.wip.plugintoolkit.features.settings.logic.SettingsPersistence
@@ -135,59 +146,61 @@ private fun confirmCloseWithActiveJobs(): Boolean {
     return choice == 0
 }
 
-fun detectSystemConfig(args: Array<String> = emptyArray()): SystemConfig {
-    val userDir = File(System.getProperty("user.dir"))
+fun detectSystemConfig(args: Array<String> = emptyArray()): SystemConfig =
+    SystemConfigDetector.detect(args = args)
 
-    val cliPortableDir = DevBootstrap.resolveCliOptionValues(args, DefaultSystemConfig().STARTUP_FLAG_PORTABLE_DIR)
-        .lastOrNull()
-    if (!cliPortableDir.isNullOrBlank()) {
-        val resolvedDir = File(cliPortableDir).absolutePath
-        Logger.i { "Startup: Portable mode forced via CLI --portable-dir ($resolvedDir)" }
-        return PortableSystemConfig(resolvedDir)
-    }
+@Volatile
+private var desktopActivateCallback: (() -> Unit)? = null
 
-    val propPortableDir = System.getProperty(DevBootstrap.PROP_PORTABLE_DIR)?.trim()
-    if (!propPortableDir.isNullOrBlank()) {
-        val resolvedDir = File(propPortableDir).absolutePath
-        Logger.i { "Startup: Portable mode forced via JVM property ${DevBootstrap.PROP_PORTABLE_DIR} ($resolvedDir)" }
-        return PortableSystemConfig(resolvedDir)
-    }
+@Volatile
+private var desktopJsonRpcServer: LocalJsonRpcServer? = null
 
-    val cliPortableFlag = args.contains(DefaultSystemConfig().STARTUP_FLAG_PORTABLE)
-    val propPortableFlag = System.getProperty(DevBootstrap.PROP_PORTABLE)?.equals("true", ignoreCase = true) == true
-    if (cliPortableFlag || propPortableFlag) {
-        Logger.i { "Startup: Portable mode enabled via flag/property in user.dir (${userDir.absolutePath})" }
-        return PortableSystemConfig(userDir.absolutePath)
-    }
+private fun GuiNavigationTarget.toScreen(): Screen = when (this) {
+    is GuiNavigationTarget.Main -> Screen.Main
+    is GuiNavigationTarget.FlowManager -> Screen.FlowManager
+    is GuiNavigationTarget.FlowRunner -> Screen.FlowRunner(flowName)
+    is GuiNavigationTarget.FlowEditor -> Screen.FlowEditor(flowName)
+    is GuiNavigationTarget.Settings -> Screen.Settings
+    is GuiNavigationTarget.JobDashboard -> Screen.JobDashboard
+    is GuiNavigationTarget.Plugins -> Screen.Plugins
+    is GuiNavigationTarget.Plugin -> Screen.Plugin(id, scrollToSetting)
+    is GuiNavigationTarget.PluginManager -> Screen.PluginManager(pluginId, scrollToSetting)
+    is GuiNavigationTarget.PluginRepo -> Screen.PluginRepo
+    is GuiNavigationTarget.InteractiveTools -> Screen.InteractiveTools(pluginId, capabilityName)
+}
 
-    if (File(userDir, ".portable").exists()) {
-        Logger.i { "Startup: Portable marker found in user.dir (${userDir.absolutePath})" }
-        return PortableSystemConfig(userDir.absolutePath)
-    }
+private class DesktopGuiBridge(
+    private val navigationBus: GuiNavigationBus,
+    private val uiSessionManager: PluginUiSessionManager?
+) : GuiBridge {
+    override val isGuiAvailable: Boolean = true
 
-    try {
-        val location = SystemConfig::class.java.protectionDomain.codeSource?.location
-        if (location != null) {
-            val file = File(location.toURI())
-            val parent = file.parentFile
-            if (parent != null) {
-                if (File(parent, ".portable").exists()) {
-                    Logger.i { "Startup: Portable marker found in JAR parent dir (${parent.absolutePath})" }
-                    return PortableSystemConfig(parent.absolutePath)
-                }
-                val grandParent = parent.parentFile
-                if (grandParent != null && File(grandParent, ".portable").exists()) {
-                    Logger.i { "Startup: Portable marker found in app root dir (${grandParent.absolutePath})" }
-                    return PortableSystemConfig(grandParent.absolutePath)
-                }
-            }
+    override suspend fun focusWindow(): Boolean {
+        val cb = desktopActivateCallback
+        return if (cb != null) {
+            cb()
+            true
+        } else {
+            false
         }
-    } catch (e: Throwable) {
-        Logger.w(e) { "Startup: Failed to inspect codeSource location for .portable marker" }
     }
 
-    Logger.i { "Startup: Running in standard system installation mode" }
-    return DefaultSystemConfig()
+    override suspend fun navigate(target: GuiNavigationTarget): Boolean {
+        desktopActivateCallback?.invoke()
+        return navigationBus.navigateTo(target.toScreen())
+    }
+
+    override suspend fun launchInteractiveTool(
+        pluginId: String,
+        capabilityName: String?,
+        initialParameters: Map<String, JsonElement>
+    ): Boolean {
+        desktopActivateCallback?.invoke()
+        if (capabilityName != null && initialParameters.isNotEmpty() && uiSessionManager != null) {
+            uiSessionManager.requestNavigation(pluginId, capabilityName, initialParameters)
+        }
+        return navigationBus.navigateTo(Screen.InteractiveTools(pluginId, capabilityName))
+    }
 }
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -273,49 +286,92 @@ suspend fun performStartup(
     // ── Single Instance System Lock Check ────────────────────────
     if (initialSettings.general.singleInstanceLock && !isSafeMode && !isNoPlugins && !isForce) {
         val appDataDir = File(detectedConfig.getAppDataDir())
-        when (val lockResult = AppLockManager.acquireLock(appDataDir)) {
+        when (val lockResult = AppLockManager.acquireLock(appDataDir, ownerType = LockOwnerType.DESKTOP)) {
             is LockResult.Acquired -> {
                 Logger.i { "Single instance lock acquired successfully" }
             }
             is LockResult.AlreadyRunning -> {
-                Logger.i { "Another instance of PluginToolkit is already running (PID: ${lockResult.pid}); attempting to focus it" }
-                WindowFrameUtils.allowSetForegroundWindow(lockResult.pid)
-                if (AppLockManager.signalExistingInstance(lockResult)) {
-                    Logger.i { "Signaled existing instance (PID: ${lockResult.pid}) to restore and focus; exiting cleanly" }
-                    onBeforeExit()
-                    exitProcess(0)
-                }
-
-                Logger.w { "Existing instance (PID: ${lockResult.pid}) did not respond to focus signal; showing recovery dialog" }
-                val options = arrayOf("Exit", "Clear Lock & Force Start")
-                val choice = javax.swing.JOptionPane.showOptionDialog(
-                    null,
-                    "Another instance of PluginToolkit is currently running${lockResult.pid?.let { " (PID: $it)" } ?: ""}, but did not respond.\n" +
-                            "Running multiple instances simultaneously may cause data corruption or unexpected conflicts.\n\n" +
-                            "Would you like to exit or clear the lock and start anyway?",
-                    "PluginToolkit Already Running",
-                    javax.swing.JOptionPane.DEFAULT_OPTION,
-                    javax.swing.JOptionPane.WARNING_MESSAGE,
-                    null,
-                    options,
-                    options[0]
-                )
-                if (choice == 1) {
-                    Logger.w { "User chose to clear lock and force start" }
-                    val forced = AppLockManager.forceClearAndAcquire(appDataDir)
-                    if (forced !is LockResult.Acquired) {
-                        javax.swing.JOptionPane.showMessageDialog(
-                            null,
-                            "Failed to clear lock and start application.",
-                            "Lock Error",
-                            javax.swing.JOptionPane.ERROR_MESSAGE
-                        )
+                if (lockResult.ownerType == LockOwnerType.CLI) {
+                    val cliStatusSummary = runCatching {
+                        val port = lockResult.ipcPort
+                        val token = lockResult.ipcToken
+                        if (port != null && token != null) {
+                            RemoteJsonRpcToolkitClient.connect(port, token, clientName = "desktop-startup").use { rpc ->
+                                val status = kotlinx.coroutines.runBlocking { rpc.getSystemStatus() }
+                                "Active jobs: ${status.activeJobsCount}, queued: ${status.queuedJobsCount}"
+                            }
+                        } else null
+                    }.getOrNull()
+                    Logger.w { "A PluginToolkit CLI instance is currently holding the lock (PID: ${lockResult.pid})" }
+                    val detailLine = cliStatusSummary?.let { "\n$it" } ?: ""
+                    val options = arrayOf("Exit", "Force Start Desktop")
+                    val choice = javax.swing.JOptionPane.showOptionDialog(
+                        null,
+                        "A PluginToolkit CLI task is currently running${lockResult.pid?.let { " (PID: $it)" } ?: ""}.$detailLine\n\n" +
+                            "Wait for it to finish and exit, or force start the Desktop App?",
+                        "PluginToolkit CLI Running",
+                        javax.swing.JOptionPane.DEFAULT_OPTION,
+                        javax.swing.JOptionPane.WARNING_MESSAGE,
+                        null,
+                        options,
+                        options[0]
+                    )
+                    if (choice == 1) {
+                        val forced = AppLockManager.forceClearAndAcquire(appDataDir, ownerType = LockOwnerType.DESKTOP)
+                        if (forced !is LockResult.Acquired) {
+                            javax.swing.JOptionPane.showMessageDialog(
+                                null,
+                                "Failed to clear lock and start application.",
+                                "Lock Error",
+                                javax.swing.JOptionPane.ERROR_MESSAGE
+                            )
+                            onBeforeExit()
+                            exitProcess(1)
+                        }
+                    } else {
                         onBeforeExit()
-                        exitProcess(1)
+                        exitProcess(0)
                     }
                 } else {
-                    onBeforeExit()
-                    exitProcess(0)
+                    Logger.i { "Another instance of PluginToolkit is already running (PID: ${lockResult.pid}); attempting to focus it" }
+                    WindowFrameUtils.allowSetForegroundWindow(lockResult.pid)
+                    if (AppLockManager.signalExistingInstance(lockResult)) {
+                        Logger.i { "Signaled existing instance (PID: ${lockResult.pid}) to restore and focus; exiting cleanly" }
+                        onBeforeExit()
+                        exitProcess(0)
+                    }
+
+                    Logger.w { "Existing instance (PID: ${lockResult.pid}) did not respond to focus signal; showing recovery dialog" }
+                    val options = arrayOf("Exit", "Clear Lock & Force Start")
+                    val choice = javax.swing.JOptionPane.showOptionDialog(
+                        null,
+                        "Another instance of PluginToolkit is currently running${lockResult.pid?.let { " (PID: $it)" } ?: ""}, but did not respond.\n" +
+                            "Running multiple instances simultaneously may cause data corruption or unexpected conflicts.\n\n" +
+                            "Would you like to exit or clear the lock and start anyway?",
+                        "PluginToolkit Already Running",
+                        javax.swing.JOptionPane.DEFAULT_OPTION,
+                        javax.swing.JOptionPane.WARNING_MESSAGE,
+                        null,
+                        options,
+                        options[0]
+                    )
+                    if (choice == 1) {
+                        Logger.w { "User chose to clear lock and force start" }
+                        val forced = AppLockManager.forceClearAndAcquire(appDataDir, ownerType = LockOwnerType.DESKTOP)
+                        if (forced !is LockResult.Acquired) {
+                            javax.swing.JOptionPane.showMessageDialog(
+                                null,
+                                "Failed to clear lock and start application.",
+                                "Lock Error",
+                                javax.swing.JOptionPane.ERROR_MESSAGE
+                            )
+                            onBeforeExit()
+                            exitProcess(1)
+                        }
+                    } else {
+                        onBeforeExit()
+                        exitProcess(0)
+                    }
                 }
             }
             is LockResult.Error -> {
@@ -470,6 +526,38 @@ suspend fun performStartup(
         viewModel.isLoaded.first { it }
     } ?: Logger.w { "Startup: Timed out waiting for settings to load; proceeding anyway" }
 
+    // Register Local JSON-RPC 2.0 control-plane server for CLI / future MCP attach
+    if (AppLockManager.isLockAcquired()) {
+        val guiBridge = DesktopGuiBridge(
+            navigationBus = koin.get(),
+            uiSessionManager = koin.getOrNull()
+        )
+        val inProcessClient = InProcessToolkitClient(
+            systemConfig = appConfig,
+            settingsRepository = settingsRepository,
+            pluginManager = pluginManager,
+            pluginRegistry = registry,
+            jobManager = koin.get(),
+            flowRepository = koin.get(),
+            repoManager = repoManager,
+            sandboxCleanupManager = koin.get(),
+            scratchDiskManager = koin.get(),
+            capabilityExecutionService = koin.get(),
+            flowExecutionService = koin.get(),
+            flowTransferService = koin.get(),
+            pluginSettingsService = koin.get(),
+            repoInstallService = koin.get(),
+            updateOrchestrator = koin.get(),
+            guiBridge = guiBridge,
+            ownerTypeProvider = { LockOwnerType.DESKTOP.name },
+            pidProvider = { AppLockManager.getCurrentLockPid() }
+        )
+        val rpcServer = LocalJsonRpcServer(inProcessClient, ownerType = LockOwnerType.DESKTOP.name)
+        desktopJsonRpcServer = rpcServer
+        AppLockManager.setJsonRpcHandler(rpcServer)
+        Logger.i { "ControlPlane: Local JSON-RPC 2.0 server registered on IPC port ${AppLockManager.getCurrentIpcPort()}" }
+    }
+
     val startMinimizedOverride = args.contains(appConfig.STARTUP_FLAG_BACKGROUND)
     val startMode = if (isSafeMode) {
         WindowStartMode.Normal
@@ -507,6 +595,10 @@ fun runMain(
 
         DisposableEffect(Unit) {
             onDispose {
+                AppLockManager.setJsonRpcHandler(null)
+                desktopJsonRpcServer?.shutdown()
+                desktopJsonRpcServer = null
+                desktopActivateCallback = null
                 viewModelStoreOwner.viewModelStore.clear()
                 org.wip.plugintoolkit.core.utils.CrashDetector.recordCleanShutdown()
             }
@@ -548,10 +640,14 @@ fun runMain(
         }
 
         DisposableEffect(Unit) {
+            desktopActivateCallback = {
+                activateRequests.tryEmit(Unit)
+            }
             AppLockManager.setActivationHandler {
                 activateRequests.tryEmit(Unit)
             }
             onDispose {
+                desktopActivateCallback = null
                 AppLockManager.setActivationHandler(null)
             }
         }

@@ -230,6 +230,21 @@ class PluginUiSessionManager(
     private val _navigationRequests = MutableSharedFlow<ToolNavigationRequest>(extraBufferCapacity = 16)
     val navigationRequests: SharedFlow<ToolNavigationRequest> = _navigationRequests.asSharedFlow()
 
+    /**
+     * Emits a navigation request to open an interactive SDUI tool with optional initial parameters.
+     */
+    fun requestNavigation(
+        pluginId: String,
+        capabilityName: String,
+        initialParameters: Map<String, JsonElement> = emptyMap()
+    ): Boolean = _navigationRequests.tryEmit(
+        ToolNavigationRequest(
+            pluginId = pluginId,
+            capabilityName = capabilityName,
+            initialParameters = initialParameters
+        )
+    )
+
     fun startSession(
         pluginId: String,
         capabilityName: String,

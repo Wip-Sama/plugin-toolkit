@@ -8,6 +8,7 @@ plugins {
 dependencies {
     implementation(project(":shared:core"))
     implementation(project(":shared:logic"))
+    implementation(project(":shared:control"))
     implementation(project(":plugin-api"))
     implementation(libs.clikt)
     implementation(libs.slf4j.simple)

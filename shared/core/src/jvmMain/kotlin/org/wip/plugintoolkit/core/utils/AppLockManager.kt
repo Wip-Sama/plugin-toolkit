@@ -1,7 +1,11 @@
 package org.wip.plugintoolkit.core.utils
 
 import co.touchlab.kermit.Logger
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import org.wip.plugintoolkit.AppConfig
 import java.io.BufferedReader
+import java.io.BufferedWriter
 import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
@@ -14,7 +18,38 @@ import java.net.SocketException
 import java.nio.channels.FileChannel
 import java.nio.channels.FileLock
 import java.nio.channels.OverlappingFileLockException
+import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermission
+import java.security.MessageDigest
 import java.util.UUID
+
+/**
+ * Type of process currently holding the single-instance lock.
+ */
+@Serializable
+enum class LockOwnerType {
+    DESKTOP,
+    CLI,
+    DAEMON
+}
+
+/**
+ * Structured v2 lock metadata written to the unlocked sibling `.lock.info` file
+ * so secondary launches (Desktop, CLI, future MCP/TUI) can inspect the owner and
+ * connect over loopback IPC without colliding with OS mandatory file locks.
+ */
+@Serializable
+data class LockInfo(
+    val protocolVersion: Int = AppLockManager.PROTOCOL_VERSION_V2,
+    val pid: Long,
+    val startedAt: Long,
+    val ownerType: LockOwnerType = LockOwnerType.DESKTOP,
+    val appVersion: String = AppConfig.VERSION,
+    val ipcHost: String = AppLockManager.LOOPBACK_HOST,
+    val ipcPort: Int? = null,
+    val ipcToken: String? = null,
+    val capabilities: List<String> = emptyList()
+)
 
 /**
  * Result of attempting to acquire the single-instance application lock.
@@ -29,7 +64,11 @@ sealed interface LockResult {
         val timestamp: Long?,
         val lockFile: File,
         val ipcPort: Int? = null,
-        val ipcToken: String? = null
+        val ipcToken: String? = null,
+        val ownerType: LockOwnerType = LockOwnerType.DESKTOP,
+        val protocolVersion: Int = 1,
+        val appVersion: String? = null,
+        val capabilities: List<String> = emptyList()
     ) : LockResult
 
     /** An error occurred while evaluating the lock. */
@@ -38,19 +77,33 @@ sealed interface LockResult {
 
 /**
  * Manages the single-instance application lock via an OS-level file lock on `.lock`
- * and a loopback-only IPC socket so secondary launches can ask the running instance
- * to restore and focus its window instead of showing an error dialog.
- *
- * Prevents multiple instances of PluginToolkit from spawning simultaneously,
- * protecting internal configs, databases, and caches from concurrency corruption.
+ * and an authenticated loopback-only IPC socket supporting both legacy `ACTIVATE`
+ * signals and multiplexed JSON-RPC 2.0 control-plane connections.
  */
 object AppLockManager {
+    const val PROTOCOL_VERSION_V2: Int = 2
+    const val LOOPBACK_HOST: String = "127.0.0.1"
+    val DEFAULT_CAPABILITIES: List<String> = listOf("activate", "jsonrpc-v2", "streaming")
+
     private const val IPC_COMMAND_ACTIVATE = "ACTIVATE"
     private const val IPC_RESPONSE_OK = "OK"
     private const val IPC_CONNECT_TIMEOUT_MS = 1000
     private const val IPC_READ_TIMEOUT_MS = 1000
-    private const val IPC_SERVER_BACKLOG = 8
+    private const val IPC_SERVER_BACKLOG = 16
     private const val LOCK_INFO_SUFFIX = ".info"
+
+    private val lockJson = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        prettyPrint = true
+    }
+
+    /**
+     * Handler invoked when an incoming IPC socket begins with a JSON-RPC frame (`{`).
+     */
+    fun interface JsonRpcConnectionHandler {
+        fun handle(firstLine: String, reader: BufferedReader, writer: BufferedWriter, expectedToken: String)
+    }
 
     private var randomAccessFile: RandomAccessFile? = null
     private var fileChannel: FileChannel? = null
@@ -60,6 +113,7 @@ object AppLockManager {
     private var shutdownHookThread: Thread? = null
     private var currentPid: Long? = null
     private var currentTimestamp: Long? = null
+    private var currentOwnerType: LockOwnerType? = null
     private var ipcServerSocket: ServerSocket? = null
     private var ipcListenerThread: Thread? = null
     private var currentIpcPort: Int? = null
@@ -69,11 +123,16 @@ object AppLockManager {
     private var activationHandler: (() -> Unit)? = null
 
     @Volatile
+    private var jsonRpcHandler: JsonRpcConnectionHandler? = null
+
+    @Volatile
     private var pendingActivation: Boolean = false
 
     fun getCurrentLockPid(): Long? = currentPid
     fun getCurrentLockTimestamp(): Long? = currentTimestamp
+    fun getCurrentOwnerType(): LockOwnerType? = currentOwnerType
     fun getCurrentIpcPort(): Int? = currentIpcPort
+    fun getCurrentIpcToken(): String? = currentIpcToken
 
     /**
      * Registers the callback invoked when a secondary instance signals this instance to
@@ -90,14 +149,56 @@ object AppLockManager {
     }
 
     /**
+     * Registers the handler that serves NDJSON JSON-RPC 2.0 connections on the shared loopback socket.
+     */
+    fun setJsonRpcHandler(handler: JsonRpcConnectionHandler?) {
+        jsonRpcHandler = handler
+    }
+
+    /**
+     * Probes `.lock.info` (without attempting to acquire `.lock`) to determine whether a live
+     * process with an advertised IPC port is currently running.
+     */
+    fun probeRunningInstance(lockDir: File, lockFileName: String = ".lock"): LockResult.AlreadyRunning? {
+        val targetFile = File(lockDir, lockFileName)
+        val infoFile = File(lockDir, "$lockFileName$LOCK_INFO_SUFFIX")
+        val metadata = readLockMetadata(infoFile, targetFile)
+        val pid = metadata.pid
+        val port = metadata.ipcPort
+        if (port == null || port <= 0) return null
+
+        if (pid != null && pid > 0) {
+            val isAlive = try {
+                ProcessHandle.of(pid).map { it.isAlive }.orElse(false)
+            } catch (_: Throwable) {
+                true
+            }
+            if (!isAlive) return null
+        }
+
+        return LockResult.AlreadyRunning(
+            pid = pid,
+            timestamp = metadata.timestamp,
+            lockFile = targetFile,
+            ipcPort = port,
+            ipcToken = metadata.ipcToken,
+            ownerType = metadata.ownerType,
+            protocolVersion = metadata.protocolVersion,
+            appVersion = metadata.appVersion,
+            capabilities = metadata.capabilities
+        )
+    }
+
+    /**
      * Attempts to acquire an exclusive lock on the application lock file.
-     *
-     * @param lockDir The directory where the lock file is placed (e.g., app data folder).
-     * @param lockFileName The name of the lock file (default: `.lock`).
-     * @return [LockResult] indicating whether the lock was acquired or held by another instance.
      */
     @Synchronized
-    fun acquireLock(lockDir: File, lockFileName: String = ".lock"): LockResult {
+    fun acquireLock(
+        lockDir: File,
+        lockFileName: String = ".lock",
+        ownerType: LockOwnerType = LockOwnerType.DESKTOP,
+        capabilities: List<String> = DEFAULT_CAPABILITIES
+    ): LockResult {
         try {
             if (!lockDir.exists()) {
                 lockDir.mkdirs()
@@ -112,14 +213,13 @@ object AppLockManager {
 
             val lock = try {
                 channel.tryLock()
-            } catch (e: OverlappingFileLockException) {
+            } catch (_: OverlappingFileLockException) {
                 null
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 null
             }
 
             if (lock != null && lock.isValid) {
-                // We got the lock!
                 activeLockFile = targetFile
                 activeInfoFile = infoFile
                 randomAccessFile = raf
@@ -128,7 +228,7 @@ object AppLockManager {
 
                 val pid = try {
                     ProcessHandle.current().pid()
-                } catch (t: Throwable) {
+                } catch (_: Throwable) {
                     0L
                 }
                 val timestamp = System.currentTimeMillis()
@@ -141,46 +241,66 @@ object AppLockManager {
                 raf.write(lockContent.toByteArray(Charsets.UTF_8))
                 channel.force(true)
 
-                // Write unlocked sibling metadata file so secondary instances on Windows
-                // can read PID and loopback IPC details without hitting mandatory lock errors
-                writeLockMetadata(infoFile, pid, timestamp, port, token)
+                writeLockMetadata(
+                    infoFile = infoFile,
+                    lockInfo = LockInfo(
+                        protocolVersion = PROTOCOL_VERSION_V2,
+                        pid = pid,
+                        startedAt = timestamp,
+                        ownerType = ownerType,
+                        appVersion = AppConfig.VERSION,
+                        ipcHost = LOOPBACK_HOST,
+                        ipcPort = port,
+                        ipcToken = token,
+                        capabilities = capabilities
+                    )
+                )
 
                 this.currentPid = pid
                 this.currentTimestamp = timestamp
+                this.currentOwnerType = ownerType
                 this.currentIpcPort = port
                 this.currentIpcToken = token
 
                 registerShutdownHook()
-                Logger.i { "AppLockManager: Successfully acquired lock on ${targetFile.absolutePath} (PID=$pid, ipcPort=$port)" }
+                Logger.i {
+                    "AppLockManager: Acquired lock on ${targetFile.absolutePath} " +
+                        "(PID=$pid, ownerType=$ownerType, ipcPort=$port)"
+                }
                 return LockResult.Acquired
             } else {
-                // Lock held by another process
                 raf.close()
 
-                // If existing PID is known, verify if process is still alive
                 val existingPid = existingInfo.pid
                 if (existingPid != null && existingPid > 0) {
                     val isAlive = try {
                         ProcessHandle.of(existingPid).map { it.isAlive }.orElse(false)
-                    } catch (t: Throwable) {
-                        true // Assume alive if inspection fails
+                    } catch (_: Throwable) {
+                        true
                     }
 
                     if (!isAlive) {
                         Logger.w { "AppLockManager: Stale lock detected (PID $existingPid is not alive). Reclaiming lock." }
                         clearLockFileOnly(targetFile)
                         clearLockFileOnly(infoFile)
-                        return acquireLock(lockDir, lockFileName)
+                        return acquireLock(lockDir, lockFileName, ownerType, capabilities)
                     }
                 }
 
-                Logger.w { "AppLockManager: Lock is held by running instance (PID=$existingPid, ipcPort=${existingInfo.ipcPort})" }
+                Logger.w {
+                    "AppLockManager: Lock held by running instance " +
+                        "(PID=$existingPid, ownerType=${existingInfo.ownerType}, ipcPort=${existingInfo.ipcPort})"
+                }
                 return LockResult.AlreadyRunning(
                     pid = existingPid,
                     timestamp = existingInfo.timestamp,
                     lockFile = targetFile,
                     ipcPort = existingInfo.ipcPort,
-                    ipcToken = existingInfo.ipcToken
+                    ipcToken = existingInfo.ipcToken,
+                    ownerType = existingInfo.ownerType,
+                    protocolVersion = existingInfo.protocolVersion,
+                    appVersion = existingInfo.appVersion,
+                    capabilities = existingInfo.capabilities
                 )
             }
         } catch (t: Throwable) {
@@ -192,8 +312,6 @@ object AppLockManager {
     /**
      * Signals an already-running instance over its local loopback IPC socket to restore
      * and focus its main window.
-     *
-     * @return `true` if the existing instance acknowledged the activation request, `false` otherwise.
      */
     fun signalExistingInstance(
         alreadyRunning: LockResult.AlreadyRunning,
@@ -233,18 +351,20 @@ object AppLockManager {
 
     /**
      * Forcibly removes/clears the lock file and acquires a fresh lock.
-     *
-     * @param lockDir The directory containing the lock file.
-     * @param lockFileName The name of the lock file.
      */
     @Synchronized
-    fun forceClearAndAcquire(lockDir: File, lockFileName: String = ".lock"): LockResult {
+    fun forceClearAndAcquire(
+        lockDir: File,
+        lockFileName: String = ".lock",
+        ownerType: LockOwnerType = LockOwnerType.DESKTOP,
+        capabilities: List<String> = DEFAULT_CAPABILITIES
+    ): LockResult {
         val targetFile = File(lockDir, lockFileName)
         val infoFile = File(lockDir, "$lockFileName$LOCK_INFO_SUFFIX")
         releaseLock()
         clearLockFileOnly(targetFile)
         clearLockFileOnly(infoFile)
-        return acquireLock(lockDir, lockFileName)
+        return acquireLock(lockDir, lockFileName, ownerType, capabilities)
     }
 
     /**
@@ -253,7 +373,7 @@ object AppLockManager {
     fun isLockAcquired(): Boolean = fileLock?.isValid == true
 
     /**
-     * Release the active lock, stop the IPC listener, and remove the lock files.
+     * Releases the active lock, stops the IPC listener, and removes the lock files.
      */
     @Synchronized
     fun releaseLock() {
@@ -293,6 +413,7 @@ object AppLockManager {
         activeLockFile = null
         currentPid = null
         currentTimestamp = null
+        currentOwnerType = null
         currentIpcPort = null
         currentIpcToken = null
         pendingActivation = false
@@ -303,7 +424,11 @@ object AppLockManager {
         val pid: Long? = null,
         val timestamp: Long? = null,
         val ipcPort: Int? = null,
-        val ipcToken: String? = null
+        val ipcToken: String? = null,
+        val ownerType: LockOwnerType = LockOwnerType.DESKTOP,
+        val protocolVersion: Int = 1,
+        val appVersion: String? = null,
+        val capabilities: List<String> = emptyList()
     )
 
     private fun readLockMetadata(infoFile: File, fallbackLockFile: File): LockMetadata {
@@ -313,32 +438,52 @@ object AppLockManager {
             else -> return LockMetadata()
         }
         return try {
-            val lines = sourceFile.readLines(Charsets.UTF_8)
-            LockMetadata(
-                pid = lines.getOrNull(0)?.trim()?.toLongOrNull(),
-                timestamp = lines.getOrNull(1)?.trim()?.toLongOrNull(),
-                ipcPort = lines.getOrNull(2)?.trim()?.toIntOrNull(),
-                ipcToken = lines.getOrNull(3)?.trim()?.takeIf { it.isNotEmpty() }
-            )
+            val raw = sourceFile.readText(Charsets.UTF_8).trim()
+            if (raw.startsWith("{")) {
+                val info = lockJson.decodeFromString<LockInfo>(raw)
+                LockMetadata(
+                    pid = info.pid,
+                    timestamp = info.startedAt,
+                    ipcPort = info.ipcPort,
+                    ipcToken = info.ipcToken?.takeIf { it.isNotEmpty() },
+                    ownerType = info.ownerType,
+                    protocolVersion = info.protocolVersion,
+                    appVersion = info.appVersion,
+                    capabilities = info.capabilities
+                )
+            } else {
+                val lines = raw.lines()
+                LockMetadata(
+                    pid = lines.getOrNull(0)?.trim()?.toLongOrNull(),
+                    timestamp = lines.getOrNull(1)?.trim()?.toLongOrNull(),
+                    ipcPort = lines.getOrNull(2)?.trim()?.toIntOrNull(),
+                    ipcToken = lines.getOrNull(3)?.trim()?.takeIf { it.isNotEmpty() }
+                )
+            }
         } catch (e: Exception) {
             Logger.w { "AppLockManager: Could not parse lock metadata from ${sourceFile.name}: ${e.message}" }
             LockMetadata()
         }
     }
 
-    private fun writeLockMetadata(infoFile: File, pid: Long, timestamp: Long, port: Int?, token: String) {
+    private fun writeLockMetadata(infoFile: File, lockInfo: LockInfo) {
         try {
-            val content = buildString {
-                appendLine(pid)
-                appendLine(timestamp)
-                if (port != null) {
-                    appendLine(port)
-                    appendLine(token)
-                }
-            }
+            val content = lockJson.encodeToString(LockInfo.serializer(), lockInfo)
             infoFile.writeText(content, Charsets.UTF_8)
+            restrictFilePermissionsBestEffort(infoFile)
         } catch (t: Throwable) {
             Logger.w(t) { "AppLockManager: Failed to write lock metadata file ${infoFile.absolutePath}" }
+        }
+    }
+
+    private fun restrictFilePermissionsBestEffort(file: File) {
+        try {
+            val perms = setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE)
+            Files.setPosixFilePermissions(file.toPath(), perms)
+        } catch (_: UnsupportedOperationException) {
+            // Windows NTFS does not support POSIX file permissions view; rely on user-profile ACLs.
+        } catch (t: Throwable) {
+            Logger.v { "AppLockManager: Could not restrict POSIX permissions on ${file.name}: ${t.message}" }
         }
     }
 
@@ -349,13 +494,17 @@ object AppLockManager {
             ipcServerSocket = server
             val port = server.localPort
             ipcListenerThread = Thread({
-                Logger.d { "AppLockManager: IPC listener started on 127.0.0.1:$port" }
+                Logger.d { "AppLockManager: IPC listener started on $LOOPBACK_HOST:$port" }
                 while (!server.isClosed) {
                     try {
                         val client = server.accept()
-                        handleIpcClient(client, expectedToken)
+                        Thread({
+                            handleIpcClient(client, expectedToken)
+                        }, "AppLockManager-IPC-Client").apply {
+                            isDaemon = true
+                            start()
+                        }
                     } catch (_: SocketException) {
-                        // Server socket closed during releaseLock()
                         break
                     } catch (t: Throwable) {
                         if (!server.isClosed) {
@@ -363,7 +512,7 @@ object AppLockManager {
                         }
                     }
                 }
-                Logger.d { "AppLockManager: IPC listener stopped on 127.0.0.1:$port" }
+                Logger.d { "AppLockManager: IPC listener stopped on $LOOPBACK_HOST:$port" }
             }, "AppLockManager-IPC").apply {
                 isDaemon = true
                 start()
@@ -379,10 +528,26 @@ object AppLockManager {
         client.use { socket ->
             socket.soTimeout = IPC_READ_TIMEOUT_MS
             val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
-            val line = reader.readLine()?.trim() ?: return
+            val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
+            val firstLine = reader.readLine()?.trim() ?: return
+
+            if (firstLine.startsWith("{")) {
+                val rpc = jsonRpcHandler
+                if (rpc != null) {
+                    socket.soTimeout = 0
+                    rpc.handle(firstLine, reader, writer, expectedToken)
+                } else {
+                    Logger.w { "AppLockManager: Received JSON-RPC frame but no handler is registered" }
+                    writer.write(
+                        "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32601,\"message\":\"JSON-RPC control plane unavailable\"}}\n"
+                    )
+                    writer.flush()
+                }
+                return
+            }
+
             val expectedLine = "$expectedToken $IPC_COMMAND_ACTIVATE"
-            if (line == expectedLine) {
-                val writer = OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8)
+            if (constantTimeEquals(firstLine, expectedLine)) {
                 writer.write("$IPC_RESPONSE_OK\n")
                 writer.flush()
 
@@ -398,6 +563,13 @@ object AppLockManager {
                 Logger.w { "AppLockManager: Rejected unauthorized or malformed IPC command" }
             }
         }
+    }
+
+    private fun constantTimeEquals(a: String, b: String): Boolean {
+        return MessageDigest.isEqual(
+            a.toByteArray(Charsets.UTF_8),
+            b.toByteArray(Charsets.UTF_8)
+        )
     }
 
     private fun stopIpcServer() {

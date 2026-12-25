@@ -30,6 +30,7 @@ kotlin {
             api(project(":shared:gui"))
             implementation(project(":shared:core"))
             implementation(project(":shared:logic"))
+            implementation(project(":shared:control"))
             implementation(project(":plugin-api"))
             implementation(compose.desktop.currentOs)
             implementation(libs.kotlinx.coroutines.swing)

@@ -2,9 +2,15 @@ package org.wip.plugintoolkit.core.utils
 
 import java.io.File
 import java.nio.file.Files
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.InetAddress
+import java.net.Socket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -25,6 +31,7 @@ class AppLockManagerTest {
     @AfterTest
     fun tearDown() {
         AppLockManager.setActivationHandler(null)
+        AppLockManager.setJsonRpcHandler(null)
         AppLockManager.releaseLock()
         tempDir.deleteRecursively()
     }
@@ -132,5 +139,73 @@ class AppLockManagerTest {
         val forceResult = AppLockManager.forceClearAndAcquire(tempDir)
         assertTrue(forceResult is LockResult.Acquired, "Force clear and acquire should successfully re-acquire the lock")
         assertTrue(AppLockManager.isLockAcquired())
+    }
+
+    @Test
+    fun testV2JsonLockInfoAndProbeRunningInstance() {
+        val acquired = AppLockManager.acquireLock(tempDir, ownerType = LockOwnerType.CLI)
+        assertTrue(acquired is LockResult.Acquired)
+        assertEquals(LockOwnerType.CLI, AppLockManager.getCurrentOwnerType())
+
+        val infoRaw = File(tempDir, ".lock.info").readText(Charsets.UTF_8).trim()
+        assertTrue(infoRaw.startsWith("{"), "v2 .lock.info must be JSON")
+
+        val probed = AppLockManager.probeRunningInstance(tempDir)
+        assertNotNull(probed)
+        assertEquals(LockOwnerType.CLI, probed.ownerType)
+        assertEquals(AppLockManager.PROTOCOL_VERSION_V2, probed.protocolVersion)
+        assertEquals(AppLockManager.getCurrentIpcPort(), probed.ipcPort)
+        assertTrue("jsonrpc-v2" in probed.capabilities)
+
+        AppLockManager.releaseLock()
+        assertNull(AppLockManager.probeRunningInstance(tempDir))
+    }
+
+    @Test
+    fun testLegacyFourLineLockInfoParsing() {
+        val currentPid = ProcessHandle.current().pid()
+        val infoFile = File(tempDir, ".lock.info")
+        infoFile.writeText("$currentPid\n123456\n43210\nlegacy-token\n", Charsets.UTF_8)
+
+        val probed = AppLockManager.probeRunningInstance(tempDir)
+        assertNotNull(probed)
+        assertEquals(currentPid, probed.pid)
+        assertEquals(43210, probed.ipcPort)
+        assertEquals("legacy-token", probed.ipcToken)
+        assertEquals(LockOwnerType.DESKTOP, probed.ownerType)
+    }
+
+    @Test
+    fun testJsonRpcHandlerAndLegacyActivateCoexist() {
+        val acquired = AppLockManager.acquireLock(tempDir, ownerType = LockOwnerType.DESKTOP)
+        assertTrue(acquired is LockResult.Acquired)
+
+        val receivedFirstLine = AtomicReference<String?>(null)
+        val rpcLatch = CountDownLatch(1)
+        AppLockManager.setJsonRpcHandler { firstLine, _, writer, _ ->
+            receivedFirstLine.set(firstLine)
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n")
+            writer.flush()
+            rpcLatch.countDown()
+        }
+
+        val activatedLatch = CountDownLatch(1)
+        AppLockManager.setActivationHandler { activatedLatch.countDown() }
+
+        val port = AppLockManager.getCurrentIpcPort()!!
+        Socket(InetAddress.getLoopbackAddress(), port).use { socket ->
+            val writer = OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8)
+            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"rpc.ping\"}\n")
+            writer.flush()
+            val response = reader.readLine()
+            assertTrue(response.contains("\"ok\":true"))
+        }
+        assertTrue(rpcLatch.await(2, TimeUnit.SECONDS))
+        assertTrue(receivedFirstLine.get()?.contains("rpc.ping") == true)
+
+        val running = AppLockManager.probeRunningInstance(tempDir)!!
+        assertTrue(AppLockManager.signalExistingInstance(running))
+        assertTrue(activatedLatch.await(2, TimeUnit.SECONDS))
     }
 }

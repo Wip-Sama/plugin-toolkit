@@ -52,6 +52,7 @@ kover {
 dependencies {
     kover(project(":shared:core"))
     kover(project(":shared:logic"))
+    kover(project(":shared:control"))
     kover(project(":shared:gui"))
     kover(project(":plugin-api"))
     kover(project(":apps:cliApp"))

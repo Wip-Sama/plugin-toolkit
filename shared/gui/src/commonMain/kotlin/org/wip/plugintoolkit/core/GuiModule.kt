@@ -8,6 +8,7 @@ import org.wip.plugintoolkit.features.flows.viewmodel.ActiveFlowEditorTracker
 import org.wip.plugintoolkit.features.flows.viewmodel.FlowEditorViewModel
 import org.wip.plugintoolkit.features.flows.viewmodel.FlowViewModel
 import org.wip.plugintoolkit.features.job.viewmodel.JobViewModel
+import org.wip.plugintoolkit.features.navigation.GuiNavigationBus
 import org.wip.plugintoolkit.features.navigation.viewmodel.AppViewModel
 import org.wip.plugintoolkit.features.plugin.logic.PluginRegistry
 import org.wip.plugintoolkit.features.plugin.sdui.PlatformUiHostBridge
@@ -36,6 +37,7 @@ import org.wip.plugintoolkit.features.shortcuts.engine.StandardShortcutRegistry
 
 val guiModule: Module = module {
     single { DialogService() }
+    single { GuiNavigationBus() }
     single { ShortcutManager(get()) }
     single { StandardShortcutRegistry() }
     single<ShortcutRegistry> { get<StandardShortcutRegistry>() }

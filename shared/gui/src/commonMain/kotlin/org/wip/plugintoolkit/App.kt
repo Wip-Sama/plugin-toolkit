@@ -25,6 +25,7 @@ import org.wip.plugintoolkit.core.utils.PlatformLocalization
 import org.wip.plugintoolkit.features.flows.viewmodel.ActiveFlowEditorTracker
 import org.wip.plugintoolkit.features.flows.viewmodel.FlowViewModel
 import org.wip.plugintoolkit.features.job.ui.JobBadge
+import org.wip.plugintoolkit.features.navigation.GuiNavigationBus
 import org.wip.plugintoolkit.features.navigation.model.Screen
 import org.wip.plugintoolkit.features.navigation.model.ScreenNavConfig
 import org.wip.plugintoolkit.features.navigation.viewmodel.AppViewModel
@@ -54,7 +55,8 @@ fun App(
     dialogService: DialogService = koinInject(),
     flowViewModel: FlowViewModel = koinInject(),
     activeFlowEditorTracker: ActiveFlowEditorTracker = koinInject(),
-    shortcutManager: ShortcutManager = koinInject()
+    shortcutManager: ShortcutManager = koinInject(),
+    guiNavigationBus: GuiNavigationBus = koinInject()
 ) {
     val settings by viewModel.settings.collectAsState()
     val languageCode by viewModel.currentLanguageCode.collectAsState()
@@ -76,7 +78,8 @@ fun App(
             dialogService = dialogService,
             flowViewModel = flowViewModel,
             activeFlowEditorTracker = activeFlowEditorTracker,
-            shortcutManager = shortcutManager
+            shortcutManager = shortcutManager,
+            guiNavigationBus = guiNavigationBus
         )
     }
 }
@@ -92,7 +95,8 @@ private fun AppContentImpl(
     dialogService: DialogService,
     flowViewModel: FlowViewModel,
     activeFlowEditorTracker: ActiveFlowEditorTracker,
-    shortcutManager: ShortcutManager
+    shortcutManager: ShortcutManager,
+    guiNavigationBus: GuiNavigationBus
 ) {
     // Read from LocalLanguage to make this composable recompose when language changes
     val currentLanguage = LocalLanguage.current
@@ -129,6 +133,13 @@ private fun AppContentImpl(
                 val pluginManagerViewModel: org.wip.plugintoolkit.features.plugin.viewmodel.PluginManagerViewModel = koinInject()
                 androidx.compose.runtime.LaunchedEffect(pluginManagerViewModel) {
                     pluginManagerViewModel.navigationEvent.collect { targetScreen ->
+                        backStack.clear()
+                        backStack.add(targetScreen)
+                    }
+                }
+
+                LaunchedEffect(guiNavigationBus) {
+                    guiNavigationBus.requests.collect { targetScreen ->
                         backStack.clear()
                         backStack.add(targetScreen)
                     }
