@@ -21,6 +21,7 @@ captures
 node_modules/
 local_scripts/
 __pycache__/
+*.pyc
 ignore
 scratch
 audit-reports/
