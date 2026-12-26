@@ -16,9 +16,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.io.buffered
-import kotlinx.io.files.Path
-import kotlinx.io.writeString
+import kotlinx.serialization.json.JsonPrimitive
 import org.koin.core.component.KoinComponent
 
 import org.koin.core.component.get
@@ -28,6 +26,8 @@ import org.wip.plugintoolkit.api.JobHandle
 import org.wip.plugintoolkit.api.PluginRequest
 import org.wip.plugintoolkit.api.PluginSignal
 import org.wip.plugintoolkit.core.notification.NotificationService
+import org.wip.plugintoolkit.core.utils.FormatUtils
+import org.wip.plugintoolkit.core.utils.PlatformPathUtils
 import org.wip.plugintoolkit.features.job.model.BackgroundJob
 import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
@@ -35,7 +35,6 @@ import org.wip.plugintoolkit.features.plugin.logic.DefaultExecutionFileSystem
 import org.wip.plugintoolkit.features.plugin.logic.PluginLifecycleCoordinator
 import org.wip.plugintoolkit.features.plugin.logic.PluginLoader
 import org.wip.plugintoolkit.features.plugin.logic.PluginManager
-import org.wip.plugintoolkit.core.utils.FormatUtils
 import org.wip.plugintoolkit.features.settings.logic.SettingsPersistence
 import org.wip.plugintoolkit.features.settings.logic.SettingsRepository
 import kotlin.concurrent.Volatile
@@ -155,15 +154,21 @@ class JobWorker(
                     (currentJob?.type == JobType.Flow && currentJob.status == JobStatus.Failed && currentJob.resumeState != null)
             if (!preserveSandbox) {
                 val scratchDiskManager: ScratchDiskManager = getKoin().getOrNull() ?: ScratchDiskManager()
-                val sandboxDir = scratchDiskManager.getJobSandboxDir(job.id, job.scratchDir)
-                try {
-                    scratchDiskManager.deleteJobSandbox(job.id, job.scratchDir)
-                } catch (e: Exception) {
-                    Logger.w(e) { "Worker $workerId: Failed to delete sandbox dir $sandboxDir. Registering for deferred cleanup." }
+                val sandboxDir = runCatching {
+                    scratchDiskManager.getJobSandboxDir(job.id, job.scratchDir)
+                }.getOrNull()
+                if (sandboxDir != null) {
                     try {
-                        val cleanupManager: SandboxCleanupManager by inject()
-                        cleanupManager.registerFailedDeletion(sandboxDir)
-                    } catch (_: Exception) {}
+                        scratchDiskManager.deleteJobSandbox(job.id, job.scratchDir)
+                    } catch (e: Exception) {
+                        Logger.w(e) { "Worker $workerId: Failed to delete sandbox dir $sandboxDir. Registering for deferred cleanup." }
+                        try {
+                            val cleanupManager: SandboxCleanupManager by inject()
+                            cleanupManager.registerFailedDeletion(sandboxDir)
+                        } catch (_: Exception) {}
+                    }
+                } else {
+                    Logger.w { "Worker $workerId: Skipping sandbox cleanup for invalid job id '${job.id}'" }
                 }
             } else {
                 Logger.i { "Worker $workerId: Preserving sandbox directory for job ${job.id} (status: ${currentJob?.status})" }
@@ -187,8 +192,35 @@ class JobWorker(
         val scratchDiskManager: ScratchDiskManager = getKoin().getOrNull() ?: ScratchDiskManager()
         val sandboxDir = scratchDiskManager.getJobNodeSandboxDir(job.id, "node_0", job.scratchDir)
         val settingsPersistence: SettingsPersistence? = getKoin().getOrNull()
-        val extSettings = try { settingsPersistence?.load()?.extensions } catch (_: Exception) { null }
-        val (allowedPaths, isDestructive) = resolveFileAccess(manifest, job.capabilityName, mutableParams, sandboxDir, extSettings)
+        val appDataDir = settingsPersistence?.getSettingsDir()
+            ?: runCatching { PlatformPathUtils.getAppDataDir() }.getOrElse { scratchDiskManager.getDefaultScratchDir() }
+        val extSettings = try {
+            settingsRepository.settings.value.extensions
+        } catch (_: Exception) {
+            try { settingsPersistence?.load()?.extensions } catch (_: Exception) { null }
+        }
+        val outputFile = job.parameters["_outputFile"]?.let {
+            if (it is JsonPrimitive) it.content else null
+        }
+        if (!outputFile.isNullOrBlank()) {
+            FlowFilePathSecurity.resolveAndValidatePath(
+                rawPath = outputFile,
+                appDataDir = appDataDir,
+                workspaceDir = FlowFilePathSecurity.resolveWorkspaceDir(appDataDir),
+                extensionSettings = extSettings,
+                jobSandboxDir = sandboxDir,
+                operation = "capability _outputFile"
+            )
+        }
+
+        val (allowedPaths, isDestructive) = resolveFileAccess(
+            manifest = manifest,
+            capabilityName = job.capabilityName,
+            parameters = mutableParams,
+            sandboxPath = sandboxDir,
+            extensionSettings = extSettings,
+            appDataDir = appDataDir
+        )
 
         validateCapabilityParameters(manifest, job.capabilityName, mutableParams)
 
@@ -357,22 +389,26 @@ class JobWorker(
         when (result) {
             is ExecutionResult.Success -> {
                 val response = result.response
-                manager.tryCompleteJob(job.id, response.result?.toString())
-
-                val outputFile = job.parameters["_outputFile"]?.let {
-                    if (it is kotlinx.serialization.json.JsonPrimitive) it.content else null
-                }
                 if (!outputFile.isNullOrBlank() && response.result != null) {
                     try {
-                        val path = kotlinx.io.files.Path(outputFile)
-                        kotlinx.io.files.SystemFileSystem.sink(path).buffered().use { sink ->
-                            sink.writeString(response.result.toString())
-                        }
+                        val savedPath = FlowFilePathSecurity.writeValidatedOutputFile(
+                            outputFilePath = outputFile,
+                            content = response.result.toString(),
+                            appDataDir = appDataDir,
+                            extensionSettings = extSettings,
+                            jobSandboxDir = sandboxDir,
+                            operation = "capability _outputFile"
+                        )
+                        Logger.i { "Worker $workerId: Saved capability result to $savedPath" }
+                    } catch (e: SecurityException) {
+                        Logger.e(e) { "Worker $workerId: Denied unsafe _outputFile '$outputFile' for job ${job.id}" }
+                        throw e
                     } catch (e: Exception) {
                         Logger.e(e) { "Failed to save capability result to $outputFile" }
                     }
                 }
 
+                manager.tryCompleteJob(job.id, response.result?.toString())
                 lifecycleCoordinator.onLifecycleJobCompleted(job)
             }
 

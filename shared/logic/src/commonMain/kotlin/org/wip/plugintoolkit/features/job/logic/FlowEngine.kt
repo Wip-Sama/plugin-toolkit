@@ -89,37 +89,66 @@ class FlowEngine(
         val isPauseRequested = {
             initialPauseRequested || manager.jobs.value.find { it.id == job.id }?.status == JobStatus.PauseRequested
         }
+        val outputFileStr = job.parameters["-1_flow_output_file"]?.let { param ->
+            try {
+                val primitive = param as? JsonPrimitive
+                if (primitive != null && primitive.isString) primitive.content else null
+            } catch (e: Exception) {
+                null
+            }
+        }
         try {
+            if (!outputFileStr.isNullOrBlank() && job.keepResult) {
+                val extSettings = runCatching { settingsRepository.settings.value.extensions }.getOrNull()
+                val jobSandboxDir = runCatching {
+                    val scratchDiskManager: ScratchDiskManager = getKoin().getOrNull() ?: ScratchDiskManager()
+                    scratchDiskManager.getJobSandboxDir(job.id, job.scratchDir)
+                }.getOrNull()
+                try {
+                    FlowFilePathSecurity.resolveAndValidatePath(
+                        rawPath = outputFileStr,
+                        appDataDir = appDataDir,
+                        workspaceDir = FlowFilePathSecurity.resolveWorkspaceDir(appDataDir),
+                        extensionSettings = extSettings,
+                        jobSandboxDir = jobSandboxDir,
+                        operation = "flow output file (-1_flow_output_file)"
+                    )
+                } catch (e: SecurityException) {
+                    manager.addJobLog(
+                        job.id,
+                        "Security error: denied flow output path '$outputFileStr': ${e.message}",
+                        "ERROR"
+                    )
+                    throw e
+                }
+            }
+
             val jsonOutputs =
                 executeGraph(flow, job, appDataDir, job.parameters, true, job.resumeState as? JsonObject, 0, initialPauseRequested, isPauseRequested)
             val finalJson = toJsonElement(jsonOutputs).toString()
-            val outputFileStr = job.parameters["-1_flow_output_file"]?.let { param ->
-                try {
-                    val primitive = param as? JsonPrimitive
-                    if (primitive != null && primitive.isString) primitive.content else null
-                } catch (e: Exception) {
-                    null
-                }
-            }
             if (!outputFileStr.isNullOrBlank() && job.keepResult) {
+                val extSettings = runCatching { settingsRepository.settings.value.extensions }.getOrNull()
+                val jobSandboxDir = runCatching {
+                    val scratchDiskManager: ScratchDiskManager = getKoin().getOrNull() ?: ScratchDiskManager()
+                    scratchDiskManager.getJobSandboxDir(job.id, job.scratchDir)
+                }.getOrNull()
                 try {
-                    val path = kotlinx.io.files.Path(outputFileStr)
-                    val parent = path.parent
-                    if (parent != null && !SystemFileSystem.exists(parent)) {
-                        SystemFileSystem.createDirectories(parent)
-                    }
-                    val metadata = SystemFileSystem.metadataOrNull(path)
-                    if (metadata?.isDirectory == true) {
-                        manager.addJobLog(
-                            job.id,
-                            "Warning: Flow output path is a directory, cannot save result to $outputFileStr"
-                        )
-                    } else {
-                        SystemFileSystem.sink(path).buffered().use { sink ->
-                            sink.writeString(finalJson)
-                        }
-                        manager.addJobLog(job.id, "Flow result saved to: $outputFileStr")
-                    }
+                    val savedPath = FlowFilePathSecurity.writeValidatedOutputFile(
+                        outputFilePath = outputFileStr,
+                        content = finalJson,
+                        appDataDir = appDataDir,
+                        extensionSettings = extSettings,
+                        jobSandboxDir = jobSandboxDir,
+                        operation = "flow output file (-1_flow_output_file)"
+                    )
+                    manager.addJobLog(job.id, "Flow result saved to: $savedPath")
+                } catch (e: SecurityException) {
+                    manager.addJobLog(
+                        job.id,
+                        "Security error: denied flow output path '$outputFileStr': ${e.message}",
+                        "ERROR"
+                    )
+                    throw e
                 } catch (e: Exception) {
                     manager.addJobLog(job.id, "Warning: Failed to save flow result to $outputFileStr: ${e.message}")
                 }
@@ -383,10 +412,19 @@ class FlowEngine(
                     val executor = executorRegistry.getExecutor(node.systemAction)
                     val sysResumeState = capabilityResumeStates[node.id]
                     val executedLoopBodyIds = mutableSetOf<Long>()
+                    val flowWorkspace = Path(appDataDir, FLOW_WORKSPACE_SUBDIR).toString()
+                    val currentJobSandboxDir = runCatching {
+                        val scratchDiskManager: ScratchDiskManager = getKoin().getOrNull() ?: ScratchDiskManager()
+                        scratchDiskManager.getJobSandboxDir(job.id, job.scratchDir)
+                    }.getOrNull()
+                    val currentExtSettings = runCatching { settingsRepository.settings.value.extensions }.getOrNull()
                     val context = object : NodeExecutionContext {
                         override val node: org.wip.plugintoolkit.features.flows.model.Node.SystemNode = node
                         override val job = job
                         override val appDataDir = appDataDir
+                        override val flowWorkspaceDir = flowWorkspace
+                        override val jobSandboxDir = currentJobSandboxDir
+                        override val extensionSettings = currentExtSettings
                         override val runtimeInferredTypes = runtimeInferred
                         override val resumeState = sysResumeState
                         override val currentFlow = flow
@@ -517,7 +555,11 @@ class FlowEngine(
                                     val resolvedPath =
                                         PathPatternResolver.resolve(meta.autogeneratedPattern!!, stringValues)
                                     val pathObj = kotlinx.io.files.Path(resolvedPath)
-                                    val finalPath = Path(nodeSandbox, pathObj.name).toString()
+                                    val safeFileName = FlowFilePathSecurity.validateSingleSegmentName(
+                                        pathObj.name,
+                                        "autogenerated output file name"
+                                    )
+                                    val finalPath = Path(nodeSandbox, safeFileName).toString()
                                     capabilityParameters[key] = JsonPrimitive(finalPath)
                                 } catch (e: IllegalArgumentException) {
                                     if (e.message?.startsWith("Missing required parameter") != true) {
@@ -550,11 +592,12 @@ class FlowEngine(
                     }
                     val extSettings = try { settingsRepository.settings.value.extensions } catch (_: Exception) { null }
                     val (allowedPaths, isDestructive) = resolveFileAccess(
-                        manifest,
-                        node.capability.name,
-                        capabilityParameters,
-                        nodeSandbox,
-                        extSettings
+                        manifest = manifest,
+                        capabilityName = node.capability.name,
+                        parameters = capabilityParameters,
+                        sandboxPath = nodeSandbox,
+                        extensionSettings = extSettings,
+                        appDataDir = appDataDir
                     )
                     validateCapabilityParameters(manifest, node.capability.name, capabilityParameters)
 

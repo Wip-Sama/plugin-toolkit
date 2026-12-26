@@ -1,5 +1,7 @@
 package org.wip.plugintoolkit.features.flows.logic
 
+import java.io.File
+import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -77,5 +79,89 @@ class PathPatternResolverTest {
         // /home/user/../other/out.mp4 -> /home/other/out.mp4
         val result = PathPatternResolver.resolve(pattern, values)
         assertEquals("/home/other/out.mp4", result)
+    }
+
+    @Test
+    fun testResolveConfinedBlocksUpwardTraversalAndLiteralAbsolutePatterns() {
+        val tempRoot = Files.createTempDirectory("ptk_pattern_test_").toFile()
+        val inputDir = File(tempRoot, "input_dir").apply { mkdirs() }
+        val sandboxDir = File(tempRoot, "sandbox").apply { mkdirs() }
+        val inputFile = File(inputDir, "video.mp4").absolutePath
+
+        try {
+            // Allowed within inputDir
+            val ok = PathPatternResolver.resolveConfined(
+                pattern = "{file.dir}/{file.nameWithoutExtension}_out.{file.ext}",
+                values = mapOf("file" to inputFile),
+                allowedBaseDirs = listOf(inputDir.absolutePath),
+                sandboxPath = sandboxDir.absolutePath
+            )
+            assertEquals(File(inputDir, "video_out.mp4").canonicalPath, File(ok).canonicalPath)
+
+            // Upward traversal blocked
+            assertFailsWith<SecurityException> {
+                PathPatternResolver.resolveConfined(
+                    pattern = "{file.dir}/../escape.mp4",
+                    values = mapOf("file" to inputFile),
+                    allowedBaseDirs = listOf(inputDir.absolutePath),
+                    sandboxPath = sandboxDir.absolutePath
+                )
+            }
+
+            // Literal absolute path blocked
+            assertFailsWith<SecurityException> {
+                PathPatternResolver.resolveConfined(
+                    pattern = "/etc/passwd",
+                    values = mapOf("file" to inputFile),
+                    allowedBaseDirs = listOf(inputDir.absolutePath),
+                    sandboxPath = sandboxDir.absolutePath
+                )
+            }
+
+            // Relative pattern confined to sandbox when sandboxPath is provided
+            val relOk = PathPatternResolver.resolveConfined(
+                pattern = "sub/result.txt",
+                values = emptyMap(),
+                allowedBaseDirs = emptyList(),
+                sandboxPath = sandboxDir.absolutePath
+            )
+            assertTrue(File(relOk).canonicalPath.startsWith(sandboxDir.canonicalPath))
+
+            // Leading empty variable + literal absolute path bypass must be blocked
+            assertFailsWith<SecurityException> {
+                PathPatternResolver.resolveConfined(
+                    pattern = "{empty}/etc/passwd",
+                    values = mapOf("empty" to ""),
+                    allowedBaseDirs = listOf("/"),
+                    sandboxPath = sandboxDir.absolutePath
+                )
+            }
+            assertFailsWith<SecurityException> {
+                PathPatternResolver.resolveConfined(
+                    pattern = "{empty}C:\\Windows\\evil.txt",
+                    values = mapOf("empty" to ""),
+                    allowedBaseDirs = listOf("C:\\"),
+                    sandboxPath = sandboxDir.absolutePath
+                )
+            }
+            assertFailsWith<SecurityException> {
+                PathPatternResolver.resolveConfined(
+                    pattern = "{drive}:\\Windows\\evil.txt",
+                    values = mapOf("drive" to "C"),
+                    allowedBaseDirs = listOf("C:\\"),
+                    sandboxPath = sandboxDir.absolutePath
+                )
+            }
+            assertFailsWith<SecurityException> {
+                PathPatternResolver.resolveConfined(
+                    pattern = "{rel}",
+                    values = mapOf("rel" to "C:drive_relative.txt"),
+                    allowedBaseDirs = listOf(inputDir.absolutePath),
+                    sandboxPath = sandboxDir.absolutePath
+                )
+            }
+        } finally {
+            tempRoot.deleteRecursively()
+        }
     }
 }

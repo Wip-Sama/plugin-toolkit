@@ -6,6 +6,7 @@ import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
 import org.wip.plugintoolkit.api.DataType
 import org.wip.plugintoolkit.features.flows.model.Node
+import org.wip.plugintoolkit.features.job.logic.FLOW_WORKSPACE_SUBDIR
 import org.wip.plugintoolkit.features.job.logic.LoadNodeExecutor
 import org.wip.plugintoolkit.features.job.logic.NodeExecutionContext
 import org.wip.plugintoolkit.features.job.logic.SaveNodeExecutor
@@ -13,6 +14,7 @@ import org.wip.plugintoolkit.features.job.model.BackgroundJob
 import org.wip.plugintoolkit.features.job.model.JobType
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class LoadNodeTest {
@@ -64,8 +66,12 @@ class LoadNodeTest {
                 MockNodeExecutionContext(saveNode, tempDir, mapOf("data" to content, "file_path" to fileName))
             SaveNodeExecutor().execute(saveContext)
 
-            val expectedPath = Path(tempDir, fileName)
-            assertTrue(SystemFileSystem.exists(expectedPath), "File should exist at $expectedPath")
+            val expectedPath = Path(tempDir, FLOW_WORKSPACE_SUBDIR, fileName)
+            assertTrue(SystemFileSystem.exists(expectedPath), "File should exist inside flow workspace at $expectedPath")
+            assertFalse(
+                SystemFileSystem.exists(Path(tempDir, fileName)),
+                "Relative save must be confined inside $FLOW_WORKSPACE_SUBDIR, not appDataDir root"
+            )
 
             // Load
             val loadNode = Node.SystemNode(2, Offset.Zero, "Load", "load", emptyList(), emptyList())

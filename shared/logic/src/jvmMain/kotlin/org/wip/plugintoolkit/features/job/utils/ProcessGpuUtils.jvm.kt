@@ -34,9 +34,54 @@ internal interface NvmlLib : Library {
 
 actual object ProcessGpuUtils {
 
+    private const val WINDOWS_SYSTEM32_DIR = "System32"
+    private const val WINDOWS_NVML_DLL = "nvml.dll"
+    private const val UNIX_NVML_LIB_NAME = "nvml"
+    private val WINDOWS_DRIVE_RELATIVE_REGEX = Regex("^[a-zA-Z]:(?![\\\\/]).*")
+    private val PATH_SEPARATOR_REGEX = Regex("[\\\\/]")
+
+    /**
+     * Resolves Windows `nvml.dll` strictly under `%SystemRoot%\System32\nvml.dll` after verifying
+     * that the file exists. Returns `null` if `%SystemRoot%` is unset, relative, UNC, drive-relative,
+     * contains `..` traversal, or `nvml.dll` does not exist, preventing Windows DLL search-order
+     * hijacking from CWD, the application directory, or remote SMB shares.
+     */
+    internal fun resolveWindowsNvmlPath(systemRoot: String? = System.getenv("SystemRoot")): File? {
+        val trimmedRoot = systemRoot?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (trimmedRoot.contains('\u0000') ||
+            trimmedRoot.startsWith("\\\\") ||
+            trimmedRoot.startsWith("//") ||
+            WINDOWS_DRIVE_RELATIVE_REGEX.matches(trimmedRoot) ||
+            trimmedRoot.split(PATH_SEPARATOR_REGEX).any { it == ".." }
+        ) {
+            return null
+        }
+        val rootDir = File(trimmedRoot)
+        if (!rootDir.isAbsolute) return null
+        val candidate = File(File(rootDir, WINDOWS_SYSTEM32_DIR), WINDOWS_NVML_DLL)
+        if (!candidate.exists() || !candidate.isFile) return null
+        return try {
+            candidate.canonicalFile.takeIf { it.exists() && it.isFile }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    internal fun resolveNvmlLibraryName(
+        isWindows: Boolean = FileUtils.isWindows,
+        systemRoot: String? = System.getenv("SystemRoot")
+    ): String? {
+        return if (isWindows) {
+            resolveWindowsNvmlPath(systemRoot)?.absolutePath
+        } else {
+            UNIX_NVML_LIB_NAME
+        }
+    }
+
     private val nvml: NvmlLib? by lazy {
         try {
-            val lib = Native.load("nvml", NvmlLib::class.java)
+            val libraryName = resolveNvmlLibraryName() ?: return@lazy null
+            val lib = Native.load(libraryName, NvmlLib::class.java)
             val res = lib.nvmlInit_v2()
             if (res == 0) lib else null
         } catch (_: Throwable) {
