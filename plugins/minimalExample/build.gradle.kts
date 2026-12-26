@@ -27,7 +27,7 @@ dependencies {
     implementation(libs.koin.core)
     implementation(libs.kotlinx.serialization.json)
     implementation(project(":plugin-api"))
-    ksp(project(":plugin-api"))
+    ksp(project(":plugin-ksp"))
     testImplementation(libs.kotlin.test)
     testImplementation(libs.kotlinx.coroutines.test)
 }

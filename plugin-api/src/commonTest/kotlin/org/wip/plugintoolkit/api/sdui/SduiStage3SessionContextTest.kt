@@ -3,11 +3,13 @@ package org.wip.plugintoolkit.api.sdui
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import org.wip.plugintoolkit.api.ExecutionResult
 import org.wip.plugintoolkit.api.PluginResponse
@@ -16,6 +18,7 @@ import org.wip.plugintoolkit.api.ProgressDisplayMode
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class SduiStage3SessionContextTest {
@@ -147,5 +150,42 @@ class SduiStage3SessionContextTest {
         assertEquals("Count: 1", (trees[1].root as TextNode).text)
 
         job.cancel()
+    }
+
+    @Test
+    fun testUiSessionContextDefaultStateFlowsReturnSharedSingletons() {
+        fun createMinimalContext(): UiSessionContext = object : UiSessionContext {
+            override val logger get() = throw UnsupportedOperationException()
+            override val progress get() = throw UnsupportedOperationException()
+            override val fileSystem get() = throw UnsupportedOperationException()
+            override val cacheFileSystem get() = throw UnsupportedOperationException()
+            override val executionFileSystem get() = throw UnsupportedOperationException()
+            override val hostFileSystem get() = throw UnsupportedOperationException()
+            override val settings get() = emptyMap<String, JsonElement>()
+            override val storage get() = throw UnsupportedOperationException()
+            override val signals get() = throw UnsupportedOperationException()
+            override fun completeSession(response: PluginResponse) {}
+            override fun cancelSession(reason: String) {}
+            override fun setRequiredAction(actionName: String?) {}
+        }
+
+        val ctx1 = createMinimalContext()
+        val ctx2 = createMinimalContext()
+
+        assertSame(ctx1.settingsFlow, ctx1.settingsFlow)
+        assertSame(ctx1.locksFlow, ctx1.locksFlow)
+        assertSame(ctx1.capabilityJobs, ctx1.capabilityJobs)
+
+        assertSame(ctx1.settingsFlow, ctx2.settingsFlow)
+        assertSame(ctx1.locksFlow, ctx2.locksFlow)
+        assertSame(ctx1.capabilityJobs, ctx2.capabilityJobs)
+
+        assertEquals(emptyMap(), ctx1.settingsFlow.value)
+        assertEquals(emptyMap(), ctx1.locksFlow.value)
+        assertEquals(emptyList(), ctx1.capabilityJobs.value)
+
+        assertFalse(ctx1.settingsFlow is MutableStateFlow<*>)
+        assertFalse(ctx1.locksFlow is MutableStateFlow<*>)
+        assertFalse(ctx1.capabilityJobs is MutableStateFlow<*>)
     }
 }

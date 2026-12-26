@@ -20,7 +20,8 @@ value class RelativePath private constructor(val value: String) {
          * Safely converts a String to a RelativePath.
          * 
          * @return Result containing the RelativePath if valid, or a Failure if it contains
-         * null bytes, absolute path indicators, or directory traversal segments (e.g. "../").
+         * null bytes, absolute path indicators, colons (Windows drive specifiers or NTFS alternate
+         * data streams), or directory traversal segments (e.g. "../").
          */
         fun from(path: String): Result<RelativePath> {
             val normalized = path.trim()
@@ -33,9 +34,12 @@ value class RelativePath private constructor(val value: String) {
                 return Result.failure(SecurityException("Path must be relative, but starts with absolute indicator: $normalized"))
             }
             
-            // Check for Windows drive letters (e.g., C:\)
-            if (normalized.matches(Regex("""^[a-zA-Z]:[\\/].*"""))) {
-                return Result.failure(SecurityException("Path must be relative, but contains drive letter: $normalized"))
+            // Reject colons to block Windows drive letters (C:\, C:secret.txt)
+            // and NTFS Alternate Data Streams (file.txt:stream).
+            if (normalized.contains(':')) {
+                return Result.failure(
+                    SecurityException("Path must not contain ':' (drive specifiers or alternate data streams): $normalized")
+                )
             }
 
             // Check for encoded slashes or traversal sequences

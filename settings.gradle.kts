@@ -40,6 +40,7 @@ include(":shared:gui")
 
 // API
 include(":plugin-api")
+include(":plugin-ksp")
 
 // Applications
 include(":apps:desktopApp")

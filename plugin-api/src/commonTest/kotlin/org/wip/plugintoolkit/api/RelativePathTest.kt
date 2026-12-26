@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertTrue
 import kotlin.test.assertFalse
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 
 class RelativePathTest {
 
@@ -45,6 +46,26 @@ class RelativePathTest {
     @Test
     fun testNullBytesBlocked() {
         assertFalse("foo.txt\u0000.sh".toRelativePath().isSuccess, "Should block null bytes")
+    }
+
+    @Test
+    fun testWindowsDriveRelativePathsBlocked() {
+        val cases = listOf("C:secret.txt", "c:dir/file.txt", "Z:")
+        for (path in cases) {
+            val result = path.toRelativePath()
+            assertTrue(result.isFailure, "Should block drive-relative path: $path")
+            assertIs<SecurityException>(result.exceptionOrNull(), "Expected SecurityException for: $path")
+        }
+    }
+
+    @Test
+    fun testNtfsAlternateDataStreamsBlocked() {
+        val cases = listOf("file.txt:stream", "dir/file.txt:Zone.Identifier", "file.txt::\$DATA", ":stream")
+        for (path in cases) {
+            val result = path.toRelativePath()
+            assertTrue(result.isFailure, "Should block NTFS alternate data stream: $path")
+            assertIs<SecurityException>(result.exceptionOrNull(), "Expected SecurityException for: $path")
+        }
     }
 
     @Test
