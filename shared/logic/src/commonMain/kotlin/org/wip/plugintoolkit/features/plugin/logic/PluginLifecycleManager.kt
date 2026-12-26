@@ -33,6 +33,7 @@ import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
 import org.wip.plugintoolkit.features.flows.logic.FlowRepository
 import org.wip.plugintoolkit.features.flows.logic.getAllReferencedPluginIds
+import org.wip.plugintoolkit.features.plugin.model.InstalledPlugin
 import org.wip.plugintoolkit.features.plugin.model.PluginSettingsStore
 import org.wip.plugintoolkit.features.settings.logic.SettingsRepository
 import org.wip.plugintoolkit.features.settings.model.PluginUnplugBehavior
@@ -87,6 +88,8 @@ class PluginLifecycleManager(
     }
 
     private val pluginLocks = atomic(persistentMapOf<String, Mutex>())
+    private val stagedVerifiedJars = atomic(persistentMapOf<String, StagedVerifiedJar>())
+
     private fun getPluginLock(pkg: String): Mutex {
         pluginLocks.value[pkg]?.let { return it }
         val newMutex = Mutex()
@@ -108,13 +111,36 @@ class PluginLifecycleManager(
         val plugin = registry.getPlugin(pkg) ?: return Result.failure(Exception("Plugin $pkg not found in registry"))
 
         if (!plugin.isEnabled) {
+            if (plugin.requiredAction == REQUIRED_ACTION_CONFIRM_SIGNATURE) {
+                val msg = plugin.loadError ?: "Plugin $pkg requires signature confirmation before loading"
+                Logger.w { "Refusing to load quarantined plugin $pkg: $msg" }
+                return Result.failure(SecurityException(msg))
+            }
             Logger.d { "Plugin $pkg is disabled, skipping runtime load" }
             return Result.success(Unit)
         }
 
         _loadingPlugins.update { it + pkg }
         _pluginLoadingSteps.update { it + (pkg to "Starting load...") }
+        var newlyStagedJar: StagedVerifiedJar? = null
         try {
+            val jarFileName = plugin.jarFileName ?: (plugin.pkg.substringAfterLast(".") + ".jar")
+            if (!PluginPathValidation.isValidPlainFileName(jarFileName)) {
+                val msg = "Invalid plugin JAR filename '$jarFileName' for ${plugin.pkg}"
+                Logger.w { msg }
+                updateLoadError(pkg, msg)
+                return Result.failure(SecurityException(msg))
+            }
+            val jarFile = "${plugin.installPath}/$jarFileName"
+            try {
+                assertPathContainedIn(plugin.installPath, jarFile, allowEqual = false)
+            } catch (e: Exception) {
+                val msg = "Plugin JAR path escapes install directory for ${plugin.pkg}: ${e.message}"
+                Logger.w { msg }
+                updateLoadError(pkg, msg)
+                return Result.failure(SecurityException(msg, e))
+            }
+
             val (isComp, compError) = PluginCompatibilityUtils.checkCompatibility(plugin, getManifest(pkg))
             if (!isComp || !plugin.isCompatible) {
                 val errorMsg = compError ?: plugin.compatibilityError ?: "Plugin is incompatible with the current app version"
@@ -122,9 +148,6 @@ class PluginLifecycleManager(
                 registry.updatePlugin(pkg) { it.copy(isCompatible = false, compatibilityError = compError ?: it.compatibilityError) }
                 return Result.failure(Exception(errorMsg))
             }
-
-            val jarFileName = plugin.jarFileName ?: (plugin.pkg.substringAfterLast(".") + ".jar")
-            val jarFile = "${plugin.installPath}/$jarFileName"
 
             val directPlugin = PluginLoader.getPluginById(pkg)
             val result = if (directPlugin != null && !forceReload) {
@@ -134,34 +157,161 @@ class PluginLifecycleManager(
                 Logger.d { "Force reloading direct plugin $pkg." }
                 Result.success(directPlugin)
             } else {
-                // Runtime signature verification for remote plugins
-                if (plugin.repoUrl != null) {
-                    _pluginLoadingSteps.update { it + (pkg to "Verifying signature...") }
-                    val repo = settingsRepository.loadSettings().extensions.repositories.find { it.url == plugin.repoUrl }
-                    val publicKey = repo?.signPublicKey
-                    val strictChecking = settingsRepository.loadSettings().extensions.strictSignatureChecking
+                var jarToLoad = jarFile
+                val trustMetadata = PluginTrustStore.read(plugin.installPath, fileSystem)
+                val isRepoPlugin = plugin.repoUrl != null ||
+                    trustMetadata?.repoUrl != null ||
+                    !trustMetadata?.pinnedPublicKey.isNullOrBlank() ||
+                    !trustMetadata?.pinnedKeyFingerprint.isNullOrBlank()
 
-                    if (publicKey != null) {
-                        val isSignatureValid = PluginSecurity.verify(jarFile, publicKey)
+                // Runtime signature verification & TOCTOU-free read-only staging for repo-backed plugins
+                if (isRepoPlugin) {
+                    _pluginLoadingSteps.update { it + (pkg to "Verifying signature...") }
+                    val extSettings = settingsRepository.settings.value.extensions
+                    val strictChecking = extSettings.strictSignatureChecking
+                    val effectiveRepoUrl = plugin.repoUrl ?: trustMetadata?.repoUrl
+                    val repo = effectiveRepoUrl?.let { url -> extSettings.repositories.find { it.url == url } }
+                    val repoKey = repo?.signPublicKey?.trim()?.takeIf { it.isNotEmpty() }
+                    val pinnedKey = trustMetadata?.pinnedPublicKey?.trim()?.takeIf { it.isNotEmpty() }
+                    val pinnedFingerprint = trustMetadata?.pinnedKeyFingerprint?.trim()?.takeIf { it.isNotEmpty() }
+
+                    if (pinnedFingerprint != null && pinnedKey != null) {
+                        val computedPinnedFp = PluginSecurity.publicKeyFingerprint(pinnedKey)
+                        if (computedPinnedFp == null || computedPinnedFp != pinnedFingerprint) {
+                            val msg = "Corrupted plugin trust metadata for ${plugin.pkg}: pinned key does not match pinned fingerprint"
+                            Logger.w { msg }
+                            updateLoadError(pkg, msg)
+                            return Result.failure(SecurityException(msg))
+                        }
+                    }
+
+                    if (pinnedFingerprint != null && repoKey != null) {
+                        val repoFingerprint = PluginSecurity.publicKeyFingerprint(repoKey)
+                        if (repoFingerprint == null || repoFingerprint != pinnedFingerprint) {
+                            val msg = "Pinned signing key mismatch for ${plugin.pkg}: repository key changed since installation"
+                            Logger.w { msg }
+                            updateLoadError(pkg, msg)
+                            return Result.failure(SecurityException(msg))
+                        }
+                    }
+
+                    // Pinned key survives repository deletion so runtime verification cannot be bypassed.
+                    val verificationKey = pinnedKey ?: repoKey
+                    val expectedJarDigest = trustMetadata?.jarSha256?.takeIf { it.isNotBlank() }
+
+                    if (verificationKey == null) {
+                        val msg = "Cannot verify signature for ${plugin.pkg}: no trusted public key available"
+                        Logger.w { msg }
+                        if (strictChecking || plugin.requiredAction == REQUIRED_ACTION_CONFIRM_SIGNATURE) {
+                            updateLoadError(pkg, msg)
+                            return Result.failure(SecurityException(msg))
+                        }
+                        if (expectedJarDigest != null && FileUtils.exists(jarFile)) {
+                            val actualDigest = PluginSecurity.computeFileSha256(jarFile)
+                            if (actualDigest == null || !actualDigest.equals(expectedJarDigest, ignoreCase = true)) {
+                                val digestMsg = "Plugin JAR digest mismatch for ${plugin.pkg}: archive changed on disk"
+                                Logger.w { digestMsg }
+                                updateLoadError(pkg, digestMsg)
+                                return Result.failure(SecurityException(digestMsg))
+                            }
+                        }
+                    } else if (FileUtils.exists(jarFile)) {
+                        val staged = PluginSecurity.stageVerifiedReadOnlyJar(jarFile, verificationKey)
+                        if (staged == null) {
+                            if (expectedJarDigest != null) {
+                                val actualDigest = PluginSecurity.computeFileSha256(jarFile)
+                                if (actualDigest == null || !actualDigest.equals(expectedJarDigest, ignoreCase = true)) {
+                                    val digestMsg = "Plugin JAR digest mismatch for ${plugin.pkg}: archive changed on disk"
+                                    Logger.w { digestMsg }
+                                    updateLoadError(pkg, digestMsg)
+                                    return Result.failure(SecurityException(digestMsg))
+                                }
+                            }
+                            val msg = "Plugin signature verification failed for ${plugin.pkg}"
+                            Logger.w { msg }
+                            if (strictChecking || plugin.requiredAction == REQUIRED_ACTION_CONFIRM_SIGNATURE) {
+                                updateLoadError(pkg, msg)
+                                return Result.failure(SecurityException(msg))
+                            }
+                        } else {
+                            if (expectedJarDigest != null && !staged.sha256.equals(expectedJarDigest, ignoreCase = true)) {
+                                cleanupStagedVerifiedJarPath(staged.stagedJarPath)
+                                val msg = "Plugin JAR digest mismatch for ${plugin.pkg}: archive changed on disk"
+                                Logger.w { msg }
+                                updateLoadError(pkg, msg)
+                                return Result.failure(SecurityException(msg))
+                            }
+                            if (expectedJarDigest == null || pinnedFingerprint == null) {
+                                runCatching {
+                                    PluginTrustStore.write(
+                                        pluginDir = plugin.installPath,
+                                        metadata = PluginTrustMetadata(
+                                            pkg = pkg,
+                                            repoUrl = effectiveRepoUrl,
+                                            pinnedPublicKey = verificationKey,
+                                            pinnedKeyFingerprint = pinnedFingerprint
+                                                ?: PluginSecurity.publicKeyFingerprint(verificationKey),
+                                            jarFileName = jarFileName,
+                                            jarSha256 = staged.sha256,
+                                            jarSizeBytes = getLocalFileSize(staged.stagedJarPath)
+                                        ),
+                                        fileSystem = fileSystem
+                                    )
+                                }.onFailure {
+                                    Logger.w(it) { "Failed to persist verified trust metadata for $pkg" }
+                                }
+                            }
+                            newlyStagedJar = staged
+                            jarToLoad = staged.stagedJarPath
+                        }
+                    } else {
+                        val isSignatureValid = PluginSecurity.verify(jarFile, verificationKey)
                         if (!isSignatureValid) {
                             val msg = "Plugin signature verification failed for ${plugin.pkg}"
                             Logger.w { msg }
-                            if (strictChecking || plugin.requiredAction == "CONFIRM_SIGNATURE") {
+                            if (strictChecking || plugin.requiredAction == REQUIRED_ACTION_CONFIRM_SIGNATURE) {
                                 updateLoadError(pkg, msg)
-                                return Result.failure(Exception(msg))
+                                return Result.failure(SecurityException(msg))
                             }
                         }
                     }
                 }
 
-                Logger.d { "Requesting PluginLoader to load JAR: $jarFile" }
+                Logger.d { "Requesting PluginLoader to load JAR: $jarToLoad" }
                 _pluginLoadingSteps.update { it + (pkg to "Loading classes...") }
                 val settings = loadPluginSettings(pkg)
-                try {
-                    PluginLoader.loadPlugin(jarFile, settings.settings, forceReload = forceReload)
+                val loadAttempt = try {
+                    PluginLoader.loadPlugin(jarToLoad, settings.settings, forceReload = forceReload)
                 } catch (t: Throwable) {
                     Result.failure(Exception("Fatal error loading plugin classes", t))
                 }
+
+                // Verify staged read-only JAR digest remained consistent after classloading.
+                val stagedCopy = newlyStagedJar
+                if (loadAttempt.isSuccess && stagedCopy != null) {
+                    val postLoadDigest = PluginSecurity.computeFileSha256(stagedCopy.stagedJarPath)
+                    if (postLoadDigest == null || !postLoadDigest.equals(stagedCopy.sha256, ignoreCase = true)) {
+                        PluginLoader.unloadPlugin(stagedCopy.stagedJarPath)
+                        PluginLoader.unloadPluginById(pkg)
+                        cleanupStagedVerifiedJarPath(stagedCopy.stagedJarPath)
+                        newlyStagedJar = null
+                        val msg = "Plugin JAR digest changed during classloading for ${plugin.pkg}"
+                        Logger.e { msg }
+                        updateLoadError(pkg, msg)
+                        return Result.failure(SecurityException(msg))
+                    }
+                    val previousStaged = stagedVerifiedJars.value[pkg]
+                    stagedVerifiedJars.update { it.putting(pkg, stagedCopy) }
+                    if (previousStaged != null && previousStaged.stagedJarPath != stagedCopy.stagedJarPath) {
+                        cleanupStagedVerifiedJarPath(previousStaged.stagedJarPath)
+                    }
+                    newlyStagedJar = null
+                } else if (loadAttempt.isFailure && stagedCopy != null) {
+                    cleanupStagedVerifiedJarPath(stagedCopy.stagedJarPath)
+                    newlyStagedJar = null
+                }
+
+                loadAttempt
             }
 
             return if (result.isSuccess) {
@@ -170,6 +320,19 @@ class PluginLifecycleManager(
                     // Initialize with context
                     _pluginLoadingSteps.update { it + (pkg to "Initializing context...") }
                     val manifest = entry.getManifest().getOrThrow()
+                    if (manifest.plugin.id.isNotBlank() && manifest.plugin.id != pkg) {
+                        val mismatchMsg = "Loaded plugin manifest ID '${manifest.plugin.id}' does not match registered package '$pkg'"
+                        Logger.e { mismatchMsg }
+                        val stagedToUnload = stagedVerifiedJars.value[pkg]
+                        if (stagedToUnload != null) {
+                            PluginLoader.unloadPlugin(stagedToUnload.stagedJarPath)
+                            stagedVerifiedJars.update { it.removing(pkg) }
+                            cleanupStagedVerifiedJarPath(stagedToUnload.stagedJarPath)
+                        }
+                        PluginLoader.unloadPluginById(pkg)
+                        updateLoadError(pkg, mismatchMsg)
+                        return Result.failure(SecurityException(mismatchMsg))
+                    }
                     val initResult = entry.initialize(createPluginContext(pkg, manifest = manifest))
                     if (initResult.isFailure) {
                         val error = initResult.exceptionOrNull() ?: Exception("Initialization failed")
@@ -216,6 +379,7 @@ class PluginLifecycleManager(
                 Result.failure(error)
             }
         } finally {
+            newlyStagedJar?.let { cleanupStagedVerifiedJarPath(it.stagedJarPath) }
             _loadingPlugins.update { it - pkg }
             _pluginLoadingSteps.update { it - pkg }
         }
@@ -234,23 +398,46 @@ class PluginLifecycleManager(
         // Safety check for running jobs
         ensureSafeToUnload(listOf(pkg)).onFailure { throw it }
 
+        val staged = stagedVerifiedJars.value[pkg]
         val plugin = registry.getPlugin(pkg)
         if (plugin == null) {
             Logger.w { "Cannot unload $pkg: not found in registry" }
+            if (staged != null) {
+                PluginLoader.unloadPlugin(staged.stagedJarPath)
+            }
             PluginLoader.unloadPluginById(pkg)
+            if (staged != null) {
+                stagedVerifiedJars.update { it.removing(pkg) }
+                cleanupStagedVerifiedJarPath(staged.stagedJarPath)
+            }
             _loadedPlugins.update { it - pkg }
             return
         }
 
-        val jarFileName = plugin.jarFileName ?: (plugin.pkg.substringAfterLast(".") + ".jar")
-        val jarFile = "${plugin.installPath}/$jarFileName"
+        val jarFile = resolveContainedInstallJarPath(plugin)
 
-        if (FileUtils.exists(jarFile)) {
+        if (staged != null) {
+            PluginLoader.unloadPlugin(staged.stagedJarPath)
+        }
+        if (jarFile != null && FileUtils.exists(jarFile)) {
             PluginLoader.unloadPlugin(jarFile)
         }
         PluginLoader.unloadPluginById(pkg)
+        if (staged != null) {
+            stagedVerifiedJars.update { it.removing(pkg) }
+            cleanupStagedVerifiedJarPath(staged.stagedJarPath)
+        }
         _loadedPlugins.update { it - pkg }
         Logger.d { "Plugin $pkg unloaded and removed from active set" }
+    }
+
+    private fun cleanupStagedVerifiedJarPath(stagedJarPath: String) {
+        val parentDir = stagedJarPath.replace('\\', '/').substringBeforeLast("/", missingDelimiterValue = "")
+        if (parentDir.isNotBlank()) {
+            deleteFileOrDirectoryQuietly(parentDir)
+        } else {
+            deleteFileOrDirectoryQuietly(stagedJarPath)
+        }
     }
 
     /**
@@ -452,7 +639,8 @@ class PluginLifecycleManager(
     ): PluginContext {
         val plugin = registry.getPlugin(pkg)
         val installPath = plugin?.installPath ?: ""
-        val jarFullPath = plugin?.let { "${it.installPath}/${it.jarFileName}" }
+        val jarFullPath = stagedVerifiedJars.value[pkg]?.stagedJarPath
+            ?: plugin?.let { resolveContainedInstallJarPath(it) }
 
         val storedSettings = overriddenSettings ?: loadPluginSettings(pkg)
         val actualManifest = manifest ?: getManifest(pkg)
@@ -584,8 +772,9 @@ class PluginLifecycleManager(
         }
 
         val plugin = registry.getPlugin(pkg) ?: return null
-        val jarFileName = plugin.jarFileName ?: (plugin.pkg.substringAfterLast(".") + ".jar")
-        val jarFile = "${plugin.installPath}/$jarFileName"
+        val jarFile = stagedVerifiedJars.value[pkg]?.stagedJarPath
+            ?: resolveContainedInstallJarPath(plugin)
+            ?: return null
 
         val manifestContent = fileSystem.readFileFromZip(jarFile, "manifest.json")
             ?: fileSystem.readFileFromZip(jarFile, "META-INF/manifest.json")
@@ -602,8 +791,9 @@ class PluginLifecycleManager(
 
     fun getMigrations(pkg: String): List<PluginMigration> {
         val plugin = registry.getPlugin(pkg) ?: return emptyList()
-        val jarFileName = plugin.jarFileName ?: (plugin.pkg.substringAfterLast(".") + ".jar")
-        val jarFile = "${plugin.installPath}/$jarFileName"
+        val jarFile = stagedVerifiedJars.value[pkg]?.stagedJarPath
+            ?: resolveContainedInstallJarPath(plugin)
+            ?: return emptyList()
 
         val content = fileSystem.readFileFromZip(jarFile, "migrations.json")
             ?: fileSystem.readFileFromZip(jarFile, "META-INF/migrations.json")
@@ -618,7 +808,26 @@ class PluginLifecycleManager(
         } ?: emptyList()
     }
 
+    private fun resolveContainedInstallJarPath(plugin: InstalledPlugin): String? {
+        if (plugin.installPath.isBlank()) return null
+        val jarFileName = plugin.jarFileName ?: (plugin.pkg.substringAfterLast(".") + ".jar")
+        if (!PluginPathValidation.isValidPlainFileName(jarFileName)) {
+            Logger.w { "Refusing invalid plugin JAR filename '$jarFileName' for ${plugin.pkg}" }
+            return null
+        }
+        val jarFile = "${plugin.installPath}/$jarFileName"
+        return try {
+            assertPathContainedIn(plugin.installPath, jarFile, allowEqual = false)
+            jarFile
+        } catch (e: Exception) {
+            Logger.w { "Refusing plugin JAR path escaping install directory for ${plugin.pkg}: ${e.message}" }
+            null
+        }
+    }
+
     internal companion object {
+        private const val REQUIRED_ACTION_CONFIRM_SIGNATURE = "CONFIRM_SIGNATURE"
+
         internal fun parsePluginMigrationsJson(content: String, json: Json): List<PluginMigration> {
             val element = json.parseToJsonElement(content)
             return when (element) {

@@ -2,6 +2,7 @@ package org.wip.plugintoolkit.features.repository.logic
 
 import co.touchlab.kermit.Logger
 import io.ktor.http.encodeURLPathPart
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.wip.plugintoolkit.api.Capability
@@ -21,6 +22,9 @@ import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
 import org.wip.plugintoolkit.features.plugin.logic.PluginLoader
 import org.wip.plugintoolkit.features.plugin.logic.PluginManager
+import org.wip.plugintoolkit.features.plugin.logic.PluginPathValidation
+import org.wip.plugintoolkit.features.plugin.logic.PluginSecurity
+import org.wip.plugintoolkit.features.plugin.logic.assertPathContainedIn
 import org.wip.plugintoolkit.features.plugin.model.InstalledPlugin
 import org.wip.plugintoolkit.features.plugin.utils.PluginCompatibilityUtils
 import org.wip.plugintoolkit.features.repository.model.ExtensionFlow
@@ -95,13 +99,24 @@ class RepoInstallService(
      * falling back to the remote repository if absent or not installed.
      */
     suspend fun readPluginChangelog(pkg: String): String? {
+        if (!PluginPathValidation.isValidPackageId(pkg)) {
+            Logger.w { "RepoInstallService: Refusing to read changelog for invalid package ID '$pkg'" }
+            return null
+        }
         val installed = pluginManager.installedPlugins.value.find { it.pkg == pkg }
         var content: String? = null
         if (installed != null) {
             val jarFileName = installed.jarFileName ?: "${installed.pkg.substringAfterLast(".")}.jar"
-            val jarPath = "${installed.installPath}/$jarFileName"
-            content = FileUtils.readFileFromZip(jarPath, "resources/changelog.md")
-                ?: FileUtils.readFileFromZip(jarPath, "changelog.md")
+            if (PluginPathValidation.isValidPlainFileName(jarFileName)) {
+                val jarPath = "${installed.installPath}/$jarFileName"
+                val contained = runCatching {
+                    assertPathContainedIn(installed.installPath, jarPath, allowEqual = false)
+                }.isSuccess
+                if (contained) {
+                    content = FileUtils.readFileFromZip(jarPath, "resources/changelog.md")
+                        ?: FileUtils.readFileFromZip(jarPath, "changelog.md")
+                }
+            }
         }
         if (content == null) {
             content = pluginManager.fetchRemoteChangelog(pkg)
@@ -110,7 +125,9 @@ class RepoInstallService(
     }
 
     /**
-     * Downloads a remote [flow] along with any missing transitive subflows found in configured repositories.
+     * Downloads and verifies a remote [flow] along with any missing transitive subflows found
+     * in configured repositories. Enforces filename/folder validation, HTTPS policy, actual
+     * SHA-256 hash verification, and detached signature verification.
      * Uses [visited] to guard against cyclic subflow references.
      */
     suspend fun downloadRemoteFlowWithDependencies(
@@ -120,17 +137,112 @@ class RepoInstallService(
         if (!visited.add(flow.name)) {
             return Result.success(emptyList())
         }
-        val repoUrl = flow.repoUrl
+
+        val fileName = try {
+            PluginPathValidation.requireValidPlainFileName(flow.fileName)
+        } catch (e: IllegalArgumentException) {
+            return Result.failure(e)
+        }
+
+        val rawRepoUrl = flow.repoUrl
             ?: return Result.failure(IllegalArgumentException("Flow '${flow.name}' has no repository URL."))
-        val repo = repoManager.repositories.value.find { it.url == repoUrl }
-        val flowsFolder = repoUrl.replace('\\', '/').substringBeforeLast("/") + "/" + (repo?.flowsFolder ?: "flows")
-        val flowFileUrl = "$flowsFolder/${flow.fileName.encodeURLPathPart()}"
+        val repoUrl = RepoManager.cleanUrl(rawRepoUrl)
+        val repo = repoManager.repositories.value.find { RepoManager.cleanUrl(it.url) == repoUrl }
+        val flowsFolderName = try {
+            PluginPathValidation.requireValidRelativeFolder(repo?.flowsFolder ?: "flows")
+        } catch (e: IllegalArgumentException) {
+            return Result.failure(e)
+        }
+
+        val isLocal = RepoManager.isLocalUrl(repoUrl)
+        val allowInsecureLocalhost = runCatching { repoManager.allowInsecureLocalhost }.getOrDefault(false)
+        val flowFileUrl = try {
+            if (isLocal) {
+                val localBase = RepoManager.normalizeLocalPath(RepoManager.getBaseLocation(repoUrl))
+                val candidate = "$localBase/$flowsFolderName/$fileName"
+                assertPathContainedIn(localBase, candidate, allowEqual = false)
+                candidate
+            } else {
+                RepoManager.validateRemoteRepoUrl(repoUrl, allowInsecureLocalhost = allowInsecureLocalhost)
+                val encodedFlowsFolder = RepoManager.encodeRelativePathSegments(flowsFolderName)
+                val remoteUrl = "${RepoManager.getBaseLocation(repoUrl)}/$encodedFlowsFolder/${fileName.encodeURLPathPart()}"
+                RepoManager.validateRemoteRepoUrl(remoteUrl, allowInsecureLocalhost = allowInsecureLocalhost)
+                remoteUrl
+            }
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+
+        val currentSettings = runCatching { settingsRepository.settings.value }.getOrNull()
+            ?: @Suppress("DEPRECATION") settingsRepository.loadSettings()
+        val strictChecking = currentSettings.extensions.strictSignatureChecking
+        val publicKey = repo?.signPublicKey?.trim()?.takeIf { it.isNotEmpty() }
+        val claimedHash = flow.hash?.trim()?.takeIf { it.isNotEmpty() }
+        val claimedSignature = flow.signature?.trim()?.takeIf { it.isNotEmpty() }
+
+        // Pre-download signature gate: reject invalid signatures before fetching remote payloads,
+        // never trusting a caller-supplied isSignatureValid=true without cryptographic verification.
+        if (flow.isSignatureValid == false) {
+            return Result.failure(
+                SecurityException("Remote flow '${flow.name}' has an invalid signature")
+            )
+        }
+        if (strictChecking) {
+            if (publicKey == null) {
+                return Result.failure(
+                    SecurityException(
+                        "Cannot install remote flow '${flow.name}': repository has no trusted signing key (strict checking enabled)"
+                    )
+                )
+            }
+            if (claimedHash == null || claimedSignature == null) {
+                return Result.failure(
+                    SecurityException(
+                        "Cannot install remote flow '${flow.name}': missing hash or signature (strict checking enabled)"
+                    )
+                )
+            }
+            if (!PluginSecurity.verifyDetached(claimedHash, claimedSignature, publicKey)) {
+                return Result.failure(
+                    SecurityException(
+                        "Remote flow '${flow.name}' failed signature verification (strict checking enabled)"
+                    )
+                )
+            }
+        } else if (publicKey != null && claimedHash != null && claimedSignature != null) {
+            if (!PluginSecurity.verifyDetached(claimedHash, claimedSignature, publicKey)) {
+                return Result.failure(
+                    SecurityException("Remote flow '${flow.name}' failed signature verification")
+                )
+            }
+        }
 
         val bytes = repoManager.fetchBytes(flowFileUrl)
             ?: return Result.failure(IllegalStateException("Failed to download flow file from '$flowFileUrl'."))
 
+        // Post-download integrity check: hash actual downloaded bytes and verify detached signature.
+        val actualSha256 = PluginSecurity.computeSha256Hex(bytes)
+        if (claimedHash != null) {
+            val expectedHex = PluginPathValidation.normalizeHexDigest(claimedHash)
+            if (!actualSha256.equals(expectedHex, ignoreCase = true)) {
+                return Result.failure(
+                    SecurityException(
+                        "Hash mismatch for remote flow '${flow.name}': expected '$expectedHex', actual '$actualSha256'"
+                    )
+                )
+            }
+        }
+        if (publicKey != null && claimedSignature != null) {
+            val signedPayload = claimedHash ?: actualSha256
+            if (!PluginSecurity.verifyDetached(signedPayload, claimedSignature, publicKey)) {
+                return Result.failure(
+                    SecurityException("Detached signature verification failed for remote flow '${flow.name}'")
+                )
+            }
+        }
+
         val collected = mutableListOf<Pair<String, ByteArray>>()
-        if (flow.fileName.endsWith(".json", ignoreCase = true)) {
+        if (fileName.endsWith(".json", ignoreCase = true)) {
             try {
                 val parsedFlow = json.decodeFromString<Flow>(bytes.decodeToString())
                 val subflows = parsedFlow.nodes.filterIsInstance<Node.SubFlowNode>()
@@ -138,22 +250,28 @@ class RepoInstallService(
                     val subName = subflow.flowName
                     val alreadyInstalled = flowRepository.flows.value.any { it.name == subName }
                     if (!alreadyInstalled && subName !in visited) {
-                        val matchingRemote = repoManager.flows.value.values.flatten().find { it.name == subName }
+                        val matchingRemote = repoManager.flows.value[repoUrl]?.find { it.name == subName }
+                            ?: repoManager.flows.value.values.flatten().find { it.name == subName }
                         if (matchingRemote != null) {
                             Logger.i { "RepoInstallService: Resolving transitive subflow '$subName'" }
-                            downloadRemoteFlowWithDependencies(matchingRemote, visited).onSuccess { deps ->
+                            val subResult = downloadRemoteFlowWithDependencies(matchingRemote, visited)
+                            subResult.onSuccess { deps ->
                                 collected.addAll(deps)
+                            }.onFailure { err ->
+                                return Result.failure(err)
                             }
                         } else {
                             Logger.w { "RepoInstallService: Dependency subflow '$subName' not found in repositories" }
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Logger.e(e) { "RepoInstallService: Failed to parse downloaded flow '${flow.name}' for transitive dependencies" }
             }
         }
-        collected.add(flow.fileName to bytes)
+        collected.add(fileName to bytes)
         return Result.success(collected)
     }
 
