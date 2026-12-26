@@ -26,6 +26,7 @@ dependencies {
     implementation(libs.kotlinpoet.ksp)
 
     testImplementation(libs.kotlin.test)
+    testImplementation("org.jetbrains.kotlin:kotlin-compiler-embeddable:${libs.versions.kotlin.get()}")
 }
 
 publishing {

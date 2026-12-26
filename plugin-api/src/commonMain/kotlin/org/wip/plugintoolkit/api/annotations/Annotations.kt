@@ -33,7 +33,7 @@ annotation class CapabilityResult(
  * Marks a function as a plugin capability.
  *
  * Capabilities are exposed to the host application as executable tasks.
- * The function must be a `suspend` function.
+ * Both `suspend` and regular (non-`suspend`) functions are supported.
  *
  * @property name The name of the capability.
  * @property description A description of what the capability does.

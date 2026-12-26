@@ -34,6 +34,13 @@ plugins {
     alias(libs.plugins.kotlin.jvm) apply false
     alias(libs.plugins.dokka) apply false
     alias(libs.plugins.kover)
+    alias(libs.plugins.binary.compatibility.validator)
+}
+
+apiValidation {
+    ignoredProjects += subprojects
+        .filter { it.path != ":plugin-api" }
+        .map { it.name }
 }
 
 val minTotalCoveragePercent = 10

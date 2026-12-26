@@ -1718,6 +1718,22 @@ abstract class UiContainerBuilder {
         )
     }
 
+    fun errorBoundary(
+        errorMessage: String,
+        id: String = generateNodeId("error_boundary"),
+        failedNodeType: String? = null,
+        modifier: UiModifier = UiModifier.None
+    ) {
+        add(
+            ErrorBoundaryNode(
+                id = id,
+                errorMessage = errorMessage,
+                failedNodeType = failedNodeType,
+                modifier = modifier
+            )
+        )
+    }
+
     internal fun buildChildren(): List<UiNode> = children.toList()
 
     companion object {

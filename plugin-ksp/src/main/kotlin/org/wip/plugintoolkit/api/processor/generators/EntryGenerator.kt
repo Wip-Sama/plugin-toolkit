@@ -1,6 +1,7 @@
 package org.wip.plugintoolkit.api.processor.generators
 
 import com.google.devtools.ksp.symbol.KSClassDeclaration
+import com.google.devtools.ksp.symbol.KSFunctionDeclaration
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.FunSpec
 import com.squareup.kotlinpoet.KModifier
@@ -10,15 +11,13 @@ import com.squareup.kotlinpoet.TypeSpec
 import com.squareup.kotlinpoet.asClassName
 import com.squareup.kotlinpoet.ksp.toTypeName
 import org.wip.plugintoolkit.api.processor.GeneratorUtils.hasQualifiedName
+import org.wip.plugintoolkit.api.processor.ProcessorConstants
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_DATA_PROCESSOR
+import org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_INTERACTIVE_UI_PROCESSOR
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_MANIFEST_LOADER
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_PLUGIN_CONTEXT
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_PLUGIN_ENTRY
-import org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_PLUGIN_FILESYSTEM
-import org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_PLUGIN_LOGGER
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_PLUGIN_MANIFEST
-import org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_INTERACTIVE_UI_PROCESSOR
-import org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_PROGRESS_REPORTER
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_RESULT
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.PLUGIN_LOAD_ANNOTATION
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.PLUGIN_SETUP_ANNOTATION
@@ -26,31 +25,41 @@ import org.wip.plugintoolkit.api.processor.ProcessorConstants.PLUGIN_UPDATE_ANNO
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.PLUGIN_VALIDATE_ANNOTATION
 
 object EntryGenerator {
+    private val INTERACTIVE_PROCESSOR_QUALIFIED_NAME = CN_INTERACTIVE_UI_PROCESSOR.canonicalName
+
     fun generateEntryClass(
         entryName: String,
         packageName: String,
         baseClassName: String,
-        manifestName: String,
         dispatcherName: String,
         classDeclaration: KSClassDeclaration
     ): TypeSpec {
+        val processorClassName = ClassName(packageName, baseClassName)
+        val dispatcherClassName = ClassName(packageName, dispatcherName)
+
         val entryType = TypeSpec.classBuilder(entryName)
             .addSuperinterface(CN_PLUGIN_ENTRY)
             .primaryConstructor(
                 FunSpec.constructorBuilder()
-                    .addParameter("processor", ClassName(packageName, baseClassName))
+                    .addParameter("processor", processorClassName)
                     .build()
             )
             .addProperty(
-                PropertySpec.builder("processor", ClassName(packageName, baseClassName))
+                PropertySpec.builder("processor", processorClassName)
                     .initializer("processor")
                     .addModifiers(KModifier.PRIVATE)
                     .build()
             )
             .addProperty(
-                PropertySpec.builder("dispatcher", ClassName(packageName, dispatcherName))
-                    .initializer("%T(processor)", ClassName(packageName, dispatcherName))
+                PropertySpec.builder("dispatcher", dispatcherClassName)
+                    .initializer("%T(processor)", dispatcherClassName)
                     .addModifiers(KModifier.PRIVATE)
+                    .build()
+            )
+            .addProperty(
+                PropertySpec.builder("cachedManifest", CN_PLUGIN_MANIFEST)
+                    .addModifiers(KModifier.PRIVATE)
+                    .delegate("lazy { %T.loadFromResources(this::class.java) }", CN_MANIFEST_LOADER)
                     .build()
             )
             .addProperty(
@@ -71,11 +80,7 @@ object EntryGenerator {
                 FunSpec.builder("getManifest")
                     .addModifiers(KModifier.OVERRIDE)
                     .returns(CN_RESULT.parameterizedBy(CN_PLUGIN_MANIFEST))
-                    .addStatement(
-                        "return runCatching { %L.manifest }.recoverCatching { %T.loadFromResources(this::class.java) }",
-                        manifestName,
-                        CN_MANIFEST_LOADER
-                    )
+                    .addStatement("return runCatching { cachedManifest }")
                     .build()
             )
             .addFunction(
@@ -93,7 +98,7 @@ object EntryGenerator {
             )
 
         val implementsInteractive = classDeclaration.superTypes.any {
-            it.resolve().declaration.qualifiedName?.asString() == "org.wip.plugintoolkit.api.sdui.InteractiveUiProcessor"
+            it.resolve().declaration.qualifiedName?.asString() == INTERACTIVE_PROCESSOR_QUALIFIED_NAME
         }
         if (implementsInteractive) {
             entryType.addFunction(
@@ -105,111 +110,47 @@ object EntryGenerator {
             )
         }
 
-        val setupFunction = classDeclaration.getAllFunctions()
-            .find { it.annotations.any { ann -> ann.hasQualifiedName(PLUGIN_SETUP_ANNOTATION) } }
-        val validateFunction = classDeclaration.getAllFunctions()
-            .find { it.annotations.any { ann -> ann.hasQualifiedName(PLUGIN_VALIDATE_ANNOTATION) } }
-        val loadFunction = classDeclaration.getAllFunctions()
-            .find { it.annotations.any { ann -> ann.hasQualifiedName(PLUGIN_LOAD_ANNOTATION) } }
-        val updateFunction = classDeclaration.getAllFunctions()
-            .find { it.annotations.any { ann -> ann.hasQualifiedName(PLUGIN_UPDATE_ANNOTATION) } }
-
-        // performLoad
-        val loadFunBuilder = FunSpec.builder("performLoad")
-            .addModifiers(KModifier.OVERRIDE, KModifier.SUSPEND)
-            .addParameter("context", CN_PLUGIN_CONTEXT)
-            .returns(CN_RESULT.parameterizedBy(Unit::class.asClassName()))
-
-        if (loadFunction != null) {
-            val loadParams = loadFunction.parameters
-            val callArgs = loadParams.joinToString(", ") { param ->
-                val paramType = param.type.resolve().toTypeName()
-                when (paramType) {
-                    CN_PLUGIN_FILESYSTEM -> "context.fileSystem"
-                    CN_PLUGIN_LOGGER -> "context.logger"
-                    CN_PROGRESS_REPORTER -> "context.progress"
-                    CN_PLUGIN_CONTEXT -> "context"
-                    else -> param.name?.asString() ?: ""
-                }
-            }
-            loadFunBuilder.addStatement("return processor.${loadFunction.simpleName.asString()}($callArgs)")
-        } else {
-            loadFunBuilder.addStatement("return Result.success(Unit)")
+        val allFunctions = classDeclaration.getAllFunctions().toList()
+        val loadFunction = allFunctions.find { func ->
+            func.annotations.any { ann -> ann.hasQualifiedName(PLUGIN_LOAD_ANNOTATION) }
         }
-        entryType.addFunction(loadFunBuilder.build())
-
-        // performSetup
-        val setupFunBuilder = FunSpec.builder("performSetup")
-            .addModifiers(KModifier.OVERRIDE, KModifier.SUSPEND)
-            .addParameter("context", CN_PLUGIN_CONTEXT)
-            .returns(CN_RESULT.parameterizedBy(Unit::class.asClassName()))
-
-        if (setupFunction != null) {
-            val setupParams = setupFunction.parameters
-            val callArgs = setupParams.joinToString(", ") { param ->
-                val paramType = param.type.resolve().toTypeName()
-                when (paramType) {
-                    CN_PLUGIN_FILESYSTEM -> "context.fileSystem"
-                    CN_PLUGIN_LOGGER -> "context.logger"
-                    CN_PROGRESS_REPORTER -> "context.progress"
-                    CN_PLUGIN_CONTEXT -> "context"
-                    else -> param.name?.asString() ?: ""
-                }
-            }
-            setupFunBuilder.addStatement("return processor.${setupFunction.simpleName.asString()}($callArgs)")
-        } else {
-            setupFunBuilder.addStatement("return Result.success(Unit)")
+        val setupFunction = allFunctions.find { func ->
+            func.annotations.any { ann -> ann.hasQualifiedName(PLUGIN_SETUP_ANNOTATION) }
         }
-        entryType.addFunction(setupFunBuilder.build())
-
-        // performValidate
-        val validateFunBuilder = FunSpec.builder("validate")
-            .addModifiers(KModifier.OVERRIDE, KModifier.SUSPEND)
-            .addParameter("context", CN_PLUGIN_CONTEXT)
-            .returns(CN_RESULT.parameterizedBy(Unit::class.asClassName()))
-
-        if (validateFunction != null) {
-            val validateParams = validateFunction.parameters
-            val callArgs = validateParams.joinToString(", ") { param ->
-                val paramType = param.type.resolve().toTypeName()
-                when (paramType) {
-                    CN_PLUGIN_FILESYSTEM -> "context.fileSystem"
-                    CN_PLUGIN_LOGGER -> "context.logger"
-                    CN_PROGRESS_REPORTER -> "context.progress"
-                    CN_PLUGIN_CONTEXT -> "context"
-                    else -> param.name?.asString() ?: ""
-                }
-            }
-            validateFunBuilder.addStatement("return processor.${validateFunction.simpleName.asString()}($callArgs)")
-        } else {
-            validateFunBuilder.addStatement("return Result.success(Unit)")
+        val validateFunction = allFunctions.find { func ->
+            func.annotations.any { ann -> ann.hasQualifiedName(PLUGIN_VALIDATE_ANNOTATION) }
         }
-        entryType.addFunction(validateFunBuilder.build())
-
-        // performUpdate
-        val updateFunBuilder = FunSpec.builder("performUpdate")
-            .addModifiers(KModifier.OVERRIDE, KModifier.SUSPEND)
-            .addParameter("context", CN_PLUGIN_CONTEXT)
-            .returns(CN_RESULT.parameterizedBy(Unit::class.asClassName()))
-
-        if (updateFunction != null) {
-            val updateParams = updateFunction.parameters
-            val callArgs = updateParams.joinToString(", ") { param ->
-                val paramType = param.type.resolve().toTypeName()
-                when (paramType) {
-                    CN_PLUGIN_FILESYSTEM -> "context.fileSystem"
-                    CN_PLUGIN_LOGGER -> "context.logger"
-                    CN_PROGRESS_REPORTER -> "context.progress"
-                    CN_PLUGIN_CONTEXT -> "context"
-                    else -> param.name?.asString() ?: ""
-                }
-            }
-            updateFunBuilder.addStatement("return processor.${updateFunction.simpleName.asString()}($callArgs)")
-        } else {
-            updateFunBuilder.addStatement("return Result.success(Unit)")
+        val updateFunction = allFunctions.find { func ->
+            func.annotations.any { ann -> ann.hasQualifiedName(PLUGIN_UPDATE_ANNOTATION) }
         }
-        entryType.addFunction(updateFunBuilder.build())
+
+        entryType.addFunction(buildLifecycleFunction("performLoad", loadFunction))
+        entryType.addFunction(buildLifecycleFunction("performSetup", setupFunction))
+        entryType.addFunction(buildLifecycleFunction("validate", validateFunction))
+        entryType.addFunction(buildLifecycleFunction("performUpdate", updateFunction))
 
         return entryType.build()
+    }
+
+    private fun buildLifecycleFunction(
+        methodName: String,
+        targetFunction: KSFunctionDeclaration?
+    ): FunSpec {
+        val builder = FunSpec.builder(methodName)
+            .addModifiers(KModifier.OVERRIDE, KModifier.SUSPEND)
+            .addParameter("context", CN_PLUGIN_CONTEXT)
+            .returns(CN_RESULT.parameterizedBy(Unit::class.asClassName()))
+
+        if (targetFunction != null) {
+            val callArgs = targetFunction.parameters.joinToString(", ") { param ->
+                val paramType = param.type.resolve().toTypeName()
+                ProcessorConstants.resolveInfrastructureContextAccess(paramType)
+                    ?: (param.name?.asString() ?: "")
+            }
+            builder.addStatement("return processor.${targetFunction.simpleName.asString()}($callArgs)")
+        } else {
+            builder.addStatement("return Result.success(Unit)")
+        }
+        return builder.build()
     }
 }

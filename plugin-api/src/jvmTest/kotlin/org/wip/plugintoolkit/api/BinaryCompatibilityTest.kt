@@ -1,5 +1,7 @@
 package org.wip.plugintoolkit.api
 
+import org.wip.plugintoolkit.api.sdui.ErrorBoundaryNode
+import org.wip.plugintoolkit.api.sdui.uiTree
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -270,5 +272,41 @@ class BinaryCompatibilityTest {
             org.wip.plugintoolkit.api.sdui.UiModifier.None
         )
         assertEquals(org.wip.plugintoolkit.api.sdui.ProgressBarStyle.STANDARD, progressNode.style)
+    }
+
+    @Test
+    fun testApiVersionBaselineAndErrorBoundaryDslContract() {
+        assertEquals("5.0.0", ApiConfig.VERSION, "ApiConfig.VERSION should match the 5.0.0 BCV compatibility baseline")
+
+        val manifestJson = """
+        {
+            "manifestVersion": "1.0",
+            "plugin": {
+                "id": "org.wip.compat",
+                "name": "Compat Plugin",
+                "version": "1.0.0",
+                "description": "Manifest compatibility baseline test"
+            },
+            "requirements": {
+                "minMemoryMb": 128,
+                "minExecutionTimeMs": 100,
+                "targetAppVersion": "5.0.0"
+            }
+        }
+        """.trimIndent()
+        val manifest = ManifestLoader.loadFromString(manifestJson)
+        assertEquals("5.0.0", manifest.requirements.targetAppVersion)
+
+        val tree = uiTree {
+            errorBoundary(
+                errorMessage = "Render failure",
+                id = "eb_compat",
+                failedNodeType = "text"
+            )
+        }
+        val node = tree.root as ErrorBoundaryNode
+        assertEquals("eb_compat", node.id)
+        assertEquals("Render failure", node.errorMessage)
+        assertEquals("text", node.failedNodeType)
     }
 }

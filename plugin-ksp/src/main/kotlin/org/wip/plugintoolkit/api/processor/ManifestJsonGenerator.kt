@@ -1,48 +1,48 @@
 package org.wip.plugintoolkit.api.processor
 
+import com.google.devtools.ksp.processing.KSPLogger
+import com.google.devtools.ksp.processing.Resolver
 import com.google.devtools.ksp.symbol.KSClassDeclaration
 import com.google.devtools.ksp.symbol.KSFunctionDeclaration
 import com.google.devtools.ksp.symbol.KSPropertyDeclaration
+import com.google.devtools.ksp.symbol.KSType
 import com.squareup.kotlinpoet.ksp.toTypeName
 import kotlinx.serialization.json.Json
-import com.google.devtools.ksp.processing.KSPLogger
+import kotlinx.serialization.json.JsonPrimitive
+import org.wip.plugintoolkit.api.ApiConfig
 import org.wip.plugintoolkit.api.Capability
 import org.wip.plugintoolkit.api.CapabilityContext
 import org.wip.plugintoolkit.api.Changelog
 import org.wip.plugintoolkit.api.FileAccess
-import org.wip.plugintoolkit.api.HostFileSystem
 import org.wip.plugintoolkit.api.OS
 import org.wip.plugintoolkit.api.OutputMetadata
-import org.wip.plugintoolkit.api.ParameterConstraints
 import org.wip.plugintoolkit.api.ParameterMetadata
 import org.wip.plugintoolkit.api.ParameterRole
 import org.wip.plugintoolkit.api.PluginAction
-import org.wip.plugintoolkit.api.PluginContext
-import org.wip.plugintoolkit.api.PluginFileSystem
 import org.wip.plugintoolkit.api.PluginInfo
-import org.wip.plugintoolkit.api.PluginLogger
 import org.wip.plugintoolkit.api.PluginManifest
-import org.wip.plugintoolkit.api.ProgressReporter
 import org.wip.plugintoolkit.api.Requirements
 import org.wip.plugintoolkit.api.SettingMetadata
-import org.wip.plugintoolkit.api.parseSemanticTypes
 import org.wip.plugintoolkit.api.processor.GeneratorUtils.hasQualifiedName
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.CAPABILITY_ANNOTATION
-import org.wip.plugintoolkit.api.processor.ProcessorConstants.INTERACTIVE_TOOL_ANNOTATION
-import org.wip.plugintoolkit.api.processor.ProcessorConstants.CAPABILITY_INPUT_ANNOTATION
-import org.wip.plugintoolkit.api.processor.ProcessorConstants.CAPABILITY_OUTPUT_ANNOTATION
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.CAPABILITY_PARAM_ANNOTATION
+import org.wip.plugintoolkit.api.processor.ProcessorConstants.INTERACTIVE_TOOL_ANNOTATION
+import org.wip.plugintoolkit.api.processor.ProcessorConstants.MANIFEST_VERSION
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.PLUGIN_ACTION_ANNOTATION
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.PLUGIN_SETTING_ANNOTATION
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.PLUGIN_SETUP_ANNOTATION
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.PLUGIN_UPDATE_ANNOTATION
-import org.wip.plugintoolkit.api.processor.ProcessorConstants.INFRASTRUCTURE_TYPES
-import org.wip.plugintoolkit.api.processor.ProcessorConstants.REQUIRES_SETTING_ANNOTATION
+import org.wip.plugintoolkit.api.processor.ProcessorConstants.REQUIRES_LOCK_ANNOTATION
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.RESUME_STATE_ANNOTATION
 
 object ManifestJsonGenerator {
+    private val manifestJsonEncoder = Json {
+        prettyPrint = true
+        encodeDefaults = true
+    }
+
     fun generate(
-        resolver: com.google.devtools.ksp.processing.Resolver,
+        resolver: Resolver,
         logger: KSPLogger,
         classDeclaration: KSClassDeclaration,
         id: String,
@@ -59,7 +59,9 @@ object ManifestJsonGenerator {
         hasMigrations: Boolean = false
     ): String {
         val manifestCapabilities = functions.map { func ->
-            val capAnn = func.annotations.first { it.hasQualifiedName(CAPABILITY_ANNOTATION) || it.hasQualifiedName(INTERACTIVE_TOOL_ANNOTATION) }
+            val capAnn = func.annotations.first {
+                it.hasQualifiedName(CAPABILITY_ANNOTATION) || it.hasQualifiedName(INTERACTIVE_TOOL_ANNOTATION)
+            }
             val isInteractiveTool = capAnn.hasQualifiedName(INTERACTIVE_TOOL_ANNOTATION)
             val capName = capAnn.arguments.find { it.name?.asString() == "name" }?.value as String
             val capDesc = capAnn.arguments.find { it.name?.asString() == "description" }?.value as? String ?: ""
@@ -67,24 +69,31 @@ object ManifestJsonGenerator {
                 capAnn.arguments.find { it.name?.asString() == "supportsPause" }?.value as? Boolean ?: false
             val supportsCancel =
                 capAnn.arguments.find { it.name?.asString() == "supportsCancel" }?.value as? Boolean ?: true
-            val isInteractive = isInteractiveTool || (capAnn.arguments.find { it.name?.asString() == "isInteractive" }?.value as? Boolean ?: false)
+            val isInteractive = isInteractiveTool ||
+                (capAnn.arguments.find { it.name?.asString() == "isInteractive" }?.value as? Boolean ?: false)
 
-            val contextEnumKS =
-                capAnn.arguments.find { it.name?.asString() == "context" }?.value as? com.google.devtools.ksp.symbol.KSType
+            val contextEnumKS = capAnn.arguments.find { it.name?.asString() == "context" }?.value as? KSType
             val rawContextName = contextEnumKS?.declaration?.simpleName?.asString() ?: "ANY"
-            val context = if (isInteractive && rawContextName == "ANY") CapabilityContext.INTERACTIVE_ONLY else CapabilityContext.valueOf(rawContextName)
+            val context = if (isInteractive && rawContextName == "ANY") {
+                CapabilityContext.INTERACTIVE_ONLY
+            } else {
+                CapabilityContext.valueOf(rawContextName)
+            }
             val requiresSettingsList =
-                (capAnn.arguments.find { it.name?.asString() == "requiresSettings" }?.value as? List<*>)?.filterIsInstance<String>()
+                (capAnn.arguments.find { it.name?.asString() == "requiresSettings" }?.value as? List<*>)
+                    ?.filterIsInstance<String>()
                     ?: emptyList()
 
             val params = GeneratorUtils.getCapabilityParameters(func).associate { param ->
                 val defaultJson = if (param.defaultValue.isNotEmpty()) {
                     try {
                         Json.parseToJsonElement(param.defaultValue)
-                    } catch (e: Exception) {
-                        kotlinx.serialization.json.JsonPrimitive(param.defaultValue)
+                    } catch (_: Exception) {
+                        JsonPrimitive(param.defaultValue)
                     }
-                } else null
+                } else {
+                    null
+                }
 
                 param.name to ParameterMetadata(
                     defaultValue = defaultJson,
@@ -114,7 +123,7 @@ object ManifestJsonGenerator {
                     if (pMeta.isDestructive) inferredDestructive = true
                 }
 
-                // legacy support for semantic types
+                // Legacy support for path semantic types
                 pMeta.semanticTypes.forEach { st ->
                     val fullType = "${st.namespace}/${st.name}"
                     if (fullType == "path/file" || fullType == "path/folder") {
@@ -129,7 +138,9 @@ object ManifestJsonGenerator {
                     writesFiles = inferredWritesFiles,
                     isDestructive = inferredDestructive
                 )
-            } else null
+            } else {
+                null
+            }
 
             val hasResumeState = func.parameters.any { param ->
                 param.annotations.any { it.hasQualifiedName(RESUME_STATE_ANNOTATION) }
@@ -146,10 +157,14 @@ object ManifestJsonGenerator {
                 )
             }
 
-            val reqLockAnn = func.annotations.find { it.hasQualifiedName(ProcessorConstants.REQUIRES_LOCK_ANNOTATION) }
-            val requiredLocksList = (reqLockAnn?.arguments?.find { it.name?.asString() == "locks" }?.value as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+            val reqLockAnn = func.annotations.find { it.hasQualifiedName(REQUIRES_LOCK_ANNOTATION) }
+            val requiredLocksList = (reqLockAnn?.arguments?.find { it.name?.asString() == "locks" }?.value as? List<*>)
+                ?.filterIsInstance<String>()
+                ?: emptyList()
 
-            val maxConcurrentExecutions = (capAnn.arguments.find { it.name?.asString() == "maxConcurrentExecutions" }?.value as? Int)?.takeIf { it > 0 }
+            val maxConcurrentExecutions =
+                (capAnn.arguments.find { it.name?.asString() == "maxConcurrentExecutions" }?.value as? Int)
+                    ?.takeIf { it > 0 }
 
             Capability(
                 name = capName,
@@ -169,43 +184,39 @@ object ManifestJsonGenerator {
             )
         }
 
-        // Extract all settings required by any Enum entry in the module
-        val enumRequiredSettings = resolver.getSymbolsWithAnnotation(ProcessorConstants.REQUIRES_SETTING_ANNOTATION)
-            .filterIsInstance<com.google.devtools.ksp.symbol.KSClassDeclaration>()
-            .flatMap { entry ->
-                val ann = entry.annotations.find { it.hasQualifiedName(ProcessorConstants.REQUIRES_SETTING_ANNOTATION) }
-                (ann?.arguments?.find { it.name?.asString() == "settings" }?.value as? List<*>)
-                    ?.filterIsInstance<String>() ?: emptyList()
-            }
-            .toSet()
-
         val manifestSettings = settingsProperties.associate { prop ->
             val ann = prop.annotations.first { it.hasQualifiedName(PLUGIN_SETTING_ANNOTATION) }
-            val desc = ann.arguments.find { it.name?.asString() == "description" }?.value as String
-            val defaultVal = ann.arguments.find { it.name?.asString() == "defaultValue" }?.value as String
+            val desc = ann.arguments.find { it.name?.asString() == "description" }?.value as? String ?: ""
+            val defaultVal = ann.arguments.find { it.name?.asString() == "defaultValue" }?.value as? String ?: ""
             val propName = prop.simpleName.asString()
             val ksType = prop.type.resolve()
             val isNullable = ksType.isMarkedNullable
             val explicitRequired = ann.arguments.find { it.name?.asString() == "required" }?.value as? Boolean ?: false
-            
+
             // Collect capabilities that require this setting
-            val requiredBy = manifestCapabilities.filter { it.requiresSettings.contains(propName) }.map { it.name }
+            val requiredBy = manifestCapabilities
+                .filter { it.requiresSettings.contains(propName) }
+                .map { it.name }
             val required = explicitRequired
-            
-            if (!required && !isNullable) {
-                logger.error("Optional setting to non nullable field: '$propName'. Please make the field nullable (e.g., add '?') or mark it as required=true.", prop)
+
+            if (!required && !isNullable && defaultVal.isEmpty()) {
+                logger.error(
+                    "Optional setting to non nullable field: '$propName'. Please make the field nullable (e.g., add '?'), provide a defaultValue, or mark it as required=true.",
+                    prop
+                )
             }
-            
+
             val secret = ann.arguments.find { it.name?.asString() == "secret" }?.value as? Boolean ?: false
 
             val defaultJson = if (defaultVal.isNotEmpty()) {
                 try {
                     Json.parseToJsonElement(defaultVal)
-                } catch (e: Exception) {
-                    kotlinx.serialization.json.JsonPrimitive(defaultVal)
+                } catch (_: Exception) {
+                    JsonPrimitive(defaultVal)
                 }
-            } else null
-
+            } else {
+                null
+            }
 
             val constraints = GeneratorUtils.extractConstraints(ann, ksType)
 
@@ -222,14 +233,15 @@ object ManifestJsonGenerator {
 
         val manifestActions = actions.map { func ->
             val ann = func.annotations.first { it.hasQualifiedName(PLUGIN_ACTION_ANNOTATION) }
-            val actName = ann.arguments.find { it.name?.asString() == "name" }?.value as String
-            val actDesc = ann.arguments.find { it.name?.asString() == "description" }?.value as String
+            val actName = ann.arguments.find { it.name?.asString() == "name" }?.value as? String ?: func.simpleName.asString()
+            val actDesc = ann.arguments.find { it.name?.asString() == "description" }?.value as? String ?: ""
             val showToast = ann.arguments.find { it.name?.asString() == "showToast" }?.value as? Boolean ?: true
-            val toastMessage = (ann.arguments.find { it.name?.asString() == "toastMessage" }?.value as? String)?.takeIf { it.isNotBlank() }
+            val toastMessage = (ann.arguments.find { it.name?.asString() == "toastMessage" }?.value as? String)
+                ?.takeIf { it.isNotBlank() }
 
             val nonInfraParams = func.parameters.filter { param ->
                 val paramType = param.type.resolve().toTypeName()
-                INFRASTRUCTURE_TYPES.none { it == paramType }
+                !ProcessorConstants.isInfrastructureType(paramType)
             }
 
             val paramsMap = if (nonInfraParams.isNotEmpty()) {
@@ -244,7 +256,8 @@ object ManifestJsonGenerator {
                     val paramAnn = param.annotations.find {
                         it.hasQualifiedName(CAPABILITY_PARAM_ANNOTATION)
                     }
-                    val paramDesc = paramAnn?.arguments?.find { it.name?.asString() == "description" }?.value as? String ?: ""
+                    val paramDesc =
+                        paramAnn?.arguments?.find { it.name?.asString() == "description" }?.value as? String ?: ""
 
                     paramNameStr to ParameterMetadata(
                         description = paramDesc,
@@ -252,7 +265,9 @@ object ManifestJsonGenerator {
                         required = required
                     )
                 }
-            } else null
+            } else {
+                null
+            }
 
             PluginAction(
                 name = actName,
@@ -269,8 +284,11 @@ object ManifestJsonGenerator {
         val updateFunction = classDeclaration.getAllFunctions()
             .find { it.annotations.any { ann -> ann.hasQualifiedName(PLUGIN_UPDATE_ANNOTATION) } }
 
+        // Embed compile-time literal ApiConfig.VERSION directly into serialized META-INF/manifest.json.
+        val compileTimeTargetAppVersion: String = ApiConfig.VERSION
+
         val manifestObj = PluginManifest(
-            manifestVersion = "1.0",
+            manifestVersion = MANIFEST_VERSION,
             plugin = PluginInfo(
                 id = id,
                 name = name,
@@ -281,7 +299,7 @@ object ManifestJsonGenerator {
             requirements = Requirements(
                 minMemoryMb = minMemoryMb,
                 minExecutionTimeMs = minExecutionTimeMs,
-                targetAppVersion = org.wip.plugintoolkit.api.ApiConfig.VERSION
+                targetAppVersion = compileTimeTargetAppVersion
             ),
             capabilities = manifestCapabilities,
             actions = manifestActions,
@@ -292,10 +310,6 @@ object ManifestJsonGenerator {
             hasMigrations = hasMigrations
         )
 
-        val json = Json { 
-            prettyPrint = true 
-            encodeDefaults = true
-        }
-        return json.encodeToString(manifestObj)
+        return manifestJsonEncoder.encodeToString(manifestObj)
     }
 }

@@ -2,36 +2,50 @@ package org.wip.plugintoolkit.api.processor
 
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.MemberName
+import com.squareup.kotlinpoet.TypeName
 import com.squareup.kotlinpoet.asClassName
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.Json
-import org.wip.plugintoolkit.api.Capability
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.wip.plugintoolkit.api.DataProcessor
+import org.wip.plugintoolkit.api.ExecutionFileSystem
 import org.wip.plugintoolkit.api.ExecutionResult
 import org.wip.plugintoolkit.api.HostFileSystem
-import org.wip.plugintoolkit.api.JobHandle
 import org.wip.plugintoolkit.api.ManifestLoader
-import org.wip.plugintoolkit.api.ParameterConstraints
-import org.wip.plugintoolkit.api.ParameterMetadata
 import org.wip.plugintoolkit.api.PluginAction
 import org.wip.plugintoolkit.api.PluginContext
 import org.wip.plugintoolkit.api.PluginEntry
 import org.wip.plugintoolkit.api.PluginFileSystem
-import org.wip.plugintoolkit.api.PluginInfo
 import org.wip.plugintoolkit.api.PluginLogger
 import org.wip.plugintoolkit.api.PluginManifest
 import org.wip.plugintoolkit.api.PluginModuleProvider
+import org.wip.plugintoolkit.api.PluginNetworkClient
 import org.wip.plugintoolkit.api.PluginRequest
 import org.wip.plugintoolkit.api.PluginResponse
-import org.wip.plugintoolkit.api.PluginSignal
+import org.wip.plugintoolkit.api.PluginSecretStorage
+import org.wip.plugintoolkit.api.PluginSignalManager
+import org.wip.plugintoolkit.api.PluginStorage
 import org.wip.plugintoolkit.api.ProgressReporter
-import org.wip.plugintoolkit.api.Requirements
-import org.wip.plugintoolkit.api.SettingMetadata
+import org.wip.plugintoolkit.api.sdui.InteractiveUiProcessor
 
 object ProcessorConstants {
     const val API_PACKAGE = "org.wip.plugintoolkit.api"
     const val ANNOTATION_PACKAGE = "$API_PACKAGE.annotations"
+    const val MANIFEST_VERSION = "1.0"
+
+    // KSP Processor Options
+    const val OPTION_CHANGELOG_PATH = "plugintoolkit.changelogPath"
+    const val OPTION_CHANGELOG_PATH_LEGACY = "changelogPath"
+    const val OPTION_MIGRATIONS_PATH = "plugintoolkit.migrationsPath"
+    const val OPTION_MIGRATIONS_PATH_LEGACY = "migrationsPath"
+
+    // Generated Resource Names
+    const val RESOURCE_CHANGELOG_NAME = "resources/changelog"
+    const val RESOURCE_MIGRATIONS_NAME = "META-INF/migrations"
+    const val RESOURCE_MANIFEST_NAME = "META-INF/manifest"
+    const val JSON_EXTENSION = "json"
 
     // Annotations
     const val PLUGIN_INFO_ANNOTATION = "$ANNOTATION_PACKAGE.PluginInfo"
@@ -59,71 +73,72 @@ object ProcessorConstants {
 
     // API Classes
     val CN_PLUGIN_MANIFEST = PluginManifest::class.asClassName()
-    val CN_PLUGIN_INFO = PluginInfo::class.asClassName()
-    val CN_REQUIREMENTS = Requirements::class.asClassName()
-    val CN_API_CONFIG = ClassName(API_PACKAGE, "ApiConfig")
-    val CN_CAPABILITY = Capability::class.asClassName()
     val CN_PLUGIN_ACTION = PluginAction::class.asClassName()
-    val CN_PARAMETER_METADATA = ParameterMetadata::class.asClassName()
-    val CN_PARAMETER_CONSTRAINTS = ParameterConstraints::class.asClassName()
-    val CN_CONDITION_OPERATOR = org.wip.plugintoolkit.api.ConditionOperator::class.asClassName()
-    val CN_CONDITION_SOURCE = org.wip.plugintoolkit.api.ConditionSource::class.asClassName()
-    val CN_PARAMETER_CONDITION = org.wip.plugintoolkit.api.ParameterCondition::class.asClassName()
-    val CN_CONDITION_GROUP = org.wip.plugintoolkit.api.ConditionGroup::class.asClassName()
     val CN_DATA_PROCESSOR = DataProcessor::class.asClassName()
     val CN_PLUGIN_REQUEST = PluginRequest::class.asClassName()
     val CN_PLUGIN_RESPONSE = PluginResponse::class.asClassName()
     val CN_PLUGIN_ENTRY = PluginEntry::class.asClassName()
     val CN_MANIFEST_LOADER = ManifestLoader::class.asClassName()
-    val CN_SETTING_METADATA = SettingMetadata::class.asClassName()
-    val CN_JOB_HANDLE = JobHandle::class.asClassName()
-    val CN_PLUGIN_SIGNAL = PluginSignal::class.asClassName()
     val CN_PLUGIN_CONTEXT = PluginContext::class.asClassName()
     val CN_PLUGIN_MODULE_PROVIDER = PluginModuleProvider::class.asClassName()
     val CN_PLUGIN_LOGGER = PluginLogger::class.asClassName()
     val CN_PLUGIN_FILESYSTEM = PluginFileSystem::class.asClassName()
-    val CN_EXECUTION_FILESYSTEM = org.wip.plugintoolkit.api.ExecutionFileSystem::class.asClassName()
+    val CN_EXECUTION_FILESYSTEM = ExecutionFileSystem::class.asClassName()
     val CN_HOST_FILESYSTEM = HostFileSystem::class.asClassName()
-    val CN_PLUGIN_NETWORK_CLIENT = org.wip.plugintoolkit.api.PluginNetworkClient::class.asClassName()
+    val CN_PLUGIN_NETWORK_CLIENT = PluginNetworkClient::class.asClassName()
+    val CN_PLUGIN_STORAGE = PluginStorage::class.asClassName()
+    val CN_PLUGIN_SECRET_STORAGE = PluginSecretStorage::class.asClassName()
+    val CN_PLUGIN_SIGNAL_MANAGER = PluginSignalManager::class.asClassName()
     val CN_PROGRESS_REPORTER = ProgressReporter::class.asClassName()
     val CN_EXECUTION_RESULT = ExecutionResult::class.asClassName()
-    val CN_EXECUTION_RESULT_SUCCESS = ExecutionResult.Success::class.asClassName()
-    val CN_EXECUTION_RESULT_ERROR = ExecutionResult.Error::class.asClassName()
-    val CN_INTERACTIVE_UI_PROCESSOR = org.wip.plugintoolkit.api.sdui.InteractiveUiProcessor::class.asClassName()
+    val CN_INTERACTIVE_UI_PROCESSOR = InteractiveUiProcessor::class.asClassName()
 
-    // Common Types
+    // Common & Serialization Types
     val CN_MAP = ClassName("kotlin.collections", "Map")
-    val CN_LIST = ClassName("kotlin.collections", "List")
     val CN_RESULT = ClassName("kotlin", "Result")
-    val CN_UNIT = Unit::class.asClassName()
+    val CN_BOOLEAN = Boolean::class.asClassName()
     val CN_ILLEGAL_ARGUMENT_EXCEPTION = ClassName("kotlin", "IllegalArgumentException")
-    val CN_ILLEGAL_STATE_EXCEPTION = ClassName("kotlin", "IllegalStateException")
+    val CN_JSON = Json::class.asClassName()
+    val CN_JSON_ELEMENT = JsonElement::class.asClassName()
+    val CN_JSON_NULL = JsonNull::class.asClassName()
+    val CN_JSON_OBJECT = JsonObject::class.asClassName()
+    val CN_JSON_PRIMITIVE = JsonPrimitive::class.asClassName()
+    val CN_KOIN_MODULE = ClassName("org.koin.core.module", "Module")
 
     // Functions and Members
-    val MN_GET_DATA_TYPE = MemberName(API_PACKAGE, "getDataType")
-    val CN_JSON = Json::class.asClassName()
-    val CN_JSON_NULL = ClassName("kotlinx.serialization.json", "JsonNull")
-    val CN_BOOLEAN = Boolean::class.asClassName()
     val MN_DECODE_FROM_JSON_ELEMENT = MemberName("kotlinx.serialization.json", "decodeFromJsonElement")
     val MN_ENCODE_FROM_JSON_ELEMENT = MemberName("kotlinx.serialization.json", "encodeToJsonElement")
+    val MN_BUILD_JSON_OBJECT = MemberName("kotlinx.serialization.json", "buildJsonObject")
+    val MN_JSON_PUT = MemberName("kotlinx.serialization.json", "put")
+    val MN_KOIN_MODULE = MemberName("org.koin.dsl", "module")
 
-    val CN_COROUTINE_SCOPE = CoroutineScope::class.asClassName()
-    val CN_DISPATCHERS = Dispatchers::class.asClassName()
-    val MN_SUPERVISOR_JOB = MemberName("kotlinx.coroutines", "SupervisorJob")
-    val MN_ASYNC = MemberName("kotlinx.coroutines", "async")
-    val MN_LAUNCH = MemberName("kotlinx.coroutines", "launch")
-    val MN_CANCEL = MemberName("kotlinx.coroutines", "cancel")
-
-    val MN_SIGNAL_PAUSE = MemberName(CN_PLUGIN_SIGNAL, "PAUSE")
-    val MN_SIGNAL_CANCEL = MemberName(CN_PLUGIN_SIGNAL, "CANCEL")
-
-    // Infrastructure Types for comparison
-    val INFRASTRUCTURE_TYPES = setOf(
-        CN_PLUGIN_LOGGER,
-        CN_PROGRESS_REPORTER,
-        CN_PLUGIN_FILESYSTEM,
-        CN_EXECUTION_FILESYSTEM,
-        CN_HOST_FILESYSTEM,
-        CN_PLUGIN_CONTEXT
+    /**
+     * Single source of truth mapping injected [PluginContext] infrastructure service types
+     * to their generated `context.*` access expressions.
+     */
+    val INFRASTRUCTURE_CONTEXT_ACCESSORS: Map<ClassName, String> = linkedMapOf(
+        CN_PLUGIN_CONTEXT to "context",
+        CN_PLUGIN_LOGGER to "context.logger",
+        CN_PROGRESS_REPORTER to "context.progress",
+        CN_PLUGIN_FILESYSTEM to "context.fileSystem",
+        CN_EXECUTION_FILESYSTEM to "context.executionFileSystem",
+        CN_HOST_FILESYSTEM to "context.hostFileSystem",
+        CN_PLUGIN_NETWORK_CLIENT to "context.networkClient",
+        CN_PLUGIN_STORAGE to "context.storage",
+        CN_PLUGIN_SECRET_STORAGE to "context.secrets",
+        CN_PLUGIN_SIGNAL_MANAGER to "context.signals"
     )
+
+    // Infrastructure Types for capability & action parameter filtering
+    val INFRASTRUCTURE_TYPES: Set<ClassName> = INFRASTRUCTURE_CONTEXT_ACCESSORS.keys
+
+    fun isInfrastructureType(typeName: TypeName): Boolean {
+        val rawType = typeName.copy(nullable = false)
+        return INFRASTRUCTURE_TYPES.contains(rawType)
+    }
+
+    fun resolveInfrastructureContextAccess(typeName: TypeName): String? {
+        val rawType = typeName.copy(nullable = false)
+        return INFRASTRUCTURE_CONTEXT_ACCESSORS[rawType]
+    }
 }

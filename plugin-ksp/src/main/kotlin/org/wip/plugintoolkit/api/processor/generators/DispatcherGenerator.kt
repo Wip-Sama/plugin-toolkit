@@ -1,5 +1,6 @@
 package org.wip.plugintoolkit.api.processor.generators
 
+import com.google.devtools.ksp.symbol.KSClassDeclaration
 import com.google.devtools.ksp.symbol.KSFunctionDeclaration
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.CodeBlock
@@ -14,27 +15,28 @@ import com.squareup.kotlinpoet.asClassName
 import com.squareup.kotlinpoet.ksp.toTypeName
 import org.wip.plugintoolkit.api.processor.GeneratorUtils
 import org.wip.plugintoolkit.api.processor.GeneratorUtils.hasQualifiedName
+import org.wip.plugintoolkit.api.processor.ProcessorConstants
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.CAPABILITY_ANNOTATION
-import org.wip.plugintoolkit.api.processor.ProcessorConstants.INTERACTIVE_TOOL_ANNOTATION
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_BOOLEAN
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_DATA_PROCESSOR
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_EXECUTION_RESULT
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_ILLEGAL_ARGUMENT_EXCEPTION
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_JSON
+import org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_JSON_ELEMENT
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_JSON_NULL
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_MAP
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_PLUGIN_ACTION
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_PLUGIN_CONTEXT
-import org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_PLUGIN_FILESYSTEM
-import org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_PLUGIN_LOGGER
-import org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_PLUGIN_NETWORK_CLIENT
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_PLUGIN_REQUEST
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_PLUGIN_RESPONSE
-import org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_PROGRESS_REPORTER
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_RESULT
+import org.wip.plugintoolkit.api.processor.ProcessorConstants.INTERACTIVE_TOOL_ANNOTATION
+import org.wip.plugintoolkit.api.processor.ProcessorConstants.MN_BUILD_JSON_OBJECT
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.MN_DECODE_FROM_JSON_ELEMENT
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.MN_ENCODE_FROM_JSON_ELEMENT
+import org.wip.plugintoolkit.api.processor.ProcessorConstants.MN_JSON_PUT
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.PARAMETER_GROUP_ANNOTATION
+import org.wip.plugintoolkit.api.processor.ProcessorConstants.PLUGIN_LOCKS_ANNOTATION
 import org.wip.plugintoolkit.api.processor.ProcessorConstants.RESUME_STATE_ANNOTATION
 
 object DispatcherGenerator {
@@ -44,17 +46,18 @@ object DispatcherGenerator {
         baseClassName: String,
         functions: List<KSFunctionDeclaration>,
         actions: List<KSFunctionDeclaration>,
-        classDeclaration: com.google.devtools.ksp.symbol.KSClassDeclaration
+        classDeclaration: KSClassDeclaration
     ): TypeSpec {
+        val processorClassName = ClassName(packageName, baseClassName)
         val dispatcherType = TypeSpec.classBuilder(dispatcherName)
             .addSuperinterface(CN_DATA_PROCESSOR)
             .primaryConstructor(
                 FunSpec.constructorBuilder()
-                    .addParameter("processor", ClassName(packageName, baseClassName))
+                    .addParameter("processor", processorClassName)
                     .build()
             )
             .addProperty(
-                PropertySpec.builder("processor", ClassName(packageName, baseClassName))
+                PropertySpec.builder("processor", processorClassName)
                     .initializer("processor")
                     .addModifiers(KModifier.PRIVATE)
                     .build()
@@ -74,7 +77,6 @@ object DispatcherGenerator {
                     .build()
             )
 
-        // Map of handlers
         val mapType = CN_MAP.parameterizedBy(
             String::class.asClassName(),
             LambdaTypeName.get(
@@ -88,7 +90,9 @@ object DispatcherGenerator {
         mapCode.indent()
 
         functions.forEachIndexed { index, func ->
-            val capAnn = func.annotations.first { it.hasQualifiedName(CAPABILITY_ANNOTATION) || it.hasQualifiedName(INTERACTIVE_TOOL_ANNOTATION) }
+            val capAnn = func.annotations.first {
+                it.hasQualifiedName(CAPABILITY_ANNOTATION) || it.hasQualifiedName(INTERACTIVE_TOOL_ANNOTATION)
+            }
             val capName = capAnn.arguments.find { it.name?.asString() == "name" }?.value as String
             val methodName = func.simpleName.asString()
 
@@ -100,36 +104,15 @@ object DispatcherGenerator {
             val paramsList = func.parameters
             paramsList.forEachIndexed { pIndex, param ->
                 val paramName = param.name?.asString() ?: ""
-                val paramType = param.type.resolve().toTypeName()
-                val isNullable = param.type.resolve().isMarkedNullable
+                val resolvedParamType = param.type.resolve()
+                val paramType = resolvedParamType.toTypeName()
+                val decodeType = GeneratorUtils.resolveSerializableTypeName(resolvedParamType, paramType)
+                val isNullable = resolvedParamType.isMarkedNullable
+                val infraAccess = ProcessorConstants.resolveInfrastructureContextAccess(paramType)
 
                 when {
-                    paramType == CN_PLUGIN_LOGGER -> {
-                        mapCode.add("context.logger")
-                    }
-
-                    paramType == CN_PROGRESS_REPORTER -> {
-                        mapCode.add("context.progress")
-                    }
-
-                    paramType == CN_PLUGIN_FILESYSTEM -> {
-                        mapCode.add("context.fileSystem")
-                    }
-
-                    paramType == org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_HOST_FILESYSTEM -> {
-                        mapCode.add("context.hostFileSystem")
-                    }
-
-                    paramType == org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_EXECUTION_FILESYSTEM -> {
-                        mapCode.add("context.executionFileSystem")
-                    }
-
-                    paramType == CN_PLUGIN_CONTEXT -> {
-                        mapCode.add("context")
-                    }
-
-                    paramType == CN_PLUGIN_NETWORK_CLIENT -> {
-                        mapCode.add("context.networkClient")
+                    infraAccess != null -> {
+                        mapCode.add("%L", infraAccess)
                     }
 
                     param.annotations.any { it.hasQualifiedName(RESUME_STATE_ANNOTATION) } -> {
@@ -139,24 +122,23 @@ object DispatcherGenerator {
                             pName,
                             CN_JSON,
                             MN_DECODE_FROM_JSON_ELEMENT,
-                            paramType
+                            decodeType
                         )
                     }
 
                     param.annotations.any { it.hasQualifiedName(PARAMETER_GROUP_ANNOTATION) } ||
-                            (param.type.resolve().declaration.annotations.any { it.hasQualifiedName(PARAMETER_GROUP_ANNOTATION) }) -> {
-                        val ksType = param.type.resolve()
+                            (resolvedParamType.declaration.annotations.any { it.hasQualifiedName(PARAMETER_GROUP_ANNOTATION) }) -> {
                         val groupAnn = param.annotations.find { it.hasQualifiedName(PARAMETER_GROUP_ANNOTATION) }
-                            ?: ksType.declaration.annotations.find { it.hasQualifiedName(PARAMETER_GROUP_ANNOTATION) }
+                            ?: resolvedParamType.declaration.annotations.find { it.hasQualifiedName(PARAMETER_GROUP_ANNOTATION) }
                         val prefix = groupAnn?.arguments?.find { it.name?.asString() == "prefix" }?.value as? String ?: ""
-                        val groupBlock = GeneratorUtils.generateDispatcherGroupJson(ksType, prefix)
+                        val groupBlock = GeneratorUtils.generateDispatcherGroupJson(resolvedParamType, prefix)
                         if (isNullable) {
                             mapCode.add(
                                 "%L.let { obj -> if (obj.isEmpty()) null else %T.%M<%T>(obj) }",
                                 groupBlock,
                                 CN_JSON,
                                 MN_DECODE_FROM_JSON_ELEMENT,
-                                paramType
+                                decodeType
                             )
                         } else {
                             mapCode.add(
@@ -164,7 +146,7 @@ object DispatcherGenerator {
                                 groupBlock,
                                 CN_JSON,
                                 MN_DECODE_FROM_JSON_ELEMENT,
-                                paramType
+                                decodeType
                             )
                         }
                     }
@@ -176,7 +158,7 @@ object DispatcherGenerator {
                             CN_JSON_NULL,
                             CN_JSON,
                             MN_DECODE_FROM_JSON_ELEMENT,
-                            paramType
+                            decodeType
                         )
                     }
 
@@ -187,7 +169,7 @@ object DispatcherGenerator {
                             CN_JSON_NULL,
                             CN_JSON,
                             MN_DECODE_FROM_JSON_ELEMENT,
-                            paramType
+                            decodeType
                         )
                     }
 
@@ -198,7 +180,7 @@ object DispatcherGenerator {
                             CN_JSON_NULL,
                             CN_JSON,
                             MN_DECODE_FROM_JSON_ELEMENT,
-                            paramType,
+                            decodeType,
                             CN_ILLEGAL_ARGUMENT_EXCEPTION,
                             "Missing mandatory parameter: $paramName"
                         )
@@ -213,13 +195,14 @@ object DispatcherGenerator {
             if (returnType == CN_EXECUTION_RESULT) {
                 mapCode.add("result\n")
             } else {
-                val outputs = org.wip.plugintoolkit.api.processor.GeneratorUtils.getCapabilityOutputs(func)
+                val outputs = GeneratorUtils.getCapabilityOutputs(func)
                 if (outputs.size > 1) {
-                    mapCode.add("val jsonResult = %T {\n", ClassName("kotlinx.serialization.json", "buildJsonObject"))
+                    mapCode.add("val jsonResult = %M {\n", MN_BUILD_JSON_OBJECT)
                     mapCode.indent()
                     outputs.forEach { out ->
                         mapCode.add(
-                            "put(%S, %T.%M(result.%L))\n",
+                            "%M(%S, %T.%M(result.%L))\n",
+                            MN_JSON_PUT,
                             out.name,
                             CN_JSON,
                             MN_ENCODE_FROM_JSON_ELEMENT,
@@ -234,9 +217,15 @@ object DispatcherGenerator {
                         CN_PLUGIN_RESPONSE
                     )
                 } else if (outputs.size == 1 && outputs.first().name != "result") {
-                    mapCode.add("val jsonResult = %T {\n", ClassName("kotlinx.serialization.json", "buildJsonObject"))
+                    mapCode.add("val jsonResult = %M {\n", MN_BUILD_JSON_OBJECT)
                     mapCode.indent()
-                    mapCode.add("put(%S, %T.%M(result))\n", outputs.first().name, CN_JSON, MN_ENCODE_FROM_JSON_ELEMENT)
+                    mapCode.add(
+                        "%M(%S, %T.%M(result))\n",
+                        MN_JSON_PUT,
+                        outputs.first().name,
+                        CN_JSON,
+                        MN_ENCODE_FROM_JSON_ELEMENT
+                    )
                     mapCode.unindent()
                     mapCode.add("}\n")
                     mapCode.add(
@@ -288,8 +277,7 @@ object DispatcherGenerator {
         dispatcherType.addFunction(processFunc.build())
 
         // RunAction
-        val jsonElementType = ClassName("kotlinx.serialization.json", "JsonElement")
-        val paramsMapType = CN_MAP.parameterizedBy(String::class.asClassName(), jsonElementType)
+        val paramsMapType = CN_MAP.parameterizedBy(String::class.asClassName(), CN_JSON_ELEMENT)
         val actionMapType = CN_MAP.parameterizedBy(
             String::class.asClassName(),
             LambdaTypeName.get(
@@ -311,67 +299,61 @@ object DispatcherGenerator {
             val argExprs = mutableListOf<CodeBlock>()
             func.parameters.forEach { param ->
                 val paramName = param.name?.asString() ?: ""
-                val paramType = param.type.resolve().toTypeName()
-                val isNullable = param.type.resolve().isMarkedNullable
+                val resolvedParamType = param.type.resolve()
+                val paramType = resolvedParamType.toTypeName()
+                val decodeType = GeneratorUtils.resolveSerializableTypeName(resolvedParamType, paramType)
+                val isNullable = resolvedParamType.isMarkedNullable
                 val hasDefault = param.hasDefault
+                val infraAccess = ProcessorConstants.resolveInfrastructureContextAccess(paramType)
 
-                when (paramType) {
-                    CN_PLUGIN_FILESYSTEM -> argExprs.add(CodeBlock.of("context.fileSystem"))
-                    org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_HOST_FILESYSTEM -> argExprs.add(CodeBlock.of("context.hostFileSystem"))
-                    org.wip.plugintoolkit.api.processor.ProcessorConstants.CN_EXECUTION_FILESYSTEM -> argExprs.add(CodeBlock.of("context.executionFileSystem"))
-                    CN_PLUGIN_LOGGER -> argExprs.add(CodeBlock.of("context.logger"))
-                    CN_PROGRESS_REPORTER -> argExprs.add(CodeBlock.of("context.progress"))
-                    CN_PLUGIN_CONTEXT -> argExprs.add(CodeBlock.of("context"))
-                    CN_PLUGIN_NETWORK_CLIENT -> argExprs.add(CodeBlock.of("context.networkClient"))
-                    else -> {
-                        if (isNullable) {
-                            argExprs.add(
-                                CodeBlock.of(
-                                    "actionParams[%S]?.takeIf { it !is %T }?.let { %T.%M<%T>(it) }",
-                                    paramName,
-                                    CN_JSON_NULL,
-                                    CN_JSON,
-                                    MN_DECODE_FROM_JSON_ELEMENT,
-                                    paramType
-                                )
-                            )
-                        } else if (hasDefault) {
-                            argExprs.add(
-                                CodeBlock.of(
-                                    "actionParams[%S]?.takeIf { it !is %T }?.let { %T.%M<%T>(it) }",
-                                    paramName,
-                                    CN_JSON_NULL,
-                                    CN_JSON,
-                                    MN_DECODE_FROM_JSON_ELEMENT,
-                                    paramType.copy(nullable = false)
-                                )
-                            )
-                        } else if (paramType == CN_BOOLEAN) {
-                            argExprs.add(
-                                CodeBlock.of(
-                                    "actionParams[%S]?.takeIf { it !is %T }?.let { %T.%M<%T>(it) } ?: false",
-                                    paramName,
-                                    CN_JSON_NULL,
-                                    CN_JSON,
-                                    MN_DECODE_FROM_JSON_ELEMENT,
-                                    paramType
-                                )
-                            )
-                        } else {
-                            argExprs.add(
-                                CodeBlock.of(
-                                    "actionParams[%S]?.takeIf { it !is %T }?.let { %T.%M<%T>(it) } ?: throw %T(%S)",
-                                    paramName,
-                                    CN_JSON_NULL,
-                                    CN_JSON,
-                                    MN_DECODE_FROM_JSON_ELEMENT,
-                                    paramType,
-                                    CN_ILLEGAL_ARGUMENT_EXCEPTION,
-                                    "Missing required action parameter: $paramName"
-                                )
-                            )
-                        }
-                    }
+                if (infraAccess != null) {
+                    argExprs.add(CodeBlock.of("%L", infraAccess))
+                } else if (isNullable) {
+                    argExprs.add(
+                        CodeBlock.of(
+                            "actionParams[%S]?.takeIf { it !is %T }?.let { %T.%M<%T>(it) }",
+                            paramName,
+                            CN_JSON_NULL,
+                            CN_JSON,
+                            MN_DECODE_FROM_JSON_ELEMENT,
+                            decodeType
+                        )
+                    )
+                } else if (hasDefault) {
+                    argExprs.add(
+                        CodeBlock.of(
+                            "actionParams[%S]?.takeIf { it !is %T }?.let { %T.%M<%T>(it) }",
+                            paramName,
+                            CN_JSON_NULL,
+                            CN_JSON,
+                            MN_DECODE_FROM_JSON_ELEMENT,
+                            decodeType.copy(nullable = false)
+                        )
+                    )
+                } else if (paramType == CN_BOOLEAN) {
+                    argExprs.add(
+                        CodeBlock.of(
+                            "actionParams[%S]?.takeIf { it !is %T }?.let { %T.%M<%T>(it) } ?: false",
+                            paramName,
+                            CN_JSON_NULL,
+                            CN_JSON,
+                            MN_DECODE_FROM_JSON_ELEMENT,
+                            decodeType
+                        )
+                    )
+                } else {
+                    argExprs.add(
+                        CodeBlock.of(
+                            "actionParams[%S]?.takeIf { it !is %T }?.let { %T.%M<%T>(it) } ?: throw %T(%S)",
+                            paramName,
+                            CN_JSON_NULL,
+                            CN_JSON,
+                            MN_DECODE_FROM_JSON_ELEMENT,
+                            decodeType,
+                            CN_ILLEGAL_ARGUMENT_EXCEPTION,
+                            "Missing required action parameter: $paramName"
+                        )
+                    )
                 }
             }
 
@@ -415,7 +397,7 @@ object DispatcherGenerator {
         dispatcherType.addFunction(runActionFunc.build())
 
         val checkLocksFunction = classDeclaration.getAllFunctions()
-            .find { func -> func.annotations.any { it.hasQualifiedName(org.wip.plugintoolkit.api.processor.ProcessorConstants.PLUGIN_LOCKS_ANNOTATION) } }
+            .find { func -> func.annotations.any { it.hasQualifiedName(PLUGIN_LOCKS_ANNOTATION) } }
 
         val checkLocksFunc = FunSpec.builder("refreshLocks")
             .addModifiers(KModifier.OVERRIDE, KModifier.SUSPEND)
@@ -423,7 +405,12 @@ object DispatcherGenerator {
             .returns(CN_MAP.parameterizedBy(String::class.asClassName(), Boolean::class.asClassName()))
 
         if (checkLocksFunction != null) {
-            checkLocksFunc.addStatement("return processor.%L(context)", checkLocksFunction.simpleName.asString())
+            val callArgs = checkLocksFunction.parameters.joinToString(", ") { param ->
+                val paramType = param.type.resolve().toTypeName()
+                ProcessorConstants.resolveInfrastructureContextAccess(paramType)
+                    ?: (param.name?.asString() ?: "context")
+            }
+            checkLocksFunc.addStatement("return processor.%L(%L)", checkLocksFunction.simpleName.asString(), callArgs)
         } else {
             checkLocksFunc.addStatement("return emptyMap()")
         }
