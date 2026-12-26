@@ -1,6 +1,9 @@
 package org.wip.plugintoolkit.features.settings.model
 
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNames
+import org.wip.plugintoolkit.core.utils.FileUtils
 import org.wip.plugintoolkit.features.controls.model.CanvasControlScheme
 import org.wip.plugintoolkit.features.repository.model.ExtensionRepo
 import org.wip.plugintoolkit.features.shortcuts.model.ShortcutSettings
@@ -253,7 +256,12 @@ enum class FileAccessMode {
 
 /**
  * Extension and plugin ecosystem security and installation settings.
+ *
+ * When [fileAccessMode] is [FileAccessMode.Blacklist], [blacklistedDirectories] represents
+ * additive custom directories layered on top of built-in protected system paths (never replacing
+ * built-in defaults). Use [effectiveBlacklist] to build the combined blacklist cleanly.
  */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class ExtensionSettings(
     val repositories: List<ExtensionRepo> = emptyList(),
@@ -262,10 +270,51 @@ data class ExtensionSettings(
     val pluginUnplugBehavior: PluginUnplugBehavior = PluginUnplugBehavior.Block,
     val strictSignatureChecking: Boolean = true,
     val fileAccessMode: FileAccessMode = FileAccessMode.Blacklist,
+    @JsonNames("customBlacklist")
     val blacklistedDirectories: List<String> = emptyList(),
     val allowedDirectories: List<String> = emptyList(),
     val pluginSettingsInPlace: Boolean = false
-)
+) {
+    /**
+     * Returns trimmed, non-blank, deduplicated user-configured blacklist directories while
+     * preserving declaration order.
+     */
+    fun normalizedCustomBlacklist(caseInsensitive: Boolean = FileUtils.isWindows): List<String> =
+        normalizeDirectoryList(blacklistedDirectories, caseInsensitive)
+
+    /**
+     * Returns trimmed, non-blank, deduplicated user-configured whitelist directories while
+     * preserving declaration order.
+     */
+    fun normalizedAllowedDirectories(caseInsensitive: Boolean = FileUtils.isWindows): List<String> =
+        normalizeDirectoryList(allowedDirectories, caseInsensitive)
+
+    /**
+     * Combines [builtinBlacklist] with user-configured [blacklistedDirectories] additively.
+     * Built-in protected directories are always retained even when custom blacklist entries are set.
+     */
+    fun effectiveBlacklist(
+        builtinBlacklist: List<String>,
+        caseInsensitive: Boolean = FileUtils.isWindows
+    ): List<String> = normalizeDirectoryList(builtinBlacklist + blacklistedDirectories, caseInsensitive)
+
+    private fun normalizeDirectoryList(
+        entries: List<String>,
+        caseInsensitive: Boolean
+    ): List<String> {
+        val seen = LinkedHashSet<String>()
+        val result = mutableListOf<String>()
+        for (raw in entries) {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) continue
+            val key = if (caseInsensitive) trimmed.lowercase() else trimmed
+            if (seen.add(key)) {
+                result.add(trimmed)
+            }
+        }
+        return result
+    }
+}
 
 /**
  * Background job engine execution concurrency, timeouts, and retry policies.

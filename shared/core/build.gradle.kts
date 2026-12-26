@@ -1,3 +1,5 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
     alias(libs.plugins.kotlin.serialization)
@@ -5,9 +7,18 @@ plugins {
     alias(libs.plugins.kover)
 }
 
+val jvmToolchainVersion = 21
 
 kotlin {
-    jvm()
+    jvmToolchain(jvmToolchainVersion)
+    compilerOptions {
+        freeCompilerArgs.add("-Xexpect-actual-classes")
+    }
+    jvm {
+        compilerOptions {
+            jvmTarget.set(JvmTarget.JVM_21)
+        }
+    }
 
     sourceSets {
         commonMain.dependencies {
@@ -28,10 +39,6 @@ kotlin {
             implementation(libs.kotlinx.coroutines.test)
             implementation(libs.mockk)
             implementation(libs.koin.test)
-        }
-        jvmMain.dependencies {
-            implementation(libs.slf4j.simple)
-            implementation(libs.kotlinx.datetime)
         }
     }
 }
