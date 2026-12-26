@@ -65,10 +65,13 @@ class CliRuntimeContext(val config: CliGlobalConfig) {
     private val ansiLevel = if (config.noColor || envNoColor || config.outputMode != OutputMode.HUMAN) {
         AnsiLevel.NONE
     } else {
-        AnsiLevel.TRUECOLOR
+        null
     }
 
-    val terminal: Terminal = Terminal(ansiLevel = ansiLevel)
+    val terminal: Terminal = Terminal(
+        ansiLevel = ansiLevel,
+        width = if (System.console() == null) 180 else null
+    )
     val renderer: CliOutputRenderer = CliOutputRenderer(config, terminal)
 
     fun isInteractive(): Boolean = !config.nonInteractive && config.stdinInteractiveProvider()

@@ -59,9 +59,9 @@ To avoid reading or modifying your global user installation directory, run the t
 
 Direct CLI flags and JVM properties are also supported: `--portable`, `--portable-dir=<path>`, `--dev-plugin=<jarPath>`, `--dev-repo=<indexJsonPath>` (or `-Dplugintoolkit.portable=true`, `-Dplugintoolkit.portable.dir=<path>`, `-Dplugintoolkit.dev.plugins=<paths>`, `-Dplugintoolkit.dev.repo=<path>`).
 
-### Running the Headless CLI
+### Running & Testing the Headless CLI
 
-The CLI is exposed as `plugin-toolkit` (with short alias `ptk`) and supports Hybrid Auto-Attach to a running Desktop instance as well as standalone execution. See the complete reference in [**`docs/CLI.md`**](./docs/CLI.md).
+The CLI is exposed as `plugin-toolkit` (with short alias `ptk`) and supports Hybrid Auto-Attach to a running Desktop instance as well as standalone execution. See the complete usage, workflow, and testing guide in [**`docs/CLI.md`**](./docs/CLI.md).
 - **Help / Commands:**
   ```shell
   .\gradlew.bat :apps:cliApp:run --args="--help"
@@ -70,17 +70,18 @@ The CLI is exposed as `plugin-toolkit` (with short alias `ptk`) and supports Hyb
   ```shell
   .\gradlew.bat :apps:cliApp:run --args="--json system status"
   ```
-- **List Installed Plugins:**
+- **List Installed Plugins & Capabilities:**
   ```shell
   .\gradlew.bat :apps:cliApp:run --args="plugin list"
-  ```
-- **Query Plugin Capabilities:**
-  ```shell
   .\gradlew.bat :apps:cliApp:run --args="cap list"
   ```
 - **Build Standalone CLI Distribution (`bin/plugin-toolkit` & `bin/ptk`):**
   ```shell
   .\gradlew.bat :apps:cliApp:installDist :apps:cliApp:distZip
+  ```
+- **Run CLI & Control-Plane Unit Tests:**
+  ```shell
+  .\gradlew.bat :apps:cliApp:test :shared:control:jvmTest --console=plain
   ```
 
 ---
