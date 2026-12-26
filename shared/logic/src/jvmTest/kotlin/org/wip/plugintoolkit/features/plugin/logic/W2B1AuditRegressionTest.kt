@@ -21,15 +21,20 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import org.koin.core.module.Module
 import org.koin.dsl.module
 import org.wip.plugintoolkit.api.DataProcessor
+import org.wip.plugintoolkit.api.ExecutionResult
 import org.wip.plugintoolkit.api.HttpMethod
 import org.wip.plugintoolkit.api.HttpRequest
 import org.wip.plugintoolkit.api.ManifestLoader
+import org.wip.plugintoolkit.api.PluginContext
 import org.wip.plugintoolkit.api.PluginEntry
 import org.wip.plugintoolkit.api.PluginManifest
 import org.wip.plugintoolkit.api.PluginModuleProvider
+import org.wip.plugintoolkit.api.PluginRequest
+import org.wip.plugintoolkit.api.PluginResponse
 import org.wip.plugintoolkit.api.RelativePath
 import org.wip.plugintoolkit.core.SystemConfig
 import org.wip.plugintoolkit.core.loomDispatcher
@@ -74,12 +79,19 @@ class SignedProbeModuleProvider : PluginModuleProvider {
     }
 }
 
+class SignedProbeStubProcessor : DataProcessor {
+    override suspend fun process(
+        request: PluginRequest,
+        context: PluginContext
+    ): ExecutionResult = ExecutionResult.Success(PluginResponse(result = JsonNull))
+}
+
 class SignedProbePluginEntry : PluginEntry {
     override fun getManifest(): Result<PluginManifest> = runCatching {
         ManifestLoader.loadFromResources(SignedProbePluginEntry::class.java)
     }
 
-    override fun getProcessor(): Result<DataProcessor> = Result.success(mockk(relaxed = true))
+    override fun getProcessor(): Result<DataProcessor> = Result.success(SignedProbeStubProcessor())
     override fun setDebug(isDebug: Boolean) {}
 }
 
@@ -716,7 +728,11 @@ class W2B1AuditRegressionTest {
             jos.write(SignedProbeModuleProvider::class.java.name.toByteArray(Charsets.UTF_8))
             jos.closeEntry()
 
-            for (clazz in listOf(SignedProbeModuleProvider::class.java, SignedProbePluginEntry::class.java)) {
+            for (clazz in listOf(
+                SignedProbeModuleProvider::class.java,
+                SignedProbePluginEntry::class.java,
+                SignedProbeStubProcessor::class.java
+            )) {
                 val resPath = clazz.name.replace('.', '/') + ".class"
                 val bytes = clazz.classLoader.getResourceAsStream(resPath)?.readBytes()
                     ?: error("Missing class bytes for $resPath")

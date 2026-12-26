@@ -162,7 +162,7 @@ class PluginLifecycleManagerTest {
 
         io.mockk.mockkObject(PluginLoader)
         try {
-            io.mockk.every { PluginLoader.loadPlugin(any(), any()) } throws Error("Incompatible plugin")
+            io.mockk.every { PluginLoader.loadPlugin(any(), any(), any(), any()) } throws Error("Incompatible plugin")
 
             val result = lifecycleManager.loadPlugin(pkg)
 
@@ -250,7 +250,7 @@ class PluginLifecycleManagerTest {
 
         io.mockk.mockkObject(PluginLoader)
         try {
-            io.mockk.every { PluginLoader.loadPlugin(any(), any()) } throws NoClassDefFoundError("MissingClass")
+            io.mockk.every { PluginLoader.loadPlugin(any(), any(), any(), any()) } throws NoClassDefFoundError("MissingClass")
             io.mockk.every { PluginLoader.unloadPlugin(any()) } throws NoClassDefFoundError("MissingClassOnUnload")
 
             // Attempt to load plugin (which triggers Error)

@@ -10,7 +10,9 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import org.wip.plugintoolkit.api.PluginSecretStorage
 import org.wip.plugintoolkit.core.utils.FileSystem
+import org.wip.plugintoolkit.core.utils.RealFileSystem
 import org.wip.plugintoolkit.core.utils.SecureStorage
+import org.wip.plugintoolkit.core.utils.writeOwnerOnlyFileAtomically
 
 /**
  * Concrete implementation of [PluginSecretStorage] persisting encrypted plugin secrets
@@ -56,22 +58,43 @@ class DefaultPluginSecretStorage(
         try {
             val jsonObj = JsonObject(data.mapValues { (_, encrypted) -> JsonPrimitive(encrypted) })
             val serialized = json.encodeToString(JsonObject.serializer(), jsonObj)
-            fileSystem.writeFile(secretsFile, serialized)
+            if (fileSystem is RealFileSystem) {
+                writeOwnerOnlyFileAtomically(secretsFile, serialized)
+            } else {
+                fileSystem.writeFile(secretsFile, serialized)
+            }
         } catch (e: Exception) {
             Logger.e(e) { "Failed to write secrets.json at $secretsFile" }
+            throw e
         }
     }
 
+    private fun secretAad(key: String): String = "plugin-secret:$key"
+
     override suspend fun getSecret(key: String): String? = mutex.withLock {
-        val encrypted = readSecretsMap()[key] ?: return@withLock null
-        return@withLock runCatching { SecureStorage.decrypt(encrypted) }
+        val map = readSecretsMap()
+        val encrypted = map[key] ?: return@withLock null
+        val decrypted = runCatching { SecureStorage.decrypt(encrypted, aad = secretAad(key)) }
             .onFailure { Logger.w(it) { "Failed to decrypt secret for key '$key'" } }
-            .getOrNull()
+            .getOrNull() ?: return@withLock null
+
+        if (SecureStorage.needsMigration(encrypted)) {
+            runCatching {
+                map[key] = SecureStorage.encrypt(decrypted, aad = secretAad(key))
+                if (installPath.isNotBlank()) {
+                    writeSecretsMap(map)
+                }
+                Logger.i { "Migrated secret for key '$key' to AES-256-GCM" }
+            }.onFailure {
+                Logger.w(it) { "Failed to migrate secret for key '$key' to AES-256-GCM" }
+            }
+        }
+        return@withLock decrypted
     }
 
     override suspend fun putSecret(key: String, value: String): Unit = mutex.withLock {
         val map = readSecretsMap()
-        map[key] = SecureStorage.encrypt(value)
+        map[key] = SecureStorage.encrypt(value, aad = secretAad(key))
         if (installPath.isNotBlank()) {
             writeSecretsMap(map)
         }

@@ -1,9 +1,13 @@
 package org.wip.plugintoolkit.features.plugin.logic
 
 import co.touchlab.kermit.Logger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import org.wip.plugintoolkit.api.PluginAction
 import org.wip.plugintoolkit.api.PluginManifest
 import org.wip.plugintoolkit.api.PluginMigration
@@ -65,7 +69,9 @@ class PluginManager(
 
     suspend fun uninstall(pkg: String): Result<Unit> {
         val inst = installer ?: return Result.failure(UnsupportedOperationException("Installer not configured in standalone mode"))
-        return inst.uninstall(pkg)
+        return inst.uninstall(pkg).onSuccess {
+            coordinator.closeActor(pkg)
+        }
     }
 
     suspend fun updateLocal(pkg: String, newJarPath: String): Result<Unit> {
@@ -97,29 +103,87 @@ class PluginManager(
 
     suspend fun unloadPlugin(pkg: String) = coordinator.unloadPlugin(pkg)
 
+    suspend fun reloadPluginAwait(pkg: String) = coordinator.reloadPlugin(pkg)
+
     fun reloadPlugin(pkg: String) {
-        scope.launch { coordinator.reloadPlugin(pkg) }
+        scope.launch {
+            try {
+                reloadPluginAwait(pkg)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Logger.e(t) { "Failed to reload plugin '$pkg'" }
+            }
+        }
+    }
+
+    suspend fun reloadAllAwait() = supervisorScope {
+        val pkgs = installedPlugins.value.map { it.pkg }
+        pkgs.map { pkg ->
+            async {
+                try {
+                    reloadPluginAwait(pkg)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Logger.e(t) { "Failed to reload plugin '$pkg' during reloadAll" }
+                }
+            }
+        }.awaitAll()
+        Unit
     }
 
     fun reloadAll() {
-        installedPlugins.value.forEach { reloadPlugin(it.pkg) }
+        scope.launch {
+            try {
+                reloadAllAwait()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Logger.e(t) { "Failed to reload all plugins" }
+            }
+        }
+    }
+
+    fun shutdown() {
+        coordinator.shutdown()
     }
 
     // --- Scanning ---
 
     suspend fun refreshInstalledPlugins() = scanner?.refreshInstalledPlugins()
 
-    fun rescanManagedFolders() {
+    suspend fun rescanManagedFoldersAwait() {
         val sc = scanner ?: return
+        sc.rescanManagedFolders()
+        val eligible = installedPlugins.value.filter {
+            it.isEnabled && it.isValidated && it.requiredAction == null && !loadedPlugins.value.contains(it.pkg)
+        }
+        supervisorScope {
+            eligible.map { plugin ->
+                async {
+                    try {
+                        loadPlugin(plugin.pkg)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        Logger.e(t) { "Failed to load plugin '${plugin.pkg}' after managed folder rescan" }
+                    }
+                }
+            }.awaitAll()
+        }
+    }
+
+    fun rescanManagedFolders() {
+        if (scanner == null) return
         scope.launch {
-            sc.rescanManagedFolders()
-            // Post-scan: load plugins that are enabled, validated, and don't require setup/action
-            installedPlugins.value.filter {
-                it.isEnabled && it.isValidated && it.requiredAction == null && !loadedPlugins.value.contains(
-                    it.pkg
-                )
+            try {
+                rescanManagedFoldersAwait()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Logger.e(t) { "Failed to rescan managed folders" }
             }
-                .forEach { launch { loadPlugin(it.pkg) } }
         }
     }
 

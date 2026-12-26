@@ -72,12 +72,12 @@ class PluginRegistry(
      * Returns all unique managed folders, including the default one.
      */
     fun getManagedFolders(): List<String> {
-        val savedFolders = settingsRepository.loadSettings().extensions.pluginFolders
+        val savedFolders = settingsRepository.settings.value.extensions.pluginFolders
         return (listOf(defaultPluginFolder) + savedFolders).distinct()
     }
 
     private fun normalizePath(path: String): String {
-        return path.replace('\\', '/').removeSuffix("/")
+        return PluginPathValidation.normalizeManagedFolderPath(path)
     }
 
     /**
@@ -214,7 +214,9 @@ class PluginRegistry(
         val folders = getManagedFolders()
         folders.forEach { folderPath ->
             val normalizedFolder = normalizePath(folderPath)
-            val folderPlugins = plugins.filter { normalizePath(it.installPath).startsWith(normalizedFolder) }
+            val folderPlugins = plugins.filter {
+                PluginPathValidation.isPathWithinManagedFolder(it.installPath, normalizedFolder)
+            }
             val file = "$normalizedFolder/${appConfig.INSTALLED_PLUGINS_FILE_NAME}"
 
             try {

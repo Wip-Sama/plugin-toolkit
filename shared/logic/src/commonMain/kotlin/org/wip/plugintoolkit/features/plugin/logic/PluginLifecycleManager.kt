@@ -11,8 +11,12 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
+import org.wip.plugintoolkit.api.ExecutionFileSystem
+import org.wip.plugintoolkit.api.HostFileSystem
 import org.wip.plugintoolkit.api.PluginContext
 import org.wip.plugintoolkit.api.PluginFileSystem
 import org.wip.plugintoolkit.api.PluginLogger
@@ -21,13 +25,19 @@ import org.wip.plugintoolkit.api.PluginMigration
 import org.wip.plugintoolkit.api.PluginNotificationType
 import org.wip.plugintoolkit.api.PluginSecretStorage
 import org.wip.plugintoolkit.api.NoOpPluginSecretStorage
+import org.wip.plugintoolkit.api.NoOpPluginNetworkClient
+import org.wip.plugintoolkit.api.PluginNetworkClient
 import org.wip.plugintoolkit.api.PluginSignal
 import org.wip.plugintoolkit.api.PluginSignalManager
+import org.wip.plugintoolkit.api.PluginStorage
 import org.wip.plugintoolkit.api.ProgressReporter
 import org.wip.plugintoolkit.core.notification.NotificationService
 import org.wip.plugintoolkit.core.notification.NotificationType
 import org.wip.plugintoolkit.core.utils.FileSystem
 import org.wip.plugintoolkit.core.utils.FileUtils
+import org.wip.plugintoolkit.core.utils.RealFileSystem
+import org.wip.plugintoolkit.core.utils.SecureStorage
+import org.wip.plugintoolkit.core.utils.writeOwnerOnlyFileAtomically
 import org.wip.plugintoolkit.features.job.logic.JobManager
 import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
@@ -47,6 +57,28 @@ import org.wip.plugintoolkit.features.job.utils.LiveProcessWatcher
 
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.locks.ReentrantLock
+
+/**
+ * Shared re-entrant per-plugin settings lock serializing read-modify-write persistence across
+ * [PluginLifecycleManager] and [CapabilityExecutionService] without deadlocking when a plugin
+ * updates settings from inside its own lifecycle hook.
+ */
+internal object PluginSettingsLocks {
+    private val locks = ConcurrentHashMap<String, ReentrantLock>()
+
+    inline fun <T> withLock(pkg: String, block: () -> T): T {
+        val lock = locks.computeIfAbsent(pkg) { ReentrantLock() }
+        lock.lock()
+        return try {
+            block()
+        } finally {
+            lock.unlock()
+        }
+    }
+}
 
 /**
  * Manages the runtime lifecycle of plugins (loading, unloading, context creation).
@@ -94,7 +126,7 @@ class PluginLifecycleManager(
         pluginLocks.value[pkg]?.let { return it }
         val newMutex = Mutex()
         pluginLocks.update { map ->
-            if (map.containsKey(pkg)) map else map.put(pkg, newMutex)
+            if (map.containsKey(pkg)) map else map.putting(pkg, newMutex)
         }
         return pluginLocks.value.getValue(pkg)
     }
@@ -281,7 +313,12 @@ class PluginLifecycleManager(
                 _pluginLoadingSteps.update { it + (pkg to "Loading classes...") }
                 val settings = loadPluginSettings(pkg)
                 val loadAttempt = try {
-                    PluginLoader.loadPlugin(jarToLoad, settings.settings, forceReload = forceReload)
+                    PluginLoader.loadPlugin(
+                        jarPath = jarToLoad,
+                        settings = settings.settings,
+                        forceReload = forceReload,
+                        installPath = plugin.installPath
+                    )
                 } catch (t: Throwable) {
                     Result.failure(Exception("Fatal error loading plugin classes", t))
                 }
@@ -498,7 +535,7 @@ class PluginLifecycleManager(
         }
         val blockedJobs = (directJobs + indirectJobs).distinctBy { it.id }
         if (blockedJobs.isNotEmpty()) {
-            val settings = settingsRepository.loadSettings()
+            val settings = settingsRepository.settings.value
             if (settings.extensions.pluginUnplugBehavior == PluginUnplugBehavior.Block) {
                 val msg =
                     "Cannot proceed: ${blockedJobs.size} jobs are still running for plugins: ${pkgs.joinToString()}"
@@ -529,8 +566,18 @@ class PluginLifecycleManager(
         }
     }
 
+    private fun settingAad(pkg: String, key: String): String = "plugin-setting:$pkg:$key"
+
     fun loadPluginSettings(pkg: String): PluginSettingsStore {
-        // Return from cache if available
+        // Fast path for already-cached decrypted settings.
+        _pluginSettingsState.value[pkg]?.let { return it }
+
+        return PluginSettingsLocks.withLock(pkg) {
+            loadPluginSettingsLocked(pkg)
+        }
+    }
+
+    private fun loadPluginSettingsLocked(pkg: String): PluginSettingsStore {
         _pluginSettingsState.value[pkg]?.let { return it }
 
         val plugin = registry.getPlugin(pkg) ?: return PluginSettingsStore()
@@ -548,23 +595,37 @@ class PluginLifecycleManager(
         }
 
         val manifest = getManifest(pkg)
+        val decryptedSettings = LinkedHashMap<String, JsonElement>(store.settings.size)
 
-        val decryptedSettings = store.settings.mapValues { (key, value) ->
+        for ((key, value) in store.settings) {
             val isSecret = manifest?.settings?.get(key)?.secret == true
-            if (isSecret && value is kotlinx.serialization.json.JsonPrimitive && value.isString) {
-                val content = value.content
-                if (content.startsWith("ENC[") && content.endsWith("]")) {
-                    val encryptedPart = content.substring(4, content.length - 1)
-                    kotlinx.serialization.json.JsonPrimitive(
-                        org.wip.plugintoolkit.core.utils.SecureStorage.decrypt(
-                            encryptedPart
-                        )
-                    )
-                } else {
-                    value
+            if (isSecret && value is JsonPrimitive && value.isString) {
+                val raw = value.content
+                when {
+                    raw.startsWith(ENC_JSON_PREFIX) && raw.endsWith(ENC_SUFFIX) -> {
+                        val encryptedPart = raw.substring(ENC_JSON_PREFIX.length, raw.length - ENC_SUFFIX.length)
+                        try {
+                            val decryptedJson = SecureStorage.decrypt(encryptedPart, aad = settingAad(pkg, key))
+                            decryptedSettings[key] = json.parseToJsonElement(decryptedJson)
+                        } catch (e: Exception) {
+                            Logger.e(e) { "Failed to decrypt JSON secret setting '$key' for plugin '$pkg'; omitting entry" }
+                        }
+                    }
+                    raw.startsWith(ENC_PREFIX) && raw.endsWith(ENC_SUFFIX) -> {
+                        val encryptedPart = raw.substring(ENC_PREFIX.length, raw.length - ENC_SUFFIX.length)
+                        try {
+                            val decrypted = SecureStorage.decrypt(encryptedPart, aad = settingAad(pkg, key))
+                            decryptedSettings[key] = JsonPrimitive(decrypted)
+                        } catch (e: Exception) {
+                            Logger.e(e) { "Failed to decrypt secret setting '$key' for plugin '$pkg'; omitting entry" }
+                        }
+                    }
+                    else -> {
+                        decryptedSettings[key] = value
+                    }
                 }
             } else {
-                value
+                decryptedSettings[key] = value
             }
         }
 
@@ -574,27 +635,43 @@ class PluginLifecycleManager(
     }
 
     fun savePluginSettings(pkg: String, store: PluginSettingsStore) {
+        PluginSettingsLocks.withLock(pkg) {
+            savePluginSettingsLocked(pkg, store)
+        }
+    }
+
+    private fun savePluginSettingsLocked(pkg: String, store: PluginSettingsStore) {
         val plugin = registry.getPlugin(pkg) ?: return
         val settingsFile = "${plugin.installPath}/settings.json"
 
         val manifest = getManifest(pkg)
         val encryptedSettings = store.settings.mapValues { (key, value) ->
             val isSecret = manifest?.settings?.get(key)?.secret == true
-            if (isSecret && value is kotlinx.serialization.json.JsonPrimitive && value.isString) {
-                val encrypted = org.wip.plugintoolkit.core.utils.SecureStorage.encrypt(value.content)
-                kotlinx.serialization.json.JsonPrimitive("ENC[$encrypted]")
-            } else {
+            if (!isSecret || value is JsonNull) {
                 value
+            } else if (value is JsonPrimitive && value.isString) {
+                val encrypted = SecureStorage.encrypt(value.content, aad = settingAad(pkg, key))
+                JsonPrimitive("$ENC_PREFIX$encrypted$ENC_SUFFIX")
+            } else {
+                val serializedValue = json.encodeToString(JsonElement.serializer(), value)
+                val encrypted = SecureStorage.encrypt(serializedValue, aad = settingAad(pkg, key))
+                JsonPrimitive("$ENC_JSON_PREFIX$encrypted$ENC_SUFFIX")
             }
         }
         val storeToSave = store.copy(settings = encryptedSettings)
+        val serializedStore = json.encodeToString(storeToSave)
 
         try {
-            fileSystem.writeFile(settingsFile, json.encodeToString(storeToSave))
-            // Update cache with the decrypted store
+            if (fileSystem is RealFileSystem) {
+                writeOwnerOnlyFileAtomically(settingsFile, serializedStore)
+            } else {
+                fileSystem.writeFile(settingsFile, serializedStore)
+            }
+            // Update cache only after persistence succeeds.
             _pluginSettingsState.update { it + (pkg to store) }
         } catch (t: Throwable) {
-            Logger.e(t) { "Failed to save settings for $pkg" }
+            Logger.e(t) { "Failed to save settings for $pkg at $settingsFile" }
+            throw t
         }
     }
 
@@ -617,13 +694,16 @@ class PluginLifecycleManager(
         newSettings: Map<String, JsonElement> = emptyMap(),
         keysToClear: Set<String> = emptySet()
     ) {
-        val currentStore = loadPluginSettings(pkg)
-        val patchedSettings = currentStore.settings.toMutableMap().apply {
-            keysToClear.forEach { remove(it) }
-            putAll(newSettings)
+        val updatedStore = PluginSettingsLocks.withLock(pkg) {
+            val currentStore = loadPluginSettingsLocked(pkg)
+            val patchedSettings = currentStore.settings.toMutableMap().apply {
+                keysToClear.forEach { remove(it) }
+                putAll(newSettings)
+            }
+            val nextStore = currentStore.copy(settings = patchedSettings)
+            savePluginSettingsLocked(pkg, nextStore)
+            nextStore
         }
-        val updatedStore = currentStore.copy(settings = patchedSettings)
-        savePluginSettings(pkg, updatedStore)
         refreshLocks(pkg, updatedStore)
     }
 
@@ -655,10 +735,12 @@ class PluginLifecycleManager(
 
         val tracker = ResourceUsageTracker()
         val trackedFs = TrackingPluginFileSystem(DefaultPluginFileSystem(installPath, jarFullPath), tracker)
-        val trackedCacheFs = TrackingPluginFileSystem(DefaultPluginFileSystem.createCacheOnly(installPath), tracker)
+        val trackedCacheFs = TrackingPluginFileSystem(DefaultPluginFileSystem.createCacheOnly(installPath, jarFullPath), tracker)
         val rawExecFs = executionFileSystem ?: DefaultExecutionFileSystem("${installPath}/temp_execution")
         val trackedExecFs = TrackingExecutionFileSystem(rawExecFs, tracker)
         val trackedHostFs = TrackingHostFileSystem(HostFileSystemImpl(allowedPaths, isDestructiveAllowed), tracker)
+        // Expose only a non-delegating HostFileSystem facade to plugins so they cannot cast or invoke grantAccess().
+        val restrictedHostFs = RestrictedHostFileSystem(trackedHostFs)
         val trackedNet = TrackedPluginNetworkClient(httpClient, tracker)
 
         val pluginLogger = jobManager.getPluginLogger(pkg, jobId)
@@ -732,7 +814,7 @@ class PluginLifecycleManager(
             fileSystem = trackedFs,
             cacheFileSystem = trackedCacheFs,
             executionFileSystem = trackedExecFs,
-            hostFileSystem = trackedHostFs,
+            hostFileSystem = restrictedHostFs,
             settings = mergedSettings,
             storage = DefaultPluginStorage(installPath, fileSystem),
             secrets = DefaultPluginSecretStorage(installPath, fileSystem),
@@ -761,7 +843,9 @@ class PluginLifecycleManager(
                 }
                 notificationService.notify(title, message, mappedType)
             }
-        )
+        ).apply {
+            dynamicHostFileSystem = trackedHostFs
+        }
     }
 
     fun getManifest(pkg: String): PluginManifest? {
@@ -827,6 +911,9 @@ class PluginLifecycleManager(
 
     internal companion object {
         private const val REQUIRED_ACTION_CONFIRM_SIGNATURE = "CONFIRM_SIGNATURE"
+        private const val ENC_PREFIX = "ENC["
+        private const val ENC_JSON_PREFIX = "ENC_JSON["
+        private const val ENC_SUFFIX = "]"
 
         internal fun parsePluginMigrationsJson(content: String, json: Json): List<PluginMigration> {
             val element = json.parseToJsonElement(content)
@@ -853,12 +940,12 @@ class PluginLifecycleManager(
             Logger.d { "refreshLocks: Plugin $pkg not loaded in PluginLoader, skipping locks refresh" }
             return emptyMap()
         }
-        val processor = entry.getProcessor().getOrNull() ?: run {
-            Logger.d { "refreshLocks: Plugin $pkg has no processor, skipping locks refresh" }
-            return emptyMap()
-        }
-        val context = createPluginContext(pkg, overriddenSettings = overriddenSettings)
         return try {
+            val processor = entry.getProcessor().getOrNull() ?: run {
+                Logger.d { "refreshLocks: Plugin $pkg has no processor, skipping locks refresh" }
+                return emptyMap()
+            }
+            val context = createPluginContext(pkg, overriddenSettings = overriddenSettings)
             Logger.d { "refreshLocks: Refreshing locks for plugin $pkg..." }
             val locks = processor.refreshLocks(context)
             Logger.d { "refreshLocks: Refreshed locks for $pkg: $locks" }
@@ -886,10 +973,10 @@ class PluginLifecycleManager(
 }
 
 /**
- * Concrete implementation of PluginSignalManager.
+ * Thread-safe concrete implementation of [PluginSignalManager].
  */
 class DefaultPluginSignalManager : PluginSignalManager {
-    private val signalHandlers = mutableListOf<suspend (PluginSignal) -> Unit>()
+    private val signalHandlers = CopyOnWriteArrayList<suspend (PluginSignal) -> Unit>()
 
     override fun onSignal(handler: suspend (PluginSignal) -> Unit) {
         signalHandlers.add(handler)
@@ -901,21 +988,21 @@ class DefaultPluginSignalManager : PluginSignalManager {
 }
 
 /**
- * Concrete implementation of PluginContext.
+ * Concrete implementation of [PluginContext].
  */
 class DefaultPluginContext(
     override val logger: PluginLogger,
     override val progress: ProgressReporter,
     override val fileSystem: PluginFileSystem,
     override val cacheFileSystem: PluginFileSystem,
-    override val executionFileSystem: org.wip.plugintoolkit.api.ExecutionFileSystem,
-    override val hostFileSystem: org.wip.plugintoolkit.api.HostFileSystem,
+    override val executionFileSystem: ExecutionFileSystem,
+    override val hostFileSystem: HostFileSystem,
     settings: Map<String, JsonElement>,
-    override val storage: org.wip.plugintoolkit.api.PluginStorage,
+    override val storage: PluginStorage,
     override val secrets: PluginSecretStorage = NoOpPluginSecretStorage,
     override val signals: PluginSignalManager = DefaultPluginSignalManager(),
     val tracker: ResourceUsageTracker = ResourceUsageTracker(),
-    override val networkClient: org.wip.plugintoolkit.api.PluginNetworkClient = org.wip.plugintoolkit.api.NoOpPluginNetworkClient,
+    override val networkClient: PluginNetworkClient = NoOpPluginNetworkClient,
     private val onRequiredActionChange: (String?) -> Unit = {},
     private val onUpdateSettings: (suspend (Map<String, JsonElement>) -> Unit)? = null,
     private val onClearSetting: (suspend (String) -> Unit)? = null,
@@ -923,7 +1010,9 @@ class DefaultPluginContext(
     private val onShowToast: ((String) -> Unit)? = null,
     private val onShowNotification: ((String, String, PluginNotificationType) -> Unit)? = null
 ) : PluginContext {
-    private val _settings = mutableMapOf<String, JsonElement>().apply { putAll(settings) }
+    internal var dynamicHostFileSystem: DynamicHostFileSystem? = null
+
+    private val _settings = ConcurrentHashMap<String, JsonElement>().apply { putAll(settings) }
     override val settings: Map<String, JsonElement>
         get() = _settings.toMap()
 
@@ -971,9 +1060,9 @@ class DefaultPluginContext(
 
     override fun watchProcess(pid: Long): ProcessWatcher {
         val watcher = LiveProcessWatcher(pid) { w ->
-            activeWatchers.update { list -> list.remove(w) }
+            activeWatchers.update { list -> list.removing(w) }
         }
-        activeWatchers.update { list -> list.add(watcher) }
+        activeWatchers.update { list -> list.adding(watcher) }
         return watcher
     }
 

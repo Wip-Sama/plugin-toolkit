@@ -2,6 +2,8 @@ package org.wip.plugintoolkit.features.plugin.logic
 
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.wip.plugintoolkit.api.DataType
 import org.wip.plugintoolkit.api.PluginInfo
@@ -130,8 +132,8 @@ class PluginSettingsSecurityTest {
 
         assertNotEquals(clearApiKey, savedApiKey, "API Key should be encrypted on disk")
         assertTrue(
-            savedApiKey.startsWith("ENC[dpapi:") || savedApiKey.startsWith("ENC[aes:"),
-            "API Key should have encryption prefix: $savedApiKey"
+            savedApiKey.startsWith("ENC[aes-gcm:"),
+            "API Key should use AES-GCM encryption prefix: $savedApiKey"
         )
         assertEquals(publicVal, savedPublic, "Public setting should NOT be encrypted")
 
@@ -146,7 +148,6 @@ class PluginSettingsSecurityTest {
 
     @Test
     fun testNonStringSecretSettings() = runTest {
-        // Test that if someone tries to mark a non-string as secret, it doesn't crash but also doesn't encrypt (as per current implementation)
         val fileSystem = FakeFileSystem()
         val persistence = FakeSettingsPersistence()
         val settingsRepo = SettingsRepository(persistence, backgroundScope)
@@ -168,6 +169,21 @@ class PluginSettingsSecurityTest {
                     description = "A secret number",
                     type = DataType.Primitive(PrimitiveType.INT),
                     secret = true
+                ),
+                "secretFlag" to SettingMetadata(
+                    description = "A secret boolean",
+                    type = DataType.Primitive(PrimitiveType.BOOLEAN),
+                    secret = true
+                ),
+                "secretObj" to SettingMetadata(
+                    description = "A secret object",
+                    type = DataType.Primitive(PrimitiveType.ANY),
+                    secret = true
+                ),
+                "secretArray" to SettingMetadata(
+                    description = "A secret array",
+                    type = DataType.Primitive(PrimitiveType.ANY),
+                    secret = true
                 )
             )
         )
@@ -182,19 +198,40 @@ class PluginSettingsSecurityTest {
             )
         )
 
+        val objValue = JsonObject(mapOf("token" to JsonPrimitive("nested-secret-xyz")))
+        val arrayValue = JsonArray(listOf(JsonPrimitive("item-a"), JsonPrimitive(7)))
         val store = PluginSettingsStore(
-            settings = mapOf("secretNumber" to JsonPrimitive(42))
+            settings = mapOf(
+                "secretNumber" to JsonPrimitive(42),
+                "secretFlag" to JsonPrimitive(true),
+                "secretObj" to objValue,
+                "secretArray" to arrayValue
+            )
         )
 
         lifecycleManager.savePluginSettings(pkg, store)
 
         val savedContent = fileSystem.readFile("$installPath/settings.json")
         assertNotNull(savedContent)
+        assertTrue(!savedContent.contains("nested-secret-xyz"), "Nested object secret plaintext must not appear on disk")
+        assertTrue(!savedContent.contains("item-a"), "Array secret plaintext must not appear on disk")
 
         val savedStore = json.decodeFromString<PluginSettingsStore>(savedContent)
-        val savedNumber = (savedStore.settings["secretNumber"] as JsonPrimitive).content
+        for (key in listOf("secretNumber", "secretFlag", "secretObj", "secretArray")) {
+            val raw = (savedStore.settings[key] as JsonPrimitive).content
+            assertTrue(
+                raw.startsWith("ENC_JSON[aes-gcm:") && raw.endsWith("]"),
+                "Secret '$key' must be encrypted with ENC_JSON[aes-gcm:...], got: $raw"
+            )
+        }
 
-        assertEquals("42", savedNumber, "Non-string settings are currently not encrypted even if marked secret")
+        // Load via a fresh PluginLifecycleManager to verify full decryption from disk
+        val reloadedManager = PluginLifecycleManager(registry, jobManager, settingsRepo, fileSystem)
+        val loadedStore = reloadedManager.loadPluginSettings(pkg)
+        assertEquals(JsonPrimitive(42), loadedStore.settings["secretNumber"])
+        assertEquals(JsonPrimitive(true), loadedStore.settings["secretFlag"])
+        assertEquals(objValue, loadedStore.settings["secretObj"])
+        assertEquals(arrayValue, loadedStore.settings["secretArray"])
     }
 
     @Test
@@ -252,7 +289,7 @@ class PluginSettingsSecurityTest {
 
         val diskStore = json.decodeFromString<PluginSettingsStore>(fileSystem.readFile("$installPath/settings.json")!!)
         val diskSecret = (diskStore.settings["apiKey"] as JsonPrimitive).content
-        assertTrue(diskSecret.startsWith("ENC[dpapi:") || diskSecret.startsWith("ENC[aes:"))
+        assertTrue(diskSecret.startsWith("ENC[aes-gcm:"))
 
         ctx.clearSetting("previewHours")
         val afterClearStore = lifecycleManager.pluginSettingsState.value[pkg]

@@ -409,6 +409,16 @@ private fun setFileReadOnlyBestEffort(file: File) {
     file.setReadOnly()
 }
 
+internal actual fun resolveCanonicalPath(path: String): String {
+    require(path.isNotBlank()) { "Path must not be blank" }
+    require(path.indexOf('\u0000') < 0) { "Path contains null byte" }
+    return try {
+        File(path).absoluteFile.canonicalPath
+    } catch (e: IOException) {
+        throw SecurityException("Failed to resolve canonical path for '$path'", e)
+    }
+}
+
 internal actual fun assertPathContainedIn(
     baseDir: String,
     candidatePath: String,

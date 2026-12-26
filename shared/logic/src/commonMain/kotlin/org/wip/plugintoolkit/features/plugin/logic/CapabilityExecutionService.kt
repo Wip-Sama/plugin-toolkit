@@ -218,7 +218,7 @@ class CapabilityExecutionService(
         pkg: String,
         capability: Capability,
         parameterValues: Map<String, String>
-    ) {
+    ) = PluginSettingsLocks.withLock(pkg) {
         val currentStore = pluginManager.loadPluginSettings(pkg)
         val newParams = mutableMapOf<String, JsonElement>()
         capability.parameters?.forEach { (name, meta) ->
@@ -234,50 +234,53 @@ class CapabilityExecutionService(
     /**
      * Clears saved default parameters for [capabilityName], or a single [key] if specified.
      */
-    fun clearCapabilityDefaults(pkg: String, capabilityName: String, key: String? = null) {
-        val currentStore = pluginManager.loadPluginSettings(pkg)
-        val updatedCapabilityParams = currentStore.capabilityParams.toMutableMap()
-        if (key == null) {
-            updatedCapabilityParams.remove(capabilityName)
-        } else {
-            val capMap = updatedCapabilityParams[capabilityName]?.toMutableMap() ?: return
-            capMap.remove(key)
-            if (capMap.isEmpty()) {
+    fun clearCapabilityDefaults(pkg: String, capabilityName: String, key: String? = null) =
+        PluginSettingsLocks.withLock(pkg) {
+            val currentStore = pluginManager.loadPluginSettings(pkg)
+            val updatedCapabilityParams = currentStore.capabilityParams.toMutableMap()
+            if (key == null) {
                 updatedCapabilityParams.remove(capabilityName)
             } else {
-                updatedCapabilityParams[capabilityName] = capMap
+                val capMap = updatedCapabilityParams[capabilityName]?.toMutableMap() ?: return@withLock
+                capMap.remove(key)
+                if (capMap.isEmpty()) {
+                    updatedCapabilityParams.remove(capabilityName)
+                } else {
+                    updatedCapabilityParams[capabilityName] = capMap
+                }
             }
+            pluginManager.savePluginSettings(pkg, currentStore.copy(capabilityParams = updatedCapabilityParams))
+            Logger.i { "CapabilityExecutionService: Cleared default parameters for '$pkg:$capabilityName' (key=${key ?: "ALL"})" }
         }
-        pluginManager.savePluginSettings(pkg, currentStore.copy(capabilityParams = updatedCapabilityParams))
-        Logger.i { "CapabilityExecutionService: Cleared default parameters for '$pkg:$capabilityName' (key=${key ?: "ALL"})" }
-    }
 
     /**
      * Merges global parameter defaults into the plugin's settings store.
      */
-    fun saveGlobalDefaults(pkg: String, defaults: Map<String, JsonElement>) {
-        val currentStore = pluginManager.loadPluginSettings(pkg)
-        val updatedGlobal = currentStore.globalParams + defaults
-        pluginManager.savePluginSettings(pkg, currentStore.copy(globalParams = updatedGlobal))
-        Logger.i { "CapabilityExecutionService: Updated ${defaults.size} global default(s) for '$pkg'" }
-    }
+    fun saveGlobalDefaults(pkg: String, defaults: Map<String, JsonElement>) =
+        PluginSettingsLocks.withLock(pkg) {
+            val currentStore = pluginManager.loadPluginSettings(pkg)
+            val updatedGlobal = currentStore.globalParams + defaults
+            pluginManager.savePluginSettings(pkg, currentStore.copy(globalParams = updatedGlobal))
+            Logger.i { "CapabilityExecutionService: Updated ${defaults.size} global default(s) for '$pkg'" }
+        }
 
     /**
      * Updates the user-configured max concurrent executions for [capabilityName], capped by the developer maximum.
      * Passing `null` or a value `<= 0` resets to the developer/unlimited default.
      */
-    fun setCapabilityMaxConcurrency(pkg: String, capabilityName: String, maxConcurrent: Int?) {
-        val currentStore = pluginManager.loadPluginSettings(pkg)
-        val updatedLimits = currentStore.capabilityMaxConcurrency.toMutableMap()
-        if (maxConcurrent == null || maxConcurrent <= 0) {
-            updatedLimits.remove(capabilityName)
-        } else {
-            val devMax = pluginManager.getManifest(pkg)?.capabilities
-                ?.find { it.name == capabilityName }?.maxConcurrentExecutions
-            val capped = if (devMax != null && devMax > 0) minOf(maxConcurrent, devMax) else maxConcurrent
-            updatedLimits[capabilityName] = capped
+    fun setCapabilityMaxConcurrency(pkg: String, capabilityName: String, maxConcurrent: Int?) =
+        PluginSettingsLocks.withLock(pkg) {
+            val currentStore = pluginManager.loadPluginSettings(pkg)
+            val updatedLimits = currentStore.capabilityMaxConcurrency.toMutableMap()
+            if (maxConcurrent == null || maxConcurrent <= 0) {
+                updatedLimits.remove(capabilityName)
+            } else {
+                val devMax = pluginManager.getManifest(pkg)?.capabilities
+                    ?.find { it.name == capabilityName }?.maxConcurrentExecutions
+                val capped = if (devMax != null && devMax > 0) minOf(maxConcurrent, devMax) else maxConcurrent
+                updatedLimits[capabilityName] = capped
+            }
+            pluginManager.savePluginSettings(pkg, currentStore.copy(capabilityMaxConcurrency = updatedLimits))
+            Logger.i { "CapabilityExecutionService: Set max concurrency for '$pkg:$capabilityName' to ${updatedLimits[capabilityName]}" }
         }
-        pluginManager.savePluginSettings(pkg, currentStore.copy(capabilityMaxConcurrency = updatedLimits))
-        Logger.i { "CapabilityExecutionService: Set max concurrency for '$pkg:$capabilityName' to ${updatedLimits[capabilityName]}" }
-    }
 }

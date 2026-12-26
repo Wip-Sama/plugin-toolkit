@@ -40,7 +40,7 @@ class ResourceUsageTracker {
             _networkBytesWritten.addAndGet(written)
         }
         if (throughputBytesPerSec != null && throughputBytesPerSec > 0L) {
-            _throughputSamples.update { it.add(throughputBytesPerSec) }
+            _throughputSamples.update { it.adding(throughputBytesPerSec) }
         }
     }
 

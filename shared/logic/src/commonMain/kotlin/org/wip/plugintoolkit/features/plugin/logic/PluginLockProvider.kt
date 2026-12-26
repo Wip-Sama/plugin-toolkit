@@ -19,7 +19,7 @@ class PluginLockProvider {
         pluginMutexes.value[pkg]?.let { return it }
         val newMutex = Mutex()
         pluginMutexes.update { map ->
-            if (map.containsKey(pkg)) map else map.put(pkg, newMutex)
+            if (map.containsKey(pkg)) map else map.putting(pkg, newMutex)
         }
         return pluginMutexes.value.getValue(pkg)
     }

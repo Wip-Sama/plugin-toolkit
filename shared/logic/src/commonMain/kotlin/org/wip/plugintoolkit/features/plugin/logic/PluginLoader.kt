@@ -7,7 +7,8 @@ expect object PluginLoader {
     fun loadPlugin(
         jarPath: String,
         settings: Map<String, JsonElement> = emptyMap(),
-        forceReload: Boolean = false
+        forceReload: Boolean = false,
+        installPath: String? = null
     ): Result<PluginEntry>
 
     fun registerPlugin(entry: PluginEntry, installPath: String? = null)

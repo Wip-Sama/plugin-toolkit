@@ -1,8 +1,11 @@
 package org.wip.plugintoolkit.features.plugin.logic
 
 import co.touchlab.kermit.Logger
+import kotlinx.atomicfu.atomic
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import org.wip.plugintoolkit.api.PluginAction
@@ -11,6 +14,7 @@ import org.wip.plugintoolkit.features.job.model.BackgroundJob
 import org.wip.plugintoolkit.features.job.model.JobType
 import org.wip.plugintoolkit.features.plugin.model.PluginLifecycleStatus
 import org.wip.plugintoolkit.features.plugin.utils.SettingsUtils
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Clock
 
 sealed interface LifecycleAction {
@@ -112,22 +116,94 @@ class PluginLifecycleCoordinator(
     private val scope: CoroutineScope
 ) {
 
-    private val pluginActors = java.util.concurrent.ConcurrentHashMap<String, Channel<LifecycleAction>>()
+    private data class PluginActor(
+        val channel: Channel<LifecycleAction>,
+        val job: Job
+    )
+
+    private val pluginActors = ConcurrentHashMap<String, PluginActor>()
+    private val actionJobSequence = atomic(0L)
+    private val isShutdown = atomic(false)
 
     private fun getActor(pkg: String): Channel<LifecycleAction> {
-        return pluginActors.getOrPut(pkg) {
+        if (isShutdown.value) {
+            throw CancellationException("PluginLifecycleCoordinator has been shut down")
+        }
+        val actor = pluginActors.computeIfAbsent(pkg) { key ->
             val channel = Channel<LifecycleAction>(Channel.UNLIMITED)
-            scope.launch {
-                for (action in channel) {
-                    try {
-                        processAction(action)
-                    } catch (t: Throwable) {
-                        Logger.e(t) { "Error processing LifecycleAction: $action" }
-                        completeActionExceptionally(action, t)
+            val job = scope.launch {
+                try {
+                    for (action in channel) {
+                        try {
+                            processAction(action)
+                        } catch (e: CancellationException) {
+                            completeActionCancelled(action, e)
+                            throw e
+                        } catch (t: Throwable) {
+                            Logger.e(t) { "Error processing LifecycleAction: $action" }
+                            completeActionExceptionally(action, t)
+                        }
                     }
+                } finally {
+                    val closeError = CancellationException("Plugin actor closed for $key")
+                    while (true) {
+                        val pending = channel.tryReceive().getOrNull() ?: break
+                        completeActionCancelled(pending, closeError)
+                    }
+                    pluginActors.remove(key)
                 }
             }
-            channel
+            PluginActor(channel = channel, job = job)
+        }
+        if (isShutdown.value) {
+            closeActor(pkg)
+            throw CancellationException("PluginLifecycleCoordinator has been shut down")
+        }
+        return actor.channel
+    }
+
+    /**
+     * Closes and removes the lifecycle actor for [pkg], cancelling any pending actions cleanly.
+     */
+    fun closeActor(pkg: String) {
+        val actor = pluginActors.remove(pkg) ?: return
+        actor.channel.close()
+        actor.job.cancel(CancellationException("Plugin actor closed for $pkg"))
+        Logger.d { "LifecycleCoordinator: Closed actor for plugin $pkg" }
+    }
+
+    /**
+     * Shuts down all plugin lifecycle actors and rejects subsequent lifecycle actions.
+     */
+    fun shutdown() {
+        if (!isShutdown.compareAndSet(expect = false, update = true)) return
+        val keys = pluginActors.keys.toList()
+        keys.forEach { closeActor(it) }
+        Logger.i { "LifecycleCoordinator: Shut down ${keys.size} plugin actor(s)" }
+    }
+
+    private fun completeActionCancelled(action: LifecycleAction, cause: CancellationException) {
+        try {
+            when (action) {
+                is LifecycleAction.LoadPlugin -> action.response.completeExceptionally(cause)
+                is LifecycleAction.SetEnabled -> action.response.completeExceptionally(cause)
+                is LifecycleAction.TriggerValidation -> action.response.completeExceptionally(cause)
+                is LifecycleAction.ValidatePlugin -> action.response.completeExceptionally(cause)
+                is LifecycleAction.OnJobCompleted -> action.response.completeExceptionally(cause)
+                is LifecycleAction.OnJobFailed -> action.response.completeExceptionally(cause)
+                is LifecycleAction.OnManualValidation -> action.response.completeExceptionally(cause)
+                is LifecycleAction.UnloadPlugin -> action.response.completeExceptionally(cause)
+                is LifecycleAction.ReloadPlugin -> action.response.completeExceptionally(cause)
+                is LifecycleAction.HandlePostInstall -> action.response.completeExceptionally(cause)
+                is LifecycleAction.HandlePostUpdate -> action.response.completeExceptionally(cause)
+                is LifecycleAction.EnqueueSetupJob -> action.response.completeExceptionally(cause)
+                is LifecycleAction.EnqueueUpdateJob -> action.response.completeExceptionally(cause)
+                is LifecycleAction.CheckAndResumeSetup -> action.response.completeExceptionally(cause)
+                is LifecycleAction.RerunSetup -> action.response.completeExceptionally(cause)
+                is LifecycleAction.RunAction -> action.response.completeExceptionally(cause)
+            }
+        } catch (e: Throwable) {
+            Logger.e(e) { "Failed to cancel deferred for action $action" }
         }
     }
 
@@ -139,18 +215,18 @@ class PluginLifecycleCoordinator(
                 is LifecycleAction.SetEnabled -> action.response.complete(Result.failure(error))
                 is LifecycleAction.TriggerValidation -> action.response.complete(Result.failure(error))
                 is LifecycleAction.ValidatePlugin -> action.response.complete(Result.failure(error))
-                is LifecycleAction.OnJobCompleted -> action.response.complete(Unit)
-                is LifecycleAction.OnJobFailed -> action.response.complete(Unit)
-                is LifecycleAction.OnManualValidation -> action.response.complete(Unit)
-                is LifecycleAction.UnloadPlugin -> action.response.complete(Unit)
-                is LifecycleAction.ReloadPlugin -> action.response.complete(Unit)
-                is LifecycleAction.HandlePostInstall -> action.response.complete(Unit)
-                is LifecycleAction.HandlePostUpdate -> action.response.complete(Unit)
-                is LifecycleAction.EnqueueSetupJob -> action.response.complete(Unit)
-                is LifecycleAction.EnqueueUpdateJob -> action.response.complete(Unit)
-                is LifecycleAction.CheckAndResumeSetup -> action.response.complete(Unit)
-                is LifecycleAction.RerunSetup -> action.response.complete(Unit)
-                is LifecycleAction.RunAction -> action.response.complete(Unit)
+                is LifecycleAction.OnJobCompleted -> action.response.completeExceptionally(error)
+                is LifecycleAction.OnJobFailed -> action.response.completeExceptionally(error)
+                is LifecycleAction.OnManualValidation -> action.response.completeExceptionally(error)
+                is LifecycleAction.UnloadPlugin -> action.response.completeExceptionally(error)
+                is LifecycleAction.ReloadPlugin -> action.response.completeExceptionally(error)
+                is LifecycleAction.HandlePostInstall -> action.response.completeExceptionally(error)
+                is LifecycleAction.HandlePostUpdate -> action.response.completeExceptionally(error)
+                is LifecycleAction.EnqueueSetupJob -> action.response.completeExceptionally(error)
+                is LifecycleAction.EnqueueUpdateJob -> action.response.completeExceptionally(error)
+                is LifecycleAction.CheckAndResumeSetup -> action.response.completeExceptionally(error)
+                is LifecycleAction.RerunSetup -> action.response.completeExceptionally(error)
+                is LifecycleAction.RunAction -> action.response.completeExceptionally(error)
             }
         } catch (e: Throwable) {
             Logger.e(e) { "Failed to complete deferred for action $action" }
@@ -294,6 +370,8 @@ class PluginLifecycleCoordinator(
                         if (lifecycleManager.loadedPlugins.value.contains(action.pkg)) {
                             try {
                                 lifecycleManager.unloadPlugin(action.pkg)
+                            } catch (e: CancellationException) {
+                                throw e
                             } catch (e: Exception) {
                                 Logger.e(e) { "Failed to unload plugin ${action.pkg} after settings were removed" }
                             }
@@ -324,6 +402,8 @@ class PluginLifecycleCoordinator(
                         if (plugin.isEnabled && lifecycleManager.loadedPlugins.value.contains(action.pkg)) {
                             try {
                                 lifecycleManager.reloadPlugin(action.pkg)
+                            } catch (e: CancellationException) {
+                                throw e
                             } catch (e: Exception) {
                                 Logger.e(e) { "Failed to reload plugin ${action.pkg} after settings update" }
                             }
@@ -360,6 +440,8 @@ class PluginLifecycleCoordinator(
                     }
                     try {
                         lifecycleManager.unloadPlugin(action.pkg)
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (t: Throwable) {
                         Logger.e(t) { "Error unloading plugin ${action.pkg} during setEnabled(false)" }
                     }
@@ -431,7 +513,7 @@ class PluginLifecycleCoordinator(
                         val job = BackgroundJob(
                             id = "action_${action.pkg}_${action.action.functionName}_${
                                 Clock.System.now().toEpochMilliseconds()
-                            }",
+                            }_${actionJobSequence.incrementAndGet()}",
                             name = "Action: ${action.action.name} (${plugin.name})",
                             type = JobType.PluginAction,
                             pluginId = action.pkg,

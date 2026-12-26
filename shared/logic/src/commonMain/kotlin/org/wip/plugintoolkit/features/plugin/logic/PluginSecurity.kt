@@ -4,6 +4,7 @@ import io.ktor.client.HttpClient
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.wip.plugintoolkit.core.utils.FileSystem
+import org.wip.plugintoolkit.core.utils.FileUtils
 
 /**
  * Cryptographic verification, path-containment validation, and trust-metadata utilities
@@ -155,6 +156,29 @@ internal object PluginPathValidation {
         }
         return stripped.trim().lowercase()
     }
+
+    /**
+     * Normalizes path separators and trims trailing slashes (preserving a lone root `/`).
+     */
+    fun normalizeManagedFolderPath(path: String): String {
+        val replaced = path.replace('\\', '/')
+        return if (replaced.length > 1) replaced.trimEnd('/') else replaced
+    }
+
+    /**
+     * Returns `true` strictly when [installPath] equals [folderPath] or lies beneath it on a `/`
+     * path segment boundary (case-insensitive on Windows), preventing sibling prefix collisions
+     * such as `/data/plugins` matching `/data/plugins_custom`.
+     */
+    fun isPathWithinManagedFolder(installPath: String, folderPath: String): Boolean {
+        val normalizedInstall = normalizeManagedFolderPath(installPath)
+        val normalizedFolder = normalizeManagedFolderPath(folderPath)
+        if (normalizedInstall.isEmpty() || normalizedFolder.isEmpty()) return false
+        val ignoreCase = FileUtils.isWindows
+        val prefix = if (normalizedFolder.endsWith("/")) normalizedFolder else "$normalizedFolder/"
+        return normalizedInstall.equals(normalizedFolder, ignoreCase = ignoreCase) ||
+            normalizedInstall.startsWith(prefix, ignoreCase = ignoreCase)
+    }
 }
 
 internal interface StreamingSha256Hasher {
@@ -172,6 +196,8 @@ internal data class ParsedHttpUrl(
     val host: String,
     val port: Int
 )
+
+internal expect fun resolveCanonicalPath(path: String): String
 
 internal expect fun assertPathContainedIn(
     baseDir: String,
