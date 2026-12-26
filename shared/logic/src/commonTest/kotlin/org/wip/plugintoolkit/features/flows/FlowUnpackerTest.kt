@@ -154,7 +154,7 @@ class FlowUnpackerTest {
         // The ID should be based on parent maximum ID + 1 (max of {1, 2, 3} + 1 = 4L)
         val copiedWorkNode = unpackedFlow.nodes.find { it.title == "Work" }
         assertNotNull(copiedWorkNode, "Copied work node should exist")
-        assertEquals(5L, copiedWorkNode!!.id, "Copied work node should be assigned ID 5")
+        assertEquals(5L, copiedWorkNode.id, "Copied work node should be assigned ID 5")
         assertEquals(
             Offset(300f, 50f),
             copiedWorkNode.position,
@@ -169,13 +169,13 @@ class FlowUnpackerTest {
 
         val conn1 = unpackedFlow.connections.find { it.sourceNodeId == 1L }
         assertNotNull(conn1, "Should find connection from source node 1")
-        assertEquals("src_out", conn1!!.sourcePortId)
+        assertEquals("src_out", conn1.sourcePortId)
         assertEquals(5L, conn1.targetNodeId)
         assertEquals("in_port", conn1.targetPortId)
 
         val conn2 = unpackedFlow.connections.find { it.targetNodeId == 3L }
         assertNotNull(conn2, "Should find connection to target node 3")
-        assertEquals(5L, conn2!!.sourceNodeId)
+        assertEquals(5L, conn2.sourceNodeId)
         assertEquals("out_port", conn2.sourcePortId)
         assertEquals("tgt_in", conn2.targetPortId)
     }

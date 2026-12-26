@@ -541,6 +541,7 @@ class JobWorkerFlowPauseResumeTest : JobWorkerFlowTestBase() {
 
             var capabilityResumedWithState: kotlinx.serialization.json.JsonElement? = null
             var isSecondCall = false
+            val signalHandlerRegistered = kotlinx.coroutines.CompletableDeferred<Unit>()
             val deferred1 = kotlinx.coroutines.CompletableDeferred<org.wip.plugintoolkit.api.ExecutionResult>()
             val deferred2 = kotlinx.coroutines.CompletableDeferred<org.wip.plugintoolkit.api.ExecutionResult>()
 
@@ -564,6 +565,7 @@ class JobWorkerFlowPauseResumeTest : JobWorkerFlowTestBase() {
                             )
                         }
                     }
+                    signalHandlerRegistered.complete(Unit)
                     deferred1.await()
                 }
             }
@@ -636,12 +638,15 @@ class JobWorkerFlowPauseResumeTest : JobWorkerFlowTestBase() {
             val jobWorker = JobWorker(1, jobManager, backgroundScope)
             jobWorker.start()
 
-            // Wait for job to start running
-            withTimeout(5000) {
-                while (true) {
-                    val activeJob = jobManager.jobs.value.find { it.id == job.id }
-                    if (activeJob?.status == org.wip.plugintoolkit.features.job.model.JobStatus.Running) break
-                    delay(10)
+            // Wait for job to start running and enter the capability with signal handler registered
+            withContext(Dispatchers.Default) {
+                withTimeout(5000) {
+                    while (true) {
+                        val activeJob = jobManager.jobs.value.find { it.id == job.id }
+                        if (activeJob?.status == org.wip.plugintoolkit.features.job.model.JobStatus.Running) break
+                        delay(10)
+                    }
+                    signalHandlerRegistered.await()
                 }
             }
 

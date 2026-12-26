@@ -827,10 +827,10 @@ data class Flow(
             val hasFloatingTarget = conn.floatingTarget != null
 
             if (hasValidSourcePort && conn.targetJunctionId != null && conn.targetJunctionId in currentJunctions) {
-                seedJunctions.add(conn.targetJunctionId!!)
+                seedJunctions.add(conn.targetJunctionId)
             }
             if ((hasValidTargetPort || hasFloatingTarget) && conn.sourceJunctionId != null && conn.sourceJunctionId in currentJunctions) {
-                seedJunctions.add(conn.sourceJunctionId!!)
+                seedJunctions.add(conn.sourceJunctionId)
             }
         }
 

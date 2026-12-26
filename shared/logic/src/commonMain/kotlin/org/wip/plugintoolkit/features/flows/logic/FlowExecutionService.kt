@@ -18,7 +18,6 @@ import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
 import org.wip.plugintoolkit.features.plugin.logic.PluginLoader
 import org.wip.plugintoolkit.features.plugin.utils.SettingsUtils
-import kotlin.time.Clock
 
 /**
  * Describes an externally supplied input parameter for a [Flow] (boundary input node or unconnected load/save node).
@@ -254,7 +253,7 @@ class FlowExecutionService(
             return Result.failure(error)
         }
 
-        val jobId = "flow-${flow.name.replace(" ", "_")}-${Clock.System.now().toEpochMilliseconds()}"
+        val jobId = JobManager.nextJobId("flow-${flow.name.replace(" ", "_")}")
         val params = coerceFlowParameters(flow, parameterValues)
 
         val job = BackgroundJob(

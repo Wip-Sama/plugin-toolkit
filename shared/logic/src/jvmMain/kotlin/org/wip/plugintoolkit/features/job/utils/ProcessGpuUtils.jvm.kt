@@ -32,6 +32,7 @@ internal interface NvmlLib : Library {
     fun nvmlDeviceGetGraphicsRunningProcesses(device: Pointer, infoCount: IntArray, infos: Array<NvmlProcessInfo>?): Int
 }
 
+@Suppress("EXPECT_ACTUAL_CLASSIFIERS_ARE_IN_BETA_WARNING")
 actual object ProcessGpuUtils {
 
     private const val WINDOWS_SYSTEM32_DIR = "System32"

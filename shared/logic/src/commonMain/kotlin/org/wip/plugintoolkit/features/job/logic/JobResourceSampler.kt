@@ -48,7 +48,7 @@ class JobResourceSampler(
 
     fun start(scope: CoroutineScope): Job {
         val interval = samplingIntervalMs.coerceAtLeast(100L).milliseconds
-        return scope.launch(Dispatchers.Default) {
+        return scope.launch(Dispatchers.IO) {
             while (isActive) {
                 delay(interval)
                 recordSnapshot()
@@ -78,23 +78,31 @@ class JobResourceSampler(
         val sysCpu = ProcessCpuUtils.getSystemCpuUsagePercent()
         val cores = ProcessCpuUtils.getAvailableProcessors()
 
+        var newPeakMemory: Long? = null
+        var newPeakVram: Long? = null
+        var newPeakCpu: Double? = null
+
         synchronized(lock) {
             if (totalRam > peakMemory) {
                 peakMemory = totalRam
-                manager.recordLivePeakMemory(jobId, peakMemory)
+                newPeakMemory = totalRam
             }
             if (procVram != null && procVram > peakVram) {
                 peakVram = procVram
-                manager.recordLivePeakVram(jobId, peakVram)
+                newPeakVram = procVram
             }
             if (procCpu != null) {
                 val currentPeak = peakProcessCpu
                 if (currentPeak == null || procCpu > currentPeak) {
                     peakProcessCpu = procCpu
-                    manager.recordLivePeakCpu(jobId, procCpu)
+                    newPeakCpu = procCpu
                 }
             }
         }
+
+        newPeakMemory?.let { manager.recordLivePeakMemory(jobId, it) }
+        newPeakVram?.let { manager.recordLivePeakVram(jobId, it) }
+        newPeakCpu?.let { manager.recordLivePeakCpu(jobId, it) }
 
         val sample = ResourceUsageSample(
             timestamp = now,

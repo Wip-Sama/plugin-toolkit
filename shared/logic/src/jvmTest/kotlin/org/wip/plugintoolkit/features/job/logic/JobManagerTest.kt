@@ -186,9 +186,10 @@ class JobManagerTest {
         }
 
         val logs = jobManager.jobLogs.value["job-lines"]
-        assertEquals(5, logs?.size)
-        assertTrue(logs?.first()?.endsWith("Message 6") == true)
-        assertTrue(logs?.last()?.endsWith("Message 10") == true)
+        assertNotNull(logs)
+        assertEquals(5, logs.size)
+        assertTrue(logs.first().endsWith("Message 6"))
+        assertTrue(logs.last().endsWith("Message 10"))
     }
 
     @Test
@@ -227,12 +228,13 @@ class JobManagerTest {
 
         jobManager.addJobLog("job-multi", "Line 5\nLine 6\nLine 7")
         val prunedLogs = jobManager.jobLogs.value["job-multi"]
-        assertEquals(5, prunedLogs?.size)
-        assertTrue(prunedLogs?.get(0)?.contains("Line 3") == true)
-        assertTrue(prunedLogs?.get(1)?.contains("Line 4") == true)
-        assertTrue(prunedLogs?.get(2)?.contains("Line 5") == true)
-        assertTrue(prunedLogs?.get(3)?.contains("Line 6") == true)
-        assertTrue(prunedLogs?.get(4)?.contains("Line 7") == true)
+        assertNotNull(prunedLogs)
+        assertEquals(5, prunedLogs.size)
+        assertTrue(prunedLogs[0].contains("Line 3"))
+        assertTrue(prunedLogs[1].contains("Line 4"))
+        assertTrue(prunedLogs[2].contains("Line 5"))
+        assertTrue(prunedLogs[3].contains("Line 6"))
+        assertTrue(prunedLogs[4].contains("Line 7"))
     }
 
     @Test

@@ -1,11 +1,6 @@
 package org.wip.plugintoolkit.features.job.logic
 
 import kotlinx.coroutines.yield
-import kotlinx.io.buffered
-import kotlinx.io.files.Path
-import kotlinx.io.files.SystemFileSystem
-import kotlinx.io.readString
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -69,20 +64,11 @@ class ForNodeExecutor : NodeExecutor {
     override suspend fun execute(context: NodeExecutionContext) {
         val subflowName = (context.getInputValue("subflow_name", "") as? String)?.trim().orEmpty()
         if (subflowName.isNotEmpty()) {
-            val subFlowFile = Path(
-                "${context.appDataDir}/flows/${
-                    subflowName.replace(
-                        Regex("[\\\\/:*?\"<>|]"),
-                        "_"
-                    )
-                }.json"
+            val subFlow = loadFlowDefinition(
+                appDataDir = context.appDataDir,
+                flowName = subflowName,
+                missingErrorPrefix = "Subflow file not found"
             )
-            if (!SystemFileSystem.exists(subFlowFile)) {
-                throw Exception("Subflow file not found: $subflowName")
-            }
-            val subFlowContent = SystemFileSystem.source(subFlowFile).buffered().use { it.readString() }
-            val subFlow = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-                .decodeFromString<Flow>(subFlowContent)
 
             val start = (context.getInputValue("start", 0) as? Number)?.toInt() ?: 0
             val end = (context.getInputValue("end", 10) as? Number)?.toInt() ?: 10
@@ -285,20 +271,11 @@ class WhileNodeExecutor : NodeExecutor {
     override suspend fun execute(context: NodeExecutionContext) {
         val subflowName = (context.getInputValue("subflow_name", "") as? String)?.trim().orEmpty()
         if (subflowName.isNotEmpty()) {
-            val subFlowFile = Path(
-                "${context.appDataDir}/flows/${
-                    subflowName.replace(
-                        Regex("[\\\\/:*?\"<>|]"),
-                        "_"
-                    )
-                }.json"
+            val subFlow = loadFlowDefinition(
+                appDataDir = context.appDataDir,
+                flowName = subflowName,
+                missingErrorPrefix = "Subflow file not found"
             )
-            if (!SystemFileSystem.exists(subFlowFile)) {
-                throw Exception("Subflow file not found: $subflowName")
-            }
-            val subFlowContent = SystemFileSystem.source(subFlowFile).buffered().use { it.readString() }
-            val subFlow = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-                .decodeFromString<Flow>(subFlowContent)
 
             var condition = when (val conditionVal = context.getInputValue("condition", true)) {
                 is Boolean -> conditionVal

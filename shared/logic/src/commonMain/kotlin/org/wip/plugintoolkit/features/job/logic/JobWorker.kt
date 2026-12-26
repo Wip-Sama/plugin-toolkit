@@ -3,7 +3,11 @@ package org.wip.plugintoolkit.features.job.logic
 import co.touchlab.kermit.Logger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
@@ -18,7 +22,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonPrimitive
 import org.koin.core.component.KoinComponent
-
 import org.koin.core.component.get
 import org.koin.core.component.inject
 import org.wip.plugintoolkit.api.ExecutionResult
@@ -37,10 +40,10 @@ import org.wip.plugintoolkit.features.plugin.logic.PluginLoader
 import org.wip.plugintoolkit.features.plugin.logic.PluginManager
 import org.wip.plugintoolkit.features.settings.logic.SettingsPersistence
 import org.wip.plugintoolkit.features.settings.logic.SettingsRepository
-import kotlin.concurrent.Volatile
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.milliseconds
-import org.wip.plugintoolkit.features.job.utils.ProcessMemoryUtils
 
 
 class JobWorker(
@@ -52,12 +55,18 @@ class JobWorker(
     private val lifecycleCoordinator: PluginLifecycleCoordinator by inject()
     private val settingsRepository: SettingsRepository by inject()
     private val notificationService: NotificationService by inject()
-    private var isWorkerActive = true
-    @Volatile
-    var isExecutingJob: Boolean = false
-        private set
-    private val workerJob = SupervisorJob(scope.coroutineContext[kotlinx.coroutines.Job])
+    private val isWorkerActive = AtomicBoolean(true)
+    private val hardStopped = AtomicBoolean(false)
+    private val started = AtomicBoolean(false)
+    private val executing = AtomicBoolean(false)
+    val isExecutingJob: Boolean
+        get() = executing.get()
+    private val stateLock = Any()
+    private var waitingJob: Job? = null
+    private val workerJob = SupervisorJob(scope.coroutineContext[Job])
     private val workerScope = scope + workerJob
+    internal val lifecycleJob: Job
+        get() = workerJob
 
     private val executorRegistry: SystemNodeExecutorRegistry by lazy {
         try {
@@ -68,55 +77,117 @@ class JobWorker(
     }
 
     fun start() {
+        if (!started.compareAndSet(false, true)) return
         workerScope.launch {
-            while (isWorkerActive && coroutineContext.isActive) {
-                try {
-                    Logger.d { "Worker $workerId: Waiting for next job..." }
-                    val next = manager.waitForNextJob()
-                    Logger.d { "Worker $workerId: Picked up job ${next.id} (${next.name})" }
-
-                    // Link this execution to the manager for cancellation support
-                    val jobExecution = launch {
-                        isExecutingJob = true
-                        try {
-                            executeJob(next)
-                        } finally {
-                            isExecutingJob = false
-                            Logger.d { "Worker $workerId: Finished job ${next.id}" }
-                            manager.unregisterJobHandle(next.id)
-                        }
-                    }
-
+            try {
+                while (isWorkerActive.get() && coroutineContext.isActive) {
                     try {
-                        jobExecution.join()
-                    } catch (e: Exception) {
-                        if (e is CancellationException) {
-                            Logger.i { "Worker $workerId: Loop coroutine cancelled while joining job execution" }
-                            jobExecution.cancelAndJoin()
-                            throw e
-                        }
-                        Logger.e(e) { "Worker $workerId: Error during job coordination" }
-                        jobExecution.cancelAndJoin()
-                    }
+                        Logger.d { "Worker $workerId: Waiting for next job..." }
+                        val claimedRef = AtomicReference<BackgroundJob?>(null)
+                        var waitDeferred: Deferred<BackgroundJob>? = null
+                        val next: BackgroundJob = try {
+                            val deferred = synchronized(stateLock) {
+                                if (!isWorkerActive.get()) {
+                                    null
+                                } else {
+                                    workerScope.async(start = CoroutineStart.LAZY) {
+                                        manager.waitForNextJob(
+                                            shouldClaim = { isWorkerActive.get() && !hardStopped.get() },
+                                            onClaimed = { claimed -> claimedRef.set(claimed) }
+                                        )
+                                    }.also { waitingJob = it }
+                                }
+                            } ?: break
+                            waitDeferred = deferred
 
-                } catch (e: CancellationException) {
-                    Logger.i { "Worker $workerId: Loop received cancellation" }
-                    if (!isWorkerActive || !isActive) {
-                        Logger.i { "Worker $workerId: Stopping loop" }
-                        break
+                            try {
+                                deferred.await()
+                            } finally {
+                                synchronized(stateLock) {
+                                    if (waitingJob === deferred) {
+                                        waitingJob = null
+                                    }
+                                }
+                            }
+                        } catch (e: CancellationException) {
+                            // Join the wait coroutine before inspecting claimedRef so an in-flight CAS claim
+                            // inside waitForNextJob() cannot complete after we check claimedRef and strand a job.
+                            waitDeferred?.let { deferred ->
+                                withContext(NonCancellable) {
+                                    deferred.join()
+                                }
+                            }
+                            val rescued = claimedRef.get()
+                            if (rescued != null && !hardStopped.get() && workerJob.isActive) {
+                                Logger.i { "Worker $workerId: Finishing job ${rescued.id} claimed concurrently with graceful stop" }
+                                rescued
+                            } else if (rescued != null) {
+                                manager.requeueIfRunning(rescued.id)
+                                throw e
+                            } else if (!isWorkerActive.get() || !isActive) {
+                                Logger.i { "Worker $workerId: Stopping loop" }
+                                break
+                            } else {
+                                throw e
+                            }
+                        }
+
+                        Logger.d { "Worker $workerId: Picked up job ${next.id} (${next.name})" }
+
+                        // Mark executing before launching so stopGracefully() cannot cancel between claim and execute.
+                        executing.set(true)
+                        val jobExecution = try {
+                            launch {
+                                try {
+                                    executeJob(next)
+                                } finally {
+                                    executing.set(false)
+                                    Logger.d { "Worker $workerId: Finished job ${next.id}" }
+                                    withContext(NonCancellable) {
+                                        manager.unregisterJobHandle(next.id)
+                                    }
+                                }
+                            }
+                        } catch (t: Throwable) {
+                            executing.set(false)
+                            throw t
+                        }
+
+                        try {
+                            jobExecution.join()
+                        } catch (e: Exception) {
+                            if (e is CancellationException) {
+                                Logger.i { "Worker $workerId: Loop coroutine cancelled while joining job execution" }
+                                withContext(NonCancellable) {
+                                    jobExecution.cancelAndJoin()
+                                }
+                                throw e
+                            }
+                            Logger.e(e) { "Worker $workerId: Error during job coordination" }
+                            jobExecution.cancelAndJoin()
+                        }
+
+                    } catch (e: CancellationException) {
+                        Logger.i { "Worker $workerId: Loop received cancellation" }
+                        if (!isWorkerActive.get() || !isActive) {
+                            Logger.i { "Worker $workerId: Stopping loop" }
+                            break
+                        }
+                    } catch (e: Exception) {
+                        Logger.e(e) { "Worker $workerId encountered error in loop" }
+                        // Cooling-off period on error
+                        delay(1000.milliseconds)
                     }
-                } catch (e: Exception) {
-                    Logger.e(e) { "Worker $workerId encountered error in loop" }
-                    // Cooling-off period on error
-                    delay(1000.milliseconds)
                 }
+            } finally {
+                workerJob.complete()
             }
         }
     }
 
     private suspend fun executeJob(job: BackgroundJob) {
         val latestJob = manager.jobs.value.find { it.id == job.id }
-        if (latestJob == null || latestJob.status != JobStatus.Running) {
+        if (latestJob == null || latestJob.status != JobStatus.Running || manager.isJobFinalizing(job.id)) {
             Logger.w { "Worker $workerId: Job ${job.name} (${job.id}) is not in Running state, aborting" }
             return
         }
@@ -132,7 +203,6 @@ class JobWorker(
                 JobType.PluginAction -> executePluginActionJob(job)
                 JobType.PluginInstallation -> executeInstallationJob(job)
                 JobType.Flow -> executeFlowJob(job)
-                else -> throw Exception("Unsupported job type: ${job.type}")
             }
         } catch (e: PauseFlowException) {
             manager.tryPauseJob(job.id, e.resumeState)
@@ -162,16 +232,20 @@ class JobWorker(
                         scratchDiskManager.deleteJobSandbox(job.id, job.scratchDir)
                     } catch (e: Exception) {
                         Logger.w(e) { "Worker $workerId: Failed to delete sandbox dir $sandboxDir. Registering for deferred cleanup." }
-                        try {
-                            val cleanupManager: SandboxCleanupManager by inject()
-                            cleanupManager.registerFailedDeletion(sandboxDir)
-                        } catch (_: Exception) {}
+                        withContext(NonCancellable) {
+                            try {
+                                val cleanupManager: SandboxCleanupManager by inject()
+                                cleanupManager.registerFailedDeletion(sandboxDir)
+                            } catch (regErr: Exception) {
+                                Logger.w(regErr) { "Worker $workerId: Failed to register deferred sandbox cleanup for $sandboxDir" }
+                            }
+                        }
                     }
                 } else {
                     Logger.w { "Worker $workerId: Skipping sandbox cleanup for invalid job id '${job.id}'" }
                 }
             } else {
-                Logger.i { "Worker $workerId: Preserving sandbox directory for job ${job.id} (status: ${currentJob?.status})" }
+                Logger.i { "Worker $workerId: Preserving sandbox directory for job ${job.id} (status: ${currentJob.status})" }
             }
         }
     }
@@ -276,12 +350,12 @@ class JobWorker(
 
                     val processResult = try {
                         if (timeout == -1L) {
-                            withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            withContext(Dispatchers.IO) {
                                 processor.process(request, context)
                             }
                         } else {
                             withTimeout(timeout.milliseconds) {
-                                withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                withContext(Dispatchers.IO) {
                                     processor.process(request, context)
                                 }
                             }
@@ -349,6 +423,9 @@ class JobWorker(
                     throw e
                 }
             }
+            if (lastError is TimeoutCancellationException) {
+                throw lastError
+            }
             throw Exception(lastError?.message ?: "Execution failed", lastError)
         }
 
@@ -389,7 +466,7 @@ class JobWorker(
         when (result) {
             is ExecutionResult.Success -> {
                 val response = result.response
-                if (!outputFile.isNullOrBlank() && response.result != null) {
+                if (!outputFile.isNullOrBlank()) {
                     try {
                         val savedPath = FlowFilePathSecurity.writeValidatedOutputFile(
                             outputFilePath = outputFile,
@@ -408,7 +485,7 @@ class JobWorker(
                     }
                 }
 
-                manager.tryCompleteJob(job.id, response.result?.toString())
+                manager.tryCompleteJob(job.id, response.result.toString())
                 lifecycleCoordinator.onLifecycleJobCompleted(job)
             }
 
@@ -795,14 +872,19 @@ class JobWorker(
     }
 
     fun stopGracefully() {
-        isWorkerActive = false
-        if (!isExecutingJob) {
-            workerJob.cancel()
+        isWorkerActive.set(false)
+        val jobToCancel = synchronized(stateLock) {
+            if (!executing.get()) waitingJob else null
+        }
+        jobToCancel?.cancel()
+        if (started.compareAndSet(false, true)) {
+            workerJob.complete()
         }
     }
 
     fun stop() {
-        isWorkerActive = false
+        isWorkerActive.set(false)
+        hardStopped.set(true)
         workerJob.cancel()
     }
 }

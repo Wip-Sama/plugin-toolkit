@@ -1,19 +1,26 @@
 package org.wip.plugintoolkit.features.job.logic
 
 import co.touchlab.kermit.Logger
+import kotlinx.atomicfu.atomic
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.json.Json
@@ -78,6 +85,9 @@ class JobManager(
 
     private val workersMutex = Mutex()
     private val workers = mutableListOf<JobWorker>()
+    private val retiringWorkers = mutableListOf<JobWorker>()
+    private val isStopped = atomic(false)
+    private val managerLifecycleJob: Job
 
     // Channel to signal workers that a new job is available.
     // CONFLATED means if multiple jobs are added rapidly, we wake up at least one worker.
@@ -97,8 +107,11 @@ class JobManager(
     private val activeJobPeakVram = ConcurrentHashMap<String, Long>()
     private val activeJobPeakCpu = ConcurrentHashMap<String, Double>()
     private val activeJobResourceTimeline = ConcurrentHashMap<String, CopyOnWriteArrayList<ResourceUsageSample>>()
+    private val finalizingJobIds = ConcurrentHashMap.newKeySet<String>()
     private val flowConcurrencyLimits = ConcurrentHashMap<String, Int>()
     private val capabilityConcurrencyLimits = ConcurrentHashMap<Pair<String, String>, Int>()
+
+    internal fun isJobFinalizing(jobId: String): Boolean = jobId in finalizingJobIds
 
     fun setFlowMaxConcurrent(flowName: String, maxConcurrent: Int?) {
         if (maxConcurrent != null && maxConcurrent > 0) {
@@ -212,7 +225,7 @@ class JobManager(
         activeJobResourceTimeline[jobId]?.toList() ?: emptyList()
 
     init {
-        scope.launch {
+        managerLifecycleJob = scope.launch {
             try {
                 val savedJobs = jobRepository.loadJobs()
                 val (activeSaved, endedSaved) = savedJobs.partition {
@@ -262,6 +275,8 @@ class JobManager(
 
     private suspend fun adjustWorkers(targetCount: Int) {
         workersMutex.withLock {
+            if (isStopped.value) return
+            retiringWorkers.removeAll { it.lifecycleJob.isCompleted }
             if (targetCount > workers.size) {
                 for (i in workers.size until targetCount) {
                     val worker = JobWorker(i, this, scope)
@@ -274,29 +289,43 @@ class JobManager(
                 repeat(excessCount) {
                     workers.removeAt(workers.lastIndex)
                 }
-                excessWorkers.forEach { it.stopGracefully() }
+                excessWorkers.forEach {
+                    it.stopGracefully()
+                    if (!it.lifecycleJob.isCompleted) {
+                        retiringWorkers.add(it)
+                    }
+                }
             }
         }
     }
 
     fun enqueueJob(job: BackgroundJob) {
         // Remove previous ended jobs of the same ID or capability/flow that should not be saved in history
-        val jobsToRemove = _endedJobs.value.filter {
-            it.id == job.id || (
-                it.pluginId == job.pluginId &&
-                it.capabilityName == job.capabilityName &&
-                !it.keepResult
-            )
-        }
-        if (jobsToRemove.isNotEmpty()) {
-            val idsToRemove = jobsToRemove.map { it.id }.toSet()
-            _endedJobs.update { currentList ->
-                currentList.filterNot { it.id in idsToRemove }
+        var idsToRemove: Set<String> = emptySet()
+        _endedJobs.update { currentList ->
+            idsToRemove = emptySet()
+            val jobsToRemove = currentList.filter {
+                it.id == job.id || (
+                    it.pluginId == job.pluginId &&
+                    it.capabilityName == job.capabilityName &&
+                    !it.keepResult
+                )
             }
+            if (jobsToRemove.isNotEmpty()) {
+                val ids = jobsToRemove.map { it.id }.toSet()
+                idsToRemove = ids
+                currentList.filterNot { it.id in ids }
+            } else {
+                currentList
+            }
+        }
+        if (idsToRemove.isNotEmpty()) {
             _jobLogs.update { currentLogs ->
                 currentLogs.filterKeys { it !in idsToRemove }
             }
+            idsToRemove.forEach { clearJobMetrics(it) }
         }
+        clearJobMetrics(job.id)
 
         _jobs.update { currentList ->
             val filtered = currentList.filterNot {
@@ -372,84 +401,107 @@ class JobManager(
         )
     }
 
-    suspend fun cancelJob(jobId: String, force: Boolean = false) {
-        var jobName = ""
-        var cancelled = false
-        _jobs.update { currentList ->
-            val job = currentList.find { it.id == jobId } ?: return@update currentList
-            jobName = job.name
-            if (job.status == JobStatus.Running || job.status == JobStatus.Queued || job.status == JobStatus.Paused || job.status == JobStatus.PauseRequested) {
-                cancelled = true
-                val completedAt = Clock.System.now()
-                val startedAt = job.startedAt ?: job.enqueuedAt
-                val currentMem = MemoryUtils.getCurrentMemoryUsageBytes() + ProcessMemoryUtils.getAllDescendantsMemoryBytes()
-                lastLoggedProgress.remove(jobId)
-
-                val metrics = createExecutionMetrics(jobId, startedAt, completedAt, currentMem)
-
-                currentList.map {
-                    if (it.id == jobId) it.copy(
-                        status = JobStatus.Cancelled,
-                        completedAt = completedAt,
-                        executionMetrics = metrics
-                    ) else it
-                }
+    private fun appendEndedJob(finishedJob: BackgroundJob) {
+        var evictedIds: List<String> = emptyList()
+        _endedJobs.update { currentEnded ->
+            evictedIds = emptyList()
+            val combined = listOf(finishedJob) + currentEnded.filterNot { it.id == finishedJob.id }
+            if (combined.size > maxEndedJobs) {
+                evictedIds = combined.drop(maxEndedJobs).map { it.id }
+                combined.take(maxEndedJobs)
             } else {
-                currentList
+                combined
             }
+        }
+        evictedIds.forEach { clearJobMetrics(it) }
+    }
+
+    suspend fun cancelJob(jobId: String, force: Boolean = false) {
+        if (!finalizingJobIds.add(jobId)) return
+        var cancelledJob: BackgroundJob? = null
+        try {
+            val candidate = _jobs.value.find { it.id == jobId }
+            if (candidate == null || (
+                    candidate.status != JobStatus.Running &&
+                    candidate.status != JobStatus.Queued &&
+                    candidate.status != JobStatus.Paused &&
+                    candidate.status != JobStatus.PauseRequested
+                )
+            ) {
+                return
+            }
+            cancelledJob = candidate
+            val completedAt = Clock.System.now()
+            val startedAt = candidate.startedAt ?: candidate.enqueuedAt
+
+            try {
+                lastLoggedProgress.remove(jobId)
+                val currentMem = MemoryUtils.getCurrentMemoryUsageBytes() + ProcessMemoryUtils.getAllDescendantsMemoryBytes()
+                val metrics = createExecutionMetrics(jobId, startedAt, completedAt, currentMem)
+                val finishedJob = candidate.copy(
+                    status = JobStatus.Cancelled,
+                    completedAt = completedAt,
+                    executionMetrics = metrics
+                )
+                // Publish to _endedJobs before removing from _jobs so concurrent lookups never observe a null gap.
+                appendEndedJob(finishedJob)
+                _jobs.update { currentList -> currentList.filterNot { it.id == jobId } }
+            } finally {
+                withContext(NonCancellable) {
+                    val handleToCancel = handlesMutex.withLock {
+                        activeJobHandles.remove(jobId)
+                    }
+                    handleToCancel?.cancel(force = force)
+                }
+            }
+        } finally {
+            finalizingJobIds.remove(jobId)
         }
 
-        if (cancelled) {
-            handlesMutex.withLock {
-                activeJobHandles.remove(jobId)?.cancel(force = force)
-            }
-            val finishedJob = _jobs.value.find { it.id == jobId }
-            if (finishedJob != null) {
-                _jobs.update { it.filterNot { k -> k.id == jobId } }
-                _endedJobs.update { (listOf(finishedJob) + it).take(maxEndedJobs) }
-            }
-            addHistoryEntryInternal(jobId, jobName, "Cancelled")
-            Logger.i { "Job $jobId ($jobName) cancelled (force=$force)" }
-            // Wake up any workers waiting for jobs in case this was the only job they were waiting for
-            // or in case we want to re-evaluate the queue immediately.
-            jobSignal.trySend(Unit)
-        }
+        addHistoryEntryInternal(jobId, cancelledJob.name, "Cancelled")
+        Logger.i { "Job $jobId (${cancelledJob.name}) cancelled (force=$force)" }
+        // Wake up any workers waiting for jobs in case this was the only job they were waiting for
+        // or in case we want to re-evaluate the queue immediately.
+        jobSignal.trySend(Unit)
     }
 
     suspend fun pauseJob(jobId: String) {
-        var jobName = ""
-        var isQueued = false
-        var isRunning = false
+        var pausedQueuedJob: BackgroundJob? = null
+        var pauseRequestedJob: BackgroundJob? = null
         _jobs.update { currentList ->
+            pausedQueuedJob = null
+            pauseRequestedJob = null
+            if (jobId in finalizingJobIds) return@update currentList
             val job = currentList.find { it.id == jobId } ?: return@update currentList
-            jobName = job.name
             when (job.status) {
                 JobStatus.Queued -> {
-                    isQueued = true
-                    currentList.map { if (it.id == jobId) it.copy(status = JobStatus.Paused) else it }
+                    val updated = job.copy(status = JobStatus.Paused)
+                    pausedQueuedJob = updated
+                    currentList.map { if (it.id == jobId) updated else it }
                 }
                 JobStatus.Running -> {
-                    isRunning = true
-                    currentList.map { if (it.id == jobId) it.copy(status = JobStatus.PauseRequested) else it }
+                    val updated = job.copy(status = JobStatus.PauseRequested)
+                    pauseRequestedJob = updated
+                    currentList.map { if (it.id == jobId) updated else it }
                 }
                 else -> currentList
             }
         }
 
-        if (isQueued) {
-            addHistoryEntryInternal(jobId, jobName, "Paused")
-            Logger.i { "Job $jobId ($jobName) paused directly from queued state" }
-            val job = _jobs.value.find { it.id == jobId }
-            if (job != null) {
-                saveResumeState(job)
-            }
+        val queued = pausedQueuedJob
+        val running = pauseRequestedJob
+        if (queued != null) {
+            addHistoryEntryInternal(jobId, queued.name, "Paused")
+            Logger.i { "Job $jobId (${queued.name}) paused directly from queued state" }
+            saveResumeState(queued)
             jobSignal.trySend(Unit)
-        } else if (isRunning) {
-            handlesMutex.withLock {
-                activeJobHandles[jobId]?.pause()
+        } else if (running != null) {
+            val handleToPause = handlesMutex.withLock {
+                activeJobHandles[jobId]
             }
-            addHistoryEntryInternal(jobId, jobName, "Pause Requested")
-            Logger.i { "Job $jobId ($jobName) pause requested" }
+            handleToPause?.pause()
+            addHistoryEntryInternal(jobId, running.name, "Pause Requested")
+            Logger.i { "Job $jobId (${running.name}) pause requested" }
             jobSignal.trySend(Unit)
         }
     }
@@ -479,47 +531,56 @@ class JobManager(
     }
 
     suspend fun resumeJob(jobId: String) {
-        var resumed = false
-        var jobName = ""
-        _jobs.update { currentList ->
-            val job = currentList.find { it.id == jobId }
-            if (job != null) {
-                jobName = job.name
-                if (job.status == JobStatus.Paused || (job.status == JobStatus.Failed && job.resumeState != null)) {
-                    resumed = true
-                    currentList.map {
-                        if (it.id == jobId) it.copy(
-                            status = JobStatus.Queued,
-                            errorMessage = null,
-                            completedAt = null
-                        ) else it
-                    }
+        if (!finalizingJobIds.add(jobId)) return
+        var resumedJob: BackgroundJob? = null
+        try {
+            _jobs.update { currentList ->
+                resumedJob = null
+                val job = currentList.find { it.id == jobId }
+                if (job != null && (job.status == JobStatus.Paused || (job.status == JobStatus.Failed && job.resumeState != null))) {
+                    val updated = job.copy(
+                        status = JobStatus.Queued,
+                        errorMessage = null,
+                        completedAt = null
+                    )
+                    resumedJob = updated
+                    currentList.map { if (it.id == jobId) updated else it }
                 } else {
                     currentList
                 }
-            } else {
-                currentList
             }
+
+            if (resumedJob == null) {
+                var claimedEnded: BackgroundJob? = null
+                _endedJobs.update { currentEnded ->
+                    claimedEnded = null
+                    val ended = currentEnded.find { it.id == jobId }
+                    if (ended != null && (ended.status == JobStatus.Paused || (ended.status == JobStatus.Failed && ended.resumeState != null))) {
+                        claimedEnded = ended
+                        currentEnded.filterNot { it.id == jobId }
+                    } else {
+                        currentEnded
+                    }
+                }
+                val ended = claimedEnded
+                if (ended != null) {
+                    val queuedJob = ended.copy(
+                        status = JobStatus.Queued,
+                        errorMessage = null,
+                        completedAt = null
+                    )
+                    _jobs.update { it.filterNot { existing -> existing.id == jobId } + queuedJob }
+                    resumedJob = queuedJob
+                }
+            }
+        } finally {
+            finalizingJobIds.remove(jobId)
         }
 
-        if (!resumed) {
-            val ended = _endedJobs.value.find { it.id == jobId }
-            if (ended != null && (ended.status == JobStatus.Paused || (ended.status == JobStatus.Failed && ended.resumeState != null))) {
-                _endedJobs.update { it.filterNot { k -> k.id == jobId } }
-                val queuedJob = ended.copy(
-                    status = JobStatus.Queued,
-                    errorMessage = null,
-                    completedAt = null
-                )
-                _jobs.update { it + queuedJob }
-                resumed = true
-                jobName = ended.name
-            }
-        }
-
-        if (resumed) {
-            addHistoryEntryInternal(jobId, jobName, "Resumed")
-            Logger.i { "Job $jobId ($jobName) resumed" }
+        val resumed = resumedJob
+        if (resumed != null) {
+            addHistoryEntryInternal(jobId, resumed.name, "Resumed")
+            Logger.i { "Job $jobId (${resumed.name}) resumed" }
             jobSignal.trySend(Unit)
         }
     }
@@ -534,7 +595,7 @@ class JobManager(
         } else {
             existingJob.capabilityName
         }
-        val newId = "$prefix-${kotlin.time.TimeSource.Monotonic.markNow().elapsedNow().inWholeNanoseconds.let { Clock.System.now().toEpochMilliseconds() }}"
+        val newId = nextJobId(prefix)
         val newJob = existingJob.copy(
             id = newId,
             status = JobStatus.Queued,
@@ -551,6 +612,27 @@ class JobManager(
         return newId
     }
 
+    internal fun requeueIfRunning(jobId: String): Boolean {
+        var requeued = false
+        _jobs.update { currentList ->
+            requeued = false
+            if (jobId in finalizingJobIds) return@update currentList
+            val job = currentList.find { it.id == jobId }
+            if (job != null && job.status == JobStatus.Running) {
+                requeued = true
+                currentList.map {
+                    if (it.id == jobId) it.copy(status = JobStatus.Queued, startedAt = null) else it
+                }
+            } else {
+                currentList
+            }
+        }
+        if (requeued) {
+            jobSignal.trySend(Unit)
+        }
+        return requeued
+    }
+
     fun reorderQueue(fromIndex: Int, toIndex: Int) {
         _jobs.update { currentList ->
             val newList = currentList.toMutableList()
@@ -565,25 +647,29 @@ class JobManager(
     /**
      * Workers call this to wait for a job.
      */
-    suspend fun waitForNextJob(): BackgroundJob {
+    suspend fun waitForNextJob(): BackgroundJob = waitForNextJob(shouldClaim = { true }, onClaimed = {})
+
+    internal suspend fun waitForNextJob(
+        shouldClaim: () -> Boolean,
+        onClaimed: (BackgroundJob) -> Unit
+    ): BackgroundJob {
         while (true) {
             var claimedJob: BackgroundJob? = null
 
             _jobs.update { currentList ->
+                claimedJob = null
+                if (!shouldClaim()) return@update currentList
                 val runningCount = currentList.count {
                     it.status == JobStatus.Running || it.status == JobStatus.PauseRequested
                 }
                 if (runningCount < maxConcurrentJobs) {
-                    val candidate = currentList.firstOrNull { isJobSchedulable(it, currentList) }
-
+                    val candidate = currentList.firstOrNull {
+                        it.id !in finalizingJobIds && isJobSchedulable(it, currentList)
+                    }
                     if (candidate != null) {
-                        claimedJob = candidate.copy(status = JobStatus.Running, startedAt = Clock.System.now())
-                        activeJobPeakMemory[candidate.id] = MemoryUtils.getCurrentMemoryUsageBytes() + ProcessMemoryUtils.getAllDescendantsMemoryBytes()
-                        val initialVram = ProcessGpuUtils.getTotalTrackedVramBytes()
-                        if (initialVram > 0L) {
-                            activeJobPeakVram[candidate.id] = initialVram
-                        }
-                        currentList.map { if (it.id == candidate.id) claimedJob else it }
+                        val running = candidate.copy(status = JobStatus.Running, startedAt = Clock.System.now())
+                        claimedJob = running
+                        currentList.map { if (it.id == candidate.id) running else it }
                     } else {
                         currentList
                     }
@@ -592,14 +678,30 @@ class JobManager(
                 }
             }
 
-            if (claimedJob != null) {
-                val runningCount = _jobs.value.count {
+            val claimed = claimedJob
+            if (claimed != null) {
+                // Notify caller immediately after winning CAS so cancellation during subsequent OS queries cannot strand the job.
+                onClaimed(claimed)
+                recordLivePeakMemory(
+                    claimed.id,
+                    MemoryUtils.getCurrentMemoryUsageBytes() + ProcessMemoryUtils.getAllDescendantsMemoryBytes()
+                )
+                val initialVram = ProcessGpuUtils.getTotalTrackedVramBytes()
+                if (initialVram > 0L) {
+                    recordLivePeakVram(claimed.id, initialVram)
+                }
+                val currentList = _jobs.value
+                val runningCount = currentList.count {
                     it.status == JobStatus.Running || it.status == JobStatus.PauseRequested
                 }
-                if (runningCount < maxConcurrentJobs && _jobs.value.any { isJobSchedulable(it, _jobs.value) }) {
+                if (runningCount < maxConcurrentJobs && currentList.any { it.id !in finalizingJobIds && isJobSchedulable(it, currentList) }) {
                     jobSignal.trySend(Unit)
                 }
-                return claimedJob
+                return claimed
+            }
+
+            if (!shouldClaim()) {
+                throw kotlinx.coroutines.CancellationException("Worker stopped while waiting for next job")
             }
 
             Logger.v { "No queued jobs or limit reached ($maxConcurrentJobs), worker waiting for signal..." }
@@ -607,7 +709,7 @@ class JobManager(
             val currentRunning = _jobs.value.count {
                 it.status == JobStatus.Running || it.status == JobStatus.PauseRequested
             }
-            if (currentRunning < maxConcurrentJobs && _jobs.value.any { isJobSchedulable(it, _jobs.value) }) {
+            if (currentRunning < maxConcurrentJobs && _jobs.value.any { it.id !in finalizingJobIds && isJobSchedulable(it, _jobs.value) }) {
                 continue
             }
 
@@ -833,106 +935,105 @@ class JobManager(
     }
 
     fun tryCompleteJob(jobId: String, result: String?): Boolean {
-        var completed = false
-        var jobName = ""
-        _jobs.update { currentList ->
-            val job = currentList.find { it.id == jobId } ?: return@update currentList
-            jobName = job.name
-            if (job.status == JobStatus.Running || job.status == JobStatus.PauseRequested) {
-                completed = true
-                updateJobProgress(jobId, 1.0f)
-                val completedAt = Clock.System.now()
-                val startedAt = job.startedAt ?: job.enqueuedAt
-                val currentMem = MemoryUtils.getCurrentMemoryUsageBytes() + ProcessMemoryUtils.getAllDescendantsMemoryBytes()
-                lastLoggedProgress.remove(jobId)
-
-                val metrics = createExecutionMetrics(jobId, startedAt, completedAt, currentMem)
-
-                currentList.map {
-                    if (it.id == jobId) it.copy(
-                        status = JobStatus.Completed,
-                        completedAt = completedAt,
-                        result = result,
-                        executionMetrics = metrics
-                    ) else it
-                }
-            } else {
-                currentList
-            }
-        }
-
-        if (completed) {
-            val finishedJob = _jobs.value.find { it.id == jobId }
-            if (finishedJob != null) {
-                _jobs.update { it.filterNot { k -> k.id == jobId } }
-                _endedJobs.update { (listOf(finishedJob) + it).take(maxEndedJobs) }
-            }
-            addHistoryEntryInternal(jobId, jobName, "Completed")
-            Logger.i { "Job $jobId ($jobName) completed successfully" }
-            jobSignal.trySend(Unit)
-        } else {
+        if (!finalizingJobIds.add(jobId)) {
             val job = _jobs.value.find { it.id == jobId }
-            Logger.w { "Attempted to complete job $jobId, but it was not in Running state (current: ${job?.status})" }
+            Logger.w { "Attempted to complete job $jobId, but it is already finalizing or not Running (current: ${job?.status})" }
+            return false
         }
-        return completed
+        var completedJob: BackgroundJob? = null
+        try {
+            val candidate = _jobs.value.find { it.id == jobId }
+            if (candidate == null || (candidate.status != JobStatus.Running && candidate.status != JobStatus.PauseRequested)) {
+                Logger.w { "Attempted to complete job $jobId, but it was not in Running state (current: ${candidate?.status})" }
+                return false
+            }
+            completedJob = candidate
+            updateJobProgress(jobId, 1.0f)
+            val completedAt = Clock.System.now()
+            val startedAt = candidate.startedAt ?: candidate.enqueuedAt
+            val currentMem = MemoryUtils.getCurrentMemoryUsageBytes() + ProcessMemoryUtils.getAllDescendantsMemoryBytes()
+            lastLoggedProgress.remove(jobId)
+
+            val metrics = createExecutionMetrics(jobId, startedAt, completedAt, currentMem)
+            val finishedJob = candidate.copy(
+                status = JobStatus.Completed,
+                completedAt = completedAt,
+                result = result,
+                executionMetrics = metrics
+            )
+            // Publish to _endedJobs before removing from _jobs so concurrent lookups never observe a null gap.
+            appendEndedJob(finishedJob)
+            _jobs.update { currentList -> currentList.filterNot { it.id == jobId } }
+        } finally {
+            finalizingJobIds.remove(jobId)
+        }
+
+        addHistoryEntryInternal(jobId, completedJob.name, "Completed")
+        Logger.i { "Job $jobId (${completedJob.name}) completed successfully" }
+        jobSignal.trySend(Unit)
+        return true
     }
 
     fun tryFailJob(jobId: String, errorMessage: String?, resumeState: JsonElement? = null): Boolean {
-        var failed = false
-        var jobName = ""
-        _jobs.update { currentList ->
-            val job = currentList.find { it.id == jobId } ?: return@update currentList
-            jobName = job.name
-            if (job.status == JobStatus.Running || job.status == JobStatus.PauseRequested) {
-                failed = true
-                val completedAt = Clock.System.now()
-                val startedAt = job.startedAt ?: job.enqueuedAt
-                val currentMem = MemoryUtils.getCurrentMemoryUsageBytes() + ProcessMemoryUtils.getAllDescendantsMemoryBytes()
-                lastLoggedProgress.remove(jobId)
-
-                val metrics = createExecutionMetrics(jobId, startedAt, completedAt, currentMem)
-
-                currentList.map {
-                    if (it.id == jobId) it.copy(
-                        status = JobStatus.Failed,
-                        errorMessage = errorMessage,
-                        completedAt = completedAt,
-                        executionMetrics = metrics,
-                        resumeState = resumeState ?: it.resumeState
-                    ) else it
-                }
-            } else {
-                currentList
-            }
-        }
-
-        if (failed) {
-            val finishedJob = _jobs.value.find { it.id == jobId }
-            if (finishedJob != null) {
-                if (finishedJob.resumeState != null) {
-                    saveResumeState(finishedJob)
-                }
-                _jobs.update { it.filterNot { k -> k.id == jobId } }
-                _endedJobs.update { (listOf(finishedJob) + it).take(maxEndedJobs) }
-            }
-            addHistoryEntryInternal(jobId, jobName, "Failed", errorMessage)
-            Logger.e { "Job $jobId ($jobName) failed: $errorMessage" }
-            jobSignal.trySend(Unit)
-        } else {
+        if (!finalizingJobIds.add(jobId)) {
             val job = _jobs.value.find { it.id == jobId }
-            Logger.w { "Attempted to fail job $jobId, but it was not in Running state (current: ${job?.status})" }
+            Logger.w { "Attempted to fail job $jobId, but it is already finalizing or not Running (current: ${job?.status})" }
+            return false
         }
-        return failed
+        var failedJob: BackgroundJob? = null
+        try {
+            val candidate = _jobs.value.find { it.id == jobId }
+            if (candidate == null || (candidate.status != JobStatus.Running && candidate.status != JobStatus.PauseRequested)) {
+                Logger.w { "Attempted to fail job $jobId, but it was not in Running state (current: ${candidate?.status})" }
+                return false
+            }
+            failedJob = candidate
+            val completedAt = Clock.System.now()
+            val startedAt = candidate.startedAt ?: candidate.enqueuedAt
+            val currentMem = MemoryUtils.getCurrentMemoryUsageBytes() + ProcessMemoryUtils.getAllDescendantsMemoryBytes()
+            lastLoggedProgress.remove(jobId)
+
+            val metrics = createExecutionMetrics(jobId, startedAt, completedAt, currentMem)
+            val finishedJob = candidate.copy(
+                status = JobStatus.Failed,
+                errorMessage = errorMessage,
+                completedAt = completedAt,
+                executionMetrics = metrics,
+                resumeState = resumeState ?: candidate.resumeState
+            )
+            if (finishedJob.resumeState != null) {
+                saveResumeState(finishedJob)
+            }
+            // Publish to _endedJobs before removing from _jobs so concurrent lookups never observe a null gap.
+            appendEndedJob(finishedJob)
+            _jobs.update { currentList -> currentList.filterNot { it.id == jobId } }
+        } finally {
+            finalizingJobIds.remove(jobId)
+        }
+
+        addHistoryEntryInternal(jobId, failedJob.name, "Failed", errorMessage)
+        Logger.e { "Job $jobId (${failedJob.name}) failed: $errorMessage" }
+        jobSignal.trySend(Unit)
+        return true
     }
 
     suspend fun registerJobHandle(jobId: String, handle: JobHandle) {
-        val job = _jobs.value.find { it.id == jobId }
-        if (job == null || (job.status != JobStatus.Running && job.status != JobStatus.Paused && job.status != JobStatus.PauseRequested)) {
-            handle.cancel(force = true)
-            return
+        val shouldCancel = handlesMutex.withLock {
+            val job = _jobs.value.find { it.id == jobId }
+            if (jobId in finalizingJobIds || job == null || (
+                    job.status != JobStatus.Running &&
+                    job.status != JobStatus.Paused &&
+                    job.status != JobStatus.PauseRequested
+                )
+            ) {
+                true
+            } else {
+                activeJobHandles[jobId] = handle
+                false
+            }
         }
-        handlesMutex.withLock {
-            activeJobHandles[jobId] = handle
+        if (shouldCancel) {
+            handle.cancel(force = true)
         }
     }
 
@@ -943,37 +1044,39 @@ class JobManager(
     }
 
     fun tryPauseJob(jobId: String, resumeState: JsonElement): Boolean {
-        var paused = false
-        var jobName = ""
-        _jobs.update { currentList ->
-            val job = currentList.find { it.id == jobId } ?: return@update currentList
-            jobName = job.name
-            if (job.status == JobStatus.Running || job.status == JobStatus.PauseRequested || job.status == JobStatus.Paused) {
-                paused = true
-                currentList.map {
-                    if (it.id == jobId) it.copy(
+        if (!finalizingJobIds.add(jobId)) return false
+        var pausedJob: BackgroundJob? = null
+        try {
+            _jobs.update { currentList ->
+                pausedJob = null
+                val job = currentList.find { it.id == jobId } ?: return@update currentList
+                if (job.status == JobStatus.Running || job.status == JobStatus.PauseRequested || job.status == JobStatus.Paused) {
+                    val updated = job.copy(
                         status = JobStatus.Paused,
                         resumeState = resumeState,
                         completedAt = null // It's not finished
-                    ) else it
+                    )
+                    pausedJob = updated
+                    currentList.map { if (it.id == jobId) updated else it }
+                } else {
+                    currentList
                 }
-            } else {
-                currentList
             }
+        } finally {
+            finalizingJobIds.remove(jobId)
         }
 
-        if (paused) {
-            addHistoryEntryInternal(jobId, jobName, "Paused")
-            Logger.i { "Job $jobId ($jobName) successfully paused with state" }
+        val paused = pausedJob
+        if (paused != null) {
+            addHistoryEntryInternal(jobId, paused.name, "Paused")
+            Logger.i { "Job $jobId (${paused.name}) successfully paused with state" }
 
             // Persist the state
-            val job = _jobs.value.find { it.id == jobId }
-            if (job != null) {
-                saveResumeState(job)
-            }
+            saveResumeState(paused)
             jobSignal.trySend(Unit)
+            return true
         }
-        return paused
+        return false
     }
 
     fun getPluginLogger(pkg: String, jobId: String? = null): PluginLogger {
@@ -1016,8 +1119,7 @@ class JobManager(
         if (installPath != null) {
             scope.launch(loomDispatcher) {
                 val fs = DefaultPluginFileSystem.createCacheOnly(installPath)
-                val json = Json { prettyPrint = true }
-                val stateString = json.encodeToString(JsonElement.serializer(), job.resumeState ?: JsonNull)
+                val stateString = resumeStateJson.encodeToString(JsonElement.serializer(), job.resumeState ?: JsonNull)
                 val resumePathResult = RelativePath.from("resumes/${job.id}.json")
                 if (resumePathResult.isSuccess) {
                     val resumePath = resumePathResult.getOrThrow()
@@ -1030,7 +1132,7 @@ class JobManager(
                         val currentIndex = if (fs.exists(indexFile)) {
                             val content = fs.readTextFile(indexFile) ?: "{}"
                             try {
-                                json.decodeFromString<Map<String, String>>(content)
+                                resumeStateJson.decodeFromString<Map<String, String>>(content)
                             } catch (e: Exception) {
                                 Logger.w(e) { "Error decoding resumes.json index" }
                                 emptyMap()
@@ -1038,7 +1140,7 @@ class JobManager(
                         } else emptyMap()
 
                         val newIndex = currentIndex + (job.id to "resumes/${job.id}.json")
-                        fs.writeTextFile(indexFile, json.encodeToString(newIndex))
+                        fs.writeTextFile(indexFile, resumeStateJson.encodeToString(newIndex))
                     }
                 }
             }
@@ -1065,13 +1167,24 @@ class JobManager(
         _jobs.update { it.filterNot(predicate) }
     }
 
-    fun clearEndedJob(jobId: String) {
-        val job = _endedJobs.value.find { it.id == jobId }
-        _endedJobs.update { it.filterNot { k -> k.id == jobId } }
-        _jobLogs.update { it - jobId }
+    private fun clearJobMetrics(jobId: String) {
         lastLoggedProgress.remove(jobId)
         activeJobCapabilityMetrics.remove(jobId)
         activeJobPeakMemory.remove(jobId)
+        activeJobPeakVram.remove(jobId)
+        activeJobPeakCpu.remove(jobId)
+        activeJobResourceTimeline.remove(jobId)
+    }
+
+    fun clearEndedJob(jobId: String) {
+        var removedJob: BackgroundJob? = null
+        _endedJobs.update { currentEnded ->
+            removedJob = currentEnded.find { it.id == jobId }
+            currentEnded.filterNot { k -> k.id == jobId }
+        }
+        _jobLogs.update { it - jobId }
+        clearJobMetrics(jobId)
+        val job = removedJob
         if (job != null && job.resumeState != null) {
             try {
                 val scratchDiskManager: ScratchDiskManager? = getKoin().getOrNull()
@@ -1086,14 +1199,11 @@ class JobManager(
     }
 
     fun clearAllEndedJobs() {
-        val ended = _endedJobs.value
-        val endedIds = ended.map { it.id }
-        _endedJobs.value = emptyList()
+        val ended = _endedJobs.getAndUpdate { emptyList() }
+        val endedIds = ended.map { it.id }.toSet()
         _jobLogs.update { it.filterKeys { k -> k !in endedIds } }
         ended.forEach { job ->
-            lastLoggedProgress.remove(job.id)
-            activeJobCapabilityMetrics.remove(job.id)
-            activeJobPeakMemory.remove(job.id)
+            clearJobMetrics(job.id)
             if (job.resumeState != null) {
                 try {
                     val scratchDiskManager: ScratchDiskManager? = getKoin().getOrNull()
@@ -1109,13 +1219,53 @@ class JobManager(
     }
 
     suspend fun stopAll() {
-        workersMutex.withLock {
-            workers.forEach { it.stop() }
+        stopAllWithTimeout(DEFAULT_STOP_ALL_JOIN_TIMEOUT_MS)
+    }
+
+    internal suspend fun stopAllWithTimeout(joinTimeoutMs: Long) {
+        isStopped.value = true
+        managerLifecycleJob.cancel()
+        val workersToStop = workersMutex.withLock {
+            val snapshot = workers.toList() + retiringWorkers.toList()
             workers.clear()
+            retiringWorkers.clear()
+            snapshot
         }
-        handlesMutex.withLock {
-            activeJobHandles.values.forEach { it.cancel(force = true) }
+        val handlesToCancel = handlesMutex.withLock {
+            val snapshot = activeJobHandles.values.toList()
             activeJobHandles.clear()
+            snapshot
+        }
+        handlesToCancel.forEach { handle ->
+            runCatching { handle.cancel(force = true) }
+                .onFailure { Logger.w(it) { "Error cancelling active job handle during stopAll()" } }
+        }
+        workersToStop.forEach { it.stop() }
+        val workerJobs = workersToStop.map { it.lifecycleJob }
+        if (workerJobs.isNotEmpty()) {
+            val joined = withTimeoutOrNull(joinTimeoutMs) {
+                workerJobs.joinAll()
+                true
+            }
+            if (joined == null) {
+                val remaining = workerJobs.count { !it.isCompleted }
+                Logger.w { "JobManager.stopAll() timed out after ${joinTimeoutMs}ms with $remaining worker(s) still active." }
+            }
+        }
+    }
+
+    companion object {
+        private const val DEFAULT_STOP_ALL_JOIN_TIMEOUT_MS = 5_000L
+        private val jobIdSequence = atomic(0L)
+        private val resumeStateJson = Json { prettyPrint = true }
+
+        /**
+         * Generates a unique job ID combining [prefix], epoch milliseconds, and a monotonic atomic sequence.
+         */
+        fun nextJobId(prefix: String): String {
+            val timestampMs = Clock.System.now().toEpochMilliseconds()
+            val seq = jobIdSequence.incrementAndGet()
+            return "$prefix-$timestampMs-$seq"
         }
     }
 }
