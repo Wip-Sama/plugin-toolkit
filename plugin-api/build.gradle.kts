@@ -1,3 +1,5 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
     alias(libs.plugins.kotlin.serialization)
@@ -25,10 +27,13 @@ buildkonfig {
 group = "org.wip.plugintoolkit"
 version = libs.versions.app.get()
 
+val jvmToolchainVersion = 21
+
 kotlin {
+    jvmToolchain(jvmToolchainVersion)
     jvm {
         compilerOptions {
-            jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21
+            jvmTarget = JvmTarget.JVM_21
         }
     }
     sourceSets {
