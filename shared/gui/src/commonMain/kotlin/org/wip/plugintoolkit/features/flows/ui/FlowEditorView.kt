@@ -204,19 +204,27 @@ fun FlowEditorView(
     var paletteBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
     var replacingNodeId by remember { mutableStateOf<Long?>(null) }
 
-    val availablePlugins = viewModel.plugins.collectAsState().value
-    val availablePaletteNodes = remember(availablePlugins, state.flows, flow.name) {
+    val vmPluginManifests by viewModel.pluginManifests.collectAsState()
+    val loadedPlugins by pluginManager.loadedPlugins.collectAsState()
+    val installedPlugins by pluginManager.installedPlugins.collectAsState()
+    val availablePluginManifests = remember(vmPluginManifests, installedPlugins, loadedPlugins) {
+        if (vmPluginManifests.isNotEmpty()) {
+            vmPluginManifests
+        } else {
+            installedPlugins
+                .filter { it.isEnabled && it.isValidated && it.pkg in loadedPlugins }
+                .mapNotNull { pluginManager.getManifest(it.pkg) }
+        }
+    }
+    val availablePaletteNodes = remember(availablePluginManifests, state.flows, flow.name) {
         val list = mutableListOf<PaletteNode>()
-        availablePlugins.forEach { entry ->
-            val manifest = entry.getManifest().getOrNull()
-            if (manifest != null) {
-                manifest.capabilities.filter {
-                    it.context != org.wip.plugintoolkit.api.CapabilityContext.STANDALONE_ONLY &&
-                        !it.isInteractive &&
-                        it.context != org.wip.plugintoolkit.api.CapabilityContext.INTERACTIVE_ONLY
-                }.forEach { cap ->
-                    list.add(PaletteNode.Capability(manifest.plugin, cap))
-                }
+        availablePluginManifests.forEach { manifest ->
+            manifest.capabilities.filter {
+                it.context != org.wip.plugintoolkit.api.CapabilityContext.STANDALONE_ONLY &&
+                    !it.isInteractive &&
+                    it.context != org.wip.plugintoolkit.api.CapabilityContext.INTERACTIVE_ONLY
+            }.forEach { cap ->
+                list.add(PaletteNode.Capability(manifest.plugin, cap))
             }
         }
         list.add(PaletteNode.FlowInput)
@@ -350,7 +358,7 @@ fun FlowEditorView(
                     true
                 } else {
                     val port = node.inputs.find { it.id == portId }
-                    val condition = (port as? InputPort)?.condition
+                    val condition = port?.condition
                     if (condition != null) {
                         val currentParams = node.inputs.associate {
                             it.id to NodeSerializationUtils.anyToJsonElement(it.value ?: it.defaultValue)
@@ -371,7 +379,7 @@ fun FlowEditorView(
                 true
             } else {
                 val port = node.outputs.find { it.id == portId }
-                val condition = (port as? OutputPort)?.condition
+                val condition = port?.condition
                 if (condition != null) {
                     val currentParams = node.inputs.associate {
                         it.id to NodeSerializationUtils.anyToJsonElement(it.value ?: it.defaultValue)
@@ -468,8 +476,8 @@ fun FlowEditorView(
                     junctions = flow.junctions,
                     curveStyle = state.connectionCurveStyle,
                     roundness = state.connectionRoundness,
-                    stepMode = state.orthogonalStepMode ?: flow.orthogonalStepMode ?: OrthogonalStepMode.Auto,
-                    orthogonalPortLead = state.orthogonalPortLead ?: flow.orthogonalPortLead ?: false,
+                    stepMode = state.orthogonalStepMode,
+                    orthogonalPortLead = state.orthogonalPortLead,
                     nodes = flow.nodes
                 )
                 if (closestConnAndProj != null) {
@@ -909,7 +917,7 @@ fun FlowEditorView(
                                                     startInferredSemantic,
                                                     targetInferredSemantic
                                                 ) !is org.wip.plugintoolkit.api.CompatibilityResult.Incompatible
-                                    if (compatible) null else ToolkitTheme.colors.red
+                                    if (compatible) null else MaterialTheme.colorScheme.error
                                 } else null
                             } else null
 
@@ -1148,7 +1156,7 @@ fun FlowEditorView(
             PaletteSidebar(
                 flows = state.flows,
                 currentFlowName = flow.name,
-                plugins = viewModel.plugins.collectAsState().value,
+                plugins = availablePluginManifests,
                 rootLayoutCoordinates = rootLayoutCoordinates,
                 onPaletteBoundsChanged = { bounds -> paletteBoundsInRoot = bounds },
                 onDragStart = { paletteNode, initialPos, grabOffset ->

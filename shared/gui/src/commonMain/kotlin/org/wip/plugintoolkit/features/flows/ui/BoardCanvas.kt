@@ -439,8 +439,8 @@ fun BoardCanvas(
                 junctions = flow.junctions,
                 curveStyle = state.connectionCurveStyle,
                 roundness = state.connectionRoundness,
-                orthogonalStepMode = state.orthogonalStepMode ?: flow.orthogonalStepMode ?: OrthogonalStepMode.Auto,
-                orthogonalPortLead = state.orthogonalPortLead ?: flow.orthogonalPortLead ?: false,
+                orthogonalStepMode = state.orthogonalStepMode,
+                orthogonalPortLead = state.orthogonalPortLead,
                 groups = flow.groups,
                 labels = flow.labels
             )
@@ -478,8 +478,8 @@ fun BoardCanvas(
                 connectionStartIsOutput = connectionStartIsOutput,
                 curveStyle = state.connectionCurveStyle,
                 roundness = state.connectionRoundness,
-                orthogonalStepMode = state.orthogonalStepMode ?: flow.orthogonalStepMode ?: OrthogonalStepMode.Auto,
-                orthogonalPortLead = state.orthogonalPortLead ?: flow.orthogonalPortLead ?: false,
+                orthogonalStepMode = state.orthogonalStepMode,
+                orthogonalPortLead = state.orthogonalPortLead,
                 isAdvancedConnectionMode = state.isAdvancedConnectionMode,
                 onAddJunctionAndBranch = onAddJunctionAndBranch,
                 selectedPointIds = state.selectedPointIds,
@@ -638,8 +638,8 @@ fun BoardCanvas(
             portLayoutVersion = portLayoutVersion,
             curveStyle = state.connectionCurveStyle,
             roundness = state.connectionRoundness,
-            stepMode = state.orthogonalStepMode ?: flow.orthogonalStepMode ?: OrthogonalStepMode.Auto,
-            orthogonalPortLead = state.orthogonalPortLead ?: flow.orthogonalPortLead ?: false
+            stepMode = state.orthogonalStepMode,
+            orthogonalPortLead = state.orthogonalPortLead
         )
 
         // 1.1 Groups Layer (Behind nodes and labels)
@@ -853,8 +853,8 @@ fun BoardCanvas(
                     colorsInFlow = colorsInFlow,
                     connectionStyle = state.connectionCurveStyle,
                     connectionRoundness = state.connectionRoundness,
-                    orthogonalStepMode = state.orthogonalStepMode ?: flow.orthogonalStepMode ?: OrthogonalStepMode.Auto,
-                    orthogonalPortLead = state.orthogonalPortLead ?: flow.orthogonalPortLead ?: false,
+                    orthogonalStepMode = state.orthogonalStepMode,
+                    orthogonalPortLead = state.orthogonalPortLead,
                     onTogglePaintTool = onTogglePaintTool,
                     onToggleWashTool = onToggleWashTool,
                     onToggleEyedropper = onToggleEyedropper,
@@ -975,8 +975,8 @@ private fun ConnectionOrderBadge(
                         boardOffset
                     )
                     IntOffset(
-                        (currentMidPoint.x - spacing.mediumSmall.toPx()).roundToInt(),
-                        (currentMidPoint.y - spacing.mediumSmall.toPx()).roundToInt()
+                        (currentMidPoint.x - dimensions.iconMedium.toPx() / 2f).roundToInt(),
+                        (currentMidPoint.y - dimensions.iconMedium.toPx() / 2f).roundToInt()
                     )
                 } else {
                     IntOffset.Zero

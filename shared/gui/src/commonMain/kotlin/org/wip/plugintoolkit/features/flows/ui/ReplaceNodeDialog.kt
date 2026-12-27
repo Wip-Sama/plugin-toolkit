@@ -18,14 +18,14 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.Login
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AccountTree
-import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.Cable
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Login
-import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -340,8 +340,8 @@ fun ReplaceNodeDialog(
                                             val icon = when (paletteNode) {
                                                 is PaletteNode.Capability -> Icons.Default.Cable
                                                 is PaletteNode.System -> Icons.Default.Settings
-                                                is PaletteNode.FlowInput -> Icons.Default.Login
-                                                is PaletteNode.FlowOutput -> Icons.Default.Logout
+                                                is PaletteNode.FlowInput -> Icons.AutoMirrored.Filled.Login
+                                                is PaletteNode.FlowOutput -> Icons.AutoMirrored.Filled.Logout
                                                 is PaletteNode.SubFlow -> Icons.Default.AccountTree
                                             }
                                             Icon(
@@ -377,8 +377,8 @@ fun ReplaceNodeDialog(
                             val icon = when (currentNode) {
                                 is PaletteNode.Capability -> Icons.Default.Cable
                                 is PaletteNode.System -> Icons.Default.Settings
-                                is PaletteNode.FlowInput -> Icons.Default.Login
-                                is PaletteNode.FlowOutput -> Icons.Default.Logout
+                                is PaletteNode.FlowInput -> Icons.AutoMirrored.Filled.Login
+                                is PaletteNode.FlowOutput -> Icons.AutoMirrored.Filled.Logout
                                 is PaletteNode.SubFlow -> Icons.Default.AccountTree
                             }
                             Icon(
@@ -581,7 +581,7 @@ private fun PortMigrationRow(
         }
 
         Icon(
-            imageVector = Icons.Default.ArrowForward,
+            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.outline,
             modifier = Modifier

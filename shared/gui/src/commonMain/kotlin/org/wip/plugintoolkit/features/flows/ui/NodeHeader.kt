@@ -55,8 +55,6 @@ import androidx.compose.ui.platform.testTag
 import org.wip.plugintoolkit.features.colorpicker.utils.toHex
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import org.wip.plugintoolkit.features.shortcuts.model.ShortcutActionId
-import org.wip.plugintoolkit.features.shortcuts.ui.LocalShortcutManager
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -187,7 +185,7 @@ fun NodeHeader(
                     }
                 }
             }
-            .padding(horizontal = ToolkitTheme.spacing.mediumSmall),
+            .padding(horizontal = ToolkitTheme.spacing.sm),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -344,7 +342,6 @@ fun NodeHeader(
             }
 
             if (!isReadOnly) {
-                val shortcutManager = LocalShortcutManager.current
                 var isSkipConfirmationPressed by remember { mutableStateOf(false) }
                 IconButton(
                     onClick = {
@@ -362,10 +359,7 @@ fun NodeHeader(
                                 while (true) {
                                     val event = awaitPointerEvent()
                                     if (event.type == PointerEventType.Press) {
-                                        val isSkip = shortcutManager?.isActionTriggered(
-                                            ShortcutActionId.SKIP_CONFIRMATION,
-                                            event.keyboardModifiers
-                                        ) ?: event.keyboardModifiers.isShiftPressed
+                                        val isSkip = event.keyboardModifiers.isShiftPressed
                                         isSkipConfirmationPressed = isSkip
                                     }
                                 }

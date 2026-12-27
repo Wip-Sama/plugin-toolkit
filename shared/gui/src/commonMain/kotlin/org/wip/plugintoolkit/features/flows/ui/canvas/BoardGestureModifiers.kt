@@ -29,9 +29,6 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import org.wip.plugintoolkit.features.shortcuts.logic.ShortcutManager
 import org.wip.plugintoolkit.features.shortcuts.model.ShortcutActionId
-import org.wip.plugintoolkit.features.shortcuts.model.ShortcutGesture
-import org.wip.plugintoolkit.features.shortcuts.model.ShortcutPointerButton
-import org.wip.plugintoolkit.features.shortcuts.ui.shortcutDrag
 import org.wip.plugintoolkit.features.controls.model.CanvasControlScheme
 import org.wip.plugintoolkit.features.controls.model.PointerButton
 import org.wip.plugintoolkit.features.flows.model.Connection
@@ -239,17 +236,9 @@ fun Modifier.boardPanGesture(
 ): Modifier {
     val currentFocusRequester by rememberUpdatedState(focusRequester)
     val currentOnPan by rememberUpdatedState(onPan)
+    val effectiveScheme = controlScheme ?: CanvasControlScheme()
 
-    if (controlScheme == null) {
-        return this.shortcutDrag(
-            shortcutManager = shortcutManager,
-            actionId = ShortcutActionId.FLOW_PAN_CANVAS,
-            onDragStart = { currentFocusRequester.requestFocus() },
-            onDrag = { delta -> currentOnPan(delta) }
-        )
-    }
-
-    return this.pointerInput(controlScheme) {
+    return this.pointerInput(effectiveScheme) {
         awaitPointerEventScope {
             while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -262,7 +251,7 @@ fun Modifier.boardPanGesture(
                         isForward = event.buttons.isForwardPressed
                     )
                     val km = event.keyboardModifiers
-                    if (button != null && controlScheme.isPanTriggered(
+                    if (button != null && effectiveScheme.isPanTriggered(
                             button = button,
                             ctrl = km.isCtrlPressed,
                             shift = km.isShiftPressed,
@@ -353,32 +342,21 @@ fun Modifier.boardSelectionBoxGesture(
         awaitPointerEventScope {
             while (true) {
                 val event = awaitPointerEvent()
-                val isBoxSelectTriggered = if (currentControlScheme != null) {
-                    val button = PointerButton.fromButtons(
-                        isPrimary = event.buttons.isPrimaryPressed,
-                        isSecondary = event.buttons.isSecondaryPressed,
-                        isTertiary = event.buttons.isTertiaryPressed,
-                        isBack = event.buttons.isBackPressed,
-                        isForward = event.buttons.isForwardPressed
-                    )
-                    button != null && currentControlScheme!!.isBoxSelectTriggered(
-                        button = button,
-                        ctrl = event.keyboardModifiers.isCtrlPressed,
-                        shift = event.keyboardModifiers.isShiftPressed,
-                        alt = event.keyboardModifiers.isAltPressed,
-                        meta = event.keyboardModifiers.isMetaPressed
-                    )
-                } else if (currentShortcutManager != null) {
-                    currentShortcutManager!!.matchesPointer(ShortcutActionId.FLOW_BOX_SELECT, event, ShortcutGesture.Drag)
-                } else {
-                    !event.keyboardModifiers.isCtrlPressed &&
-                    !event.keyboardModifiers.isShiftPressed &&
-                    !event.keyboardModifiers.isAltPressed &&
-                    !event.keyboardModifiers.isMetaPressed &&
-                    event.buttons.isPrimaryPressed &&
-                    !event.buttons.isSecondaryPressed &&
-                    !event.buttons.isTertiaryPressed
-                }
+                val effectiveScheme = currentControlScheme ?: CanvasControlScheme()
+                val button = PointerButton.fromButtons(
+                    isPrimary = event.buttons.isPrimaryPressed,
+                    isSecondary = event.buttons.isSecondaryPressed,
+                    isTertiary = event.buttons.isTertiaryPressed,
+                    isBack = event.buttons.isBackPressed,
+                    isForward = event.buttons.isForwardPressed
+                )
+                val isBoxSelectTriggered = button != null && effectiveScheme.isBoxSelectTriggered(
+                    button = button,
+                    ctrl = event.keyboardModifiers.isCtrlPressed,
+                    shift = event.keyboardModifiers.isShiftPressed,
+                    alt = event.keyboardModifiers.isAltPressed,
+                    meta = event.keyboardModifiers.isMetaPressed
+                )
 
                 if (event.type == PointerEventType.Press && isBoxSelectTriggered) {
                     val startChange = event.changes.firstOrNull() ?: continue
@@ -416,52 +394,18 @@ fun Modifier.boardSelectionBoxGesture(
                     val modelStart = (startScreenPos - currentOffset) / currentScale
                     var dragStarted = false
 
-                    // Determine active pointer button from effective triggers or CanvasControlScheme
-                    val activePointerButton = if (currentControlScheme != null) {
-                        when (currentControlScheme!!.boxSelectBinding.button) {
-                            PointerButton.Primary -> ShortcutPointerButton.Left
-                            PointerButton.Secondary -> ShortcutPointerButton.Right
-                            PointerButton.Tertiary -> ShortcutPointerButton.Middle
-                            PointerButton.Back -> ShortcutPointerButton.Back
-                            PointerButton.Forward -> ShortcutPointerButton.Forward
-                        }
-                    } else {
-                        val effectiveTriggers = currentShortcutManager?.getEffectiveTriggers(ShortcutActionId.FLOW_BOX_SELECT)
-                        val matchedTrigger = effectiveTriggers?.firstOrNull { trigger ->
-                            val modMatch = trigger.matchesModifiers(
-                                ctrl = event.keyboardModifiers.isCtrlPressed,
-                                shift = event.keyboardModifiers.isShiftPressed,
-                                alt = event.keyboardModifiers.isAltPressed,
-                                meta = event.keyboardModifiers.isMetaPressed
-                            )
-                            if (!modMatch) return@firstOrNull false
-                            when (trigger.pointerButton) {
-                                ShortcutPointerButton.Left -> event.buttons.isPrimaryPressed && !event.buttons.isSecondaryPressed && !event.buttons.isTertiaryPressed
-                                ShortcutPointerButton.Right -> event.buttons.isSecondaryPressed
-                                ShortcutPointerButton.Middle -> event.buttons.isTertiaryPressed
-                                ShortcutPointerButton.Back -> event.buttons.isBackPressed
-                                ShortcutPointerButton.Forward -> event.buttons.isForwardPressed
-                                ShortcutPointerButton.None -> event.buttons.isPrimaryPressed
-                            }
-                        }
-                        matchedTrigger?.pointerButton ?: when {
-                            event.buttons.isPrimaryPressed -> ShortcutPointerButton.Left
-                            event.buttons.isSecondaryPressed -> ShortcutPointerButton.Right
-                            event.buttons.isTertiaryPressed -> ShortcutPointerButton.Middle
-                            else -> ShortcutPointerButton.Left
-                        }
-                    }
+                    // Determine active pointer button from effective CanvasControlScheme
+                    val activePointerButton = effectiveScheme.boxSelectBinding.button
 
                     try {
                         while (true) {
                             val dragEvent = awaitPointerEvent()
                             val isButtonDown = when (activePointerButton) {
-                                ShortcutPointerButton.Left -> dragEvent.buttons.isPrimaryPressed
-                                ShortcutPointerButton.Right -> dragEvent.buttons.isSecondaryPressed
-                                ShortcutPointerButton.Middle -> dragEvent.buttons.isTertiaryPressed
-                                ShortcutPointerButton.Back -> dragEvent.buttons.isBackPressed
-                                ShortcutPointerButton.Forward -> dragEvent.buttons.isForwardPressed
-                                ShortcutPointerButton.None -> dragEvent.buttons.isPrimaryPressed
+                                PointerButton.Primary -> dragEvent.buttons.isPrimaryPressed
+                                PointerButton.Secondary -> dragEvent.buttons.isSecondaryPressed
+                                PointerButton.Tertiary -> dragEvent.buttons.isTertiaryPressed
+                                PointerButton.Back -> dragEvent.buttons.isBackPressed
+                                PointerButton.Forward -> dragEvent.buttons.isForwardPressed
                             }
 
                             if (!isButtonDown || dragEvent.type == PointerEventType.Release) {
@@ -497,19 +441,11 @@ fun Modifier.boardSelectionBoxGesture(
                                         currentFocusRequester.requestFocus()
                                         interactionState.selectionStart = modelStart
                                         interactionState.selectionEnd = currentModelPos
-                                        if (currentControlScheme != null) {
-                                            currentChange.consume()
-                                        } else {
-                                            currentShortcutManager?.eat(dragEvent, ShortcutActionId.FLOW_BOX_SELECT) ?: currentChange.consume()
-                                        }
+                                        currentChange.consume()
                                     }
                                 } else {
                                     interactionState.selectionEnd = currentModelPos
-                                    if (currentControlScheme != null) {
-                                        currentChange.consume()
-                                    } else {
-                                        currentShortcutManager?.eat(dragEvent, ShortcutActionId.FLOW_BOX_SELECT) ?: currentChange.consume()
-                                    }
+                                    currentChange.consume()
 
                                     val selectLeft = minOf(modelStart.x, currentModelPos.x)
                                     val selectRight = maxOf(modelStart.x, currentModelPos.x)
@@ -750,7 +686,7 @@ private fun handleActiveDragsOnMove(
             val delta = (position - prevPointerPosition) / ctx.scale()
             ctx.onMoveJunction?.invoke(draggingJuncId, delta.toModelOffset())
         }
-        ctx.shortcutManager()?.eat(event, ShortcutActionId.FLOW_MOVE_POINT) ?: event.changes.forEach { it.consume() }
+        event.changes.forEach { it.consume() }
     }
 
     val draggingWp = interactionState.draggingWaypoint
@@ -761,14 +697,14 @@ private fun handleActiveDragsOnMove(
             boardPos = boardPos.snapToGrid()
         }
         ctx.onMoveWaypoint?.invoke(draggingWp.first, draggingWp.second, boardPos.toModelOffset())
-        ctx.shortcutManager()?.eat(event, ShortcutActionId.FLOW_MOVE_POINT) ?: event.changes.forEach { it.consume() }
+        event.changes.forEach { it.consume() }
     }
 
     val draggingSeg = interactionState.draggingSegment
     if (draggingSeg != null) {
         val delta = (position - prevPointerPosition) / ctx.scale()
         ctx.onMoveSegment?.invoke(draggingSeg.connection, draggingSeg.segmentIndex, delta.toModelOffset())
-        ctx.shortcutManager()?.eat(event, ShortcutActionId.FLOW_MOVE_POINT) ?: event.changes.forEach { it.consume() }
+        event.changes.forEach { it.consume() }
     }
 }
 
@@ -1195,10 +1131,10 @@ private fun handleElementPress(
             ctx.onWashConnection.invoke(wp.first)
             event.changes.forEach { it.consume() }
         } else {
-            val actId = if (isShift) ShortcutActionId.FLOW_DELETE_SELECTED else ShortcutActionId.FLOW_MOVE_POINT
             if (isShift) {
                 ctx.onDeleteWaypoint?.invoke(wp.first, wp.second)
                 interactionState.hoveredWaypoint = null
+                ctx.shortcutManager()?.eat(event, ShortcutActionId.FLOW_DELETE_SELECTED) ?: event.changes.forEach { it.consume() }
             } else {
                 if (!isCtrl) {
                     ctx.onSelectPoints?.invoke(emptySet())
@@ -1209,8 +1145,8 @@ private fun handleElementPress(
                 }
                 interactionState.startDraggingWaypoint(wp.first, wp.second)
                 interactionState.lastPointerPosition = position
+                event.changes.forEach { it.consume() }
             }
-            ctx.shortcutManager()?.eat(event, actId) ?: event.changes.forEach { it.consume() }
         }
     } else if (hitJunc != null) {
         val juncId = hitJunc.id
@@ -1237,7 +1173,7 @@ private fun handleElementPress(
                 livePos = (position - ctx.offset()) / ctx.scale(),
                 isStructured = true
             )
-            ctx.shortcutManager()?.eat(event, ShortcutActionId.FLOW_CREATE_RAMIFICATION) ?: event.changes.forEach { it.consume() }
+            event.changes.forEach { it.consume() }
         } else if (isShift) {
             ctx.onDeleteJunction?.invoke(juncId)
             interactionState.hoveredJunctionId = null
@@ -1276,7 +1212,7 @@ private fun handleElementPress(
             interactionState.lastPointerPosition = position
             session.junctionDragStartPointerPosition = position
             session.junctionLastDispatchedBoardPos = hitJunc.position.toComposeOffset()
-            ctx.shortcutManager()?.eat(event, ShortcutActionId.FLOW_MOVE_POINT) ?: event.changes.forEach { it.consume() }
+            event.changes.forEach { it.consume() }
         }
     } else {
         val connProj = ConnectionHitTester.findClosestConnectionWithProjection(
@@ -1329,7 +1265,7 @@ private fun handleElementPress(
                 session.junctionDragStartGroupPositions = emptyMap()
                 session.junctionDragStartLabelPositions = emptyMap()
                 session.junctionLastDispatchedBoardPos = connProj.projectedPoint
-                ctx.shortcutManager()?.eat(event, ShortcutActionId.FLOW_MOVE_POINT) ?: event.changes.forEach { it.consume() }
+                event.changes.forEach { it.consume() }
             }
         }
     }

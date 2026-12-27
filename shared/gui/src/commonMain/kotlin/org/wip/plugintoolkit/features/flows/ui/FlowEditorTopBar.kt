@@ -171,7 +171,7 @@ internal fun FlowEditorTopBar(
                     OutlinedButton(
                         onClick = onRefreshBrokenNodes,
                         contentPadding = PaddingValues(
-                            horizontal = spacing.mediumSmall,
+                            horizontal = spacing.sm,
                             vertical = spacing.extraSmall
                         ),
                         colors = ButtonDefaults.outlinedButtonColors(

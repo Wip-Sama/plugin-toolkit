@@ -110,7 +110,7 @@ import org.wip.plugintoolkit.features.flows.ui.components.FlowSortDropdownChip
 import org.wip.plugintoolkit.features.flows.viewmodel.ConflictResolutionAction
 import org.wip.plugintoolkit.features.flows.viewmodel.FlowEvent
 import org.wip.plugintoolkit.features.flows.viewmodel.FlowViewModel
-import org.wip.plugintoolkit.features.plugin.logic.PluginLoader
+import org.wip.plugintoolkit.features.flows.viewmodel.extractActiveCapabilityNames
 import org.wip.plugintoolkit.shared.components.ToolkitCard
 import org.wip.plugintoolkit.shared.components.SectionHeader
 import org.wip.plugintoolkit.shared.components.ToolkitButtonGroup
@@ -175,8 +175,8 @@ fun FlowManagerView(
     var sortMode by remember { mutableStateOf(FlowSortMode.NameAsc) }
     var flowToDelete by remember { mutableStateOf<String?>(null) }
     var flowToEditMetadata by remember { mutableStateOf<String?>(null) }
+    val vmActiveCapabilities by viewModel.activeCapabilities.collectAsState()
     val clipboard = LocalClipboard.current
-    val textClipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val lazyListState = rememberLazyListState()
 
@@ -190,12 +190,12 @@ fun FlowManagerView(
         }
     }
 
-    val activeCapabilities = remember(state.flows, loadedPlugins, installedPlugins) {
-        PluginLoader.getPlugins().flatMap {
-            it.getManifest().getOrNull()?.capabilities
-                ?.filter { cap -> !cap.isInteractive && cap.context != org.wip.plugintoolkit.api.CapabilityContext.INTERACTIVE_ONLY }
-                ?.map { cap -> cap.name } ?: emptyList()
-        }.toSet()
+    val activeCapabilities = remember(vmActiveCapabilities, loadedPlugins, installedPlugins) {
+        if (vmActiveCapabilities.isNotEmpty()) {
+            vmActiveCapabilities
+        } else {
+            extractActiveCapabilityNames(loadedPlugins.mapNotNull { pkg -> pluginManager.getManifest(pkg) })
+        }
     }
 
     val parentFlowsMap = remember(state.flows) {
@@ -313,9 +313,11 @@ fun FlowManagerView(
                                 )
                                 clickableItem(
                                     onClick = {
-                                        val base64 = textClipboardManager.getText()?.text
-                                        if (!base64.isNullOrBlank()) {
-                                            viewModel.onEvent(FlowEvent.TriggerImportFromClipboard(base64))
+                                        scope.launch {
+                                            val base64 = readClipboardText(clipboard)
+                                            if (!base64.isNullOrBlank()) {
+                                                viewModel.onEvent(FlowEvent.TriggerImportFromClipboard(base64))
+                                            }
                                         }
                                     },
                                     icon = { Icon(Icons.Default.ContentCopy, contentDescription = importClipboardLabel) },

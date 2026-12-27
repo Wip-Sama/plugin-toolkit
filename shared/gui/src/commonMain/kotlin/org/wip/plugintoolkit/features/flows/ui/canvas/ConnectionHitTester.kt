@@ -465,7 +465,7 @@ object ConnectionHitTester {
                                         outOrthoPts[outIdx + 1]
                                     } else if (outOrthoPts.size >= 2) {
                                         outOrthoPts[1]
-                                    } else null ?: continue
+                                    } else continue
 
                                     val dOut = nextPoint - juncPos
                                     val lenOut = dOut.getDistance()

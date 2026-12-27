@@ -342,7 +342,7 @@ object SplineMathUtils {
 
         if (hasStartFillet) {
             path.moveTo(startFilletStart.x, startFilletStart.y)
-            path.quadraticBezierTo(p0.x, p0.y, startFilletEnd.x, startFilletEnd.y)
+            path.quadraticTo(p0.x, p0.y, startFilletEnd.x, startFilletEnd.y)
 
             if (effectivePoints.size == 2) {
                 path.lineTo(effectivePoints[1].x, effectivePoints[1].y)
@@ -367,7 +367,7 @@ object SplineMathUtils {
                     val startCorner = Offset(pCurr.x + (vIn.x / lenIn) * r, pCurr.y + (vIn.y / lenIn) * r)
                     val endCorner = Offset(pCurr.x + (vOut.x / lenOut) * r, pCurr.y + (vOut.y / lenOut) * r)
                     path.lineTo(startCorner.x, startCorner.y)
-                    path.quadraticBezierTo(pCurr.x, pCurr.y, endCorner.x, endCorner.y)
+                    path.quadraticTo(pCurr.x, pCurr.y, endCorner.x, endCorner.y)
                 }
             }
             path.lineTo(effectivePoints.last().x, effectivePoints.last().y)
@@ -398,7 +398,7 @@ object SplineMathUtils {
                 val startCorner = Offset(pCurr.x + (vIn.x / lenIn) * r, pCurr.y + (vIn.y / lenIn) * r)
                 val endCorner = Offset(pCurr.x + (vOut.x / lenOut) * r, pCurr.y + (vOut.y / lenOut) * r)
                 path.lineTo(startCorner.x, startCorner.y)
-                path.quadraticBezierTo(pCurr.x, pCurr.y, endCorner.x, endCorner.y)
+                path.quadraticTo(pCurr.x, pCurr.y, endCorner.x, endCorner.y)
             }
         }
         path.lineTo(effectivePoints.last().x, effectivePoints.last().y)

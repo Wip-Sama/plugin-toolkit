@@ -102,7 +102,9 @@ class FlowEditorQoLTest {
         every { mockFlowRepo.flows } returns MutableStateFlow(listOf(initialFlow))
         val vm = FlowEditorViewModel(
             initialFlowName = initialFlow.name,
-            flowRepository = mockFlowRepo
+            flowRepository = mockFlowRepo,
+            settingsRepository = mockSettingsRepo,
+            jobManager = mockJobManager
         ).apply {
             bypassReadOnlyForTesting = true
         }

@@ -9,16 +9,19 @@ import androidx.lifecycle.viewModelScope
 import co.touchlab.kermit.Logger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
-import org.koin.mp.KoinPlatform.getKoin
 import org.wip.plugintoolkit.api.Capability
+import org.wip.plugintoolkit.api.CapabilityContext
 import org.wip.plugintoolkit.api.DataType
 import org.wip.plugintoolkit.api.PluginInfo
+import org.wip.plugintoolkit.api.PluginManifest
 import org.wip.plugintoolkit.api.SemanticType
 import org.wip.plugintoolkit.core.notification.NotificationService
 import org.wip.plugintoolkit.core.notification.NotificationType
@@ -39,9 +42,8 @@ import org.wip.plugintoolkit.features.flows.model.Connection
 import org.wip.plugintoolkit.features.flows.model.Flow
 import org.wip.plugintoolkit.features.flows.model.Node
 import org.wip.plugintoolkit.features.job.logic.JobManager
-import org.wip.plugintoolkit.features.job.model.BackgroundJob
-import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
+import org.wip.plugintoolkit.features.plugin.logic.PluginManager
 import org.wip.plugintoolkit.features.plugin.logic.PluginRegistry
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
@@ -303,32 +305,39 @@ sealed interface FlowEvent {
     data object ToggleHideConnectionPorts : FlowEvent
 }
 
+internal fun extractActiveCapabilityNames(manifests: Iterable<PluginManifest>): Set<String> =
+    manifests.flatMap { manifest ->
+        manifest.capabilities
+            .filter { cap -> !cap.isInteractive && cap.context != CapabilityContext.INTERACTIVE_ONLY }
+            .map { cap -> cap.name }
+    }.toSet()
+
 class FlowViewModel(
     private val flowRepository: FlowRepository,
     private val notificationService: NotificationService? = null,
     private val pluginRegistry: PluginRegistry? = null,
-    private val flowTransferService: FlowTransferService = FlowTransferService(flowRepository)
+    private val flowTransferService: FlowTransferService = FlowTransferService(flowRepository),
+    private val jobManager: JobManager? = null,
+    private val lockTracker: ReactiveCapabilityLockTracker? = null,
+    private val pluginManager: PluginManager? = null
 ) : ViewModel() {
     var saveResults by mutableStateOf(true)
 
-    private val resolvedNotificationService: NotificationService? by lazy {
-        notificationService ?: try {
-            getKoin().get()
-        } catch (e: Exception) {
-            null
-        }
-    }
+    val activeCapabilities: StateFlow<Set<String>> = pluginManager?.let { pm ->
+        combine(pm.installedPlugins, pm.loadedPlugins) { _, loaded ->
+            extractActiveCapabilityNames(loaded.mapNotNull { pkg -> pm.getManifest(pkg) })
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = extractActiveCapabilityNames(
+                pm.loadedPlugins.value.mapNotNull { pkg -> pm.getManifest(pkg) }
+            )
+        )
+    } ?: MutableStateFlow(emptySet())
 
-    private val json = Json {
-        prettyPrint = true
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-    }
-
-    private fun resolveExecutionService(): FlowExecutionService {
-        val jobManager = getKoin().get<JobManager>()
-        val lockTracker = try { getKoin().get<ReactiveCapabilityLockTracker>() } catch (_: Exception) { null }
-        return FlowExecutionService(flowRepository, jobManager, lockTracker)
+    private fun resolveExecutionService(): FlowExecutionService? {
+        val jm = jobManager ?: return null
+        return FlowExecutionService(flowRepository, jm, lockTracker)
     }
 
     private val _state = MutableStateFlow(FlowState())
@@ -390,13 +399,13 @@ class FlowViewModel(
                         bytes = zipBytes
                     )
                     if (savedPath != null) {
-                        resolvedNotificationService?.toast("Flow exported successfully to $savedPath")
+                        notificationService?.toast("Flow exported successfully to $savedPath")
                     }
                 }
             } catch (e: Exception) {
                 Logger.e(e) { "Failed to export flow: $flowName" }
                 withContext(Dispatchers.Main) {
-                    resolvedNotificationService?.toast("Failed to export flow: ${e.message}")
+                    notificationService?.toast("Failed to export flow: ${e.message}")
                 }
             }
         }
@@ -411,19 +420,16 @@ class FlowViewModel(
 
                 withContext(Dispatchers.Main) {
                     onCopyReady(base64String)
-                    resolvedNotificationService?.toast("Flow copied to clipboard successfully!")
+                    notificationService?.toast("Flow copied to clipboard successfully!")
                 }
             } catch (e: Exception) {
                 Logger.e(e) { "Failed to share flow to clipboard $flowName" }
                 withContext(Dispatchers.Main) {
-                    resolvedNotificationService?.toast("Failed to copy flow: ${e.message}")
+                    notificationService?.toast("Failed to copy flow: ${e.message}")
                 }
             }
         }
     }
-
-    private fun getTransitiveSubflowDependencies(flow: Flow, allFlows: List<Flow>): List<Flow> =
-        flowTransferService.getTransitiveSubflowDependencies(flow, allFlows)
 
     private fun handleTriggerImport() {
         viewModelScope.launch(Dispatchers.IO) {
@@ -438,7 +444,7 @@ class FlowViewModel(
 
                 if (importedFlows.isEmpty()) {
                     withContext(Dispatchers.Main) {
-                        resolvedNotificationService?.toast("No valid flows found in the selected archive.")
+                        notificationService?.toast("No valid flows found in the selected archive.")
                     }
                     return@launch
                 }
@@ -448,7 +454,7 @@ class FlowViewModel(
                 if (conflicts.isEmpty()) {
                     importedFlows.forEach { flowRepository.saveFlow(it) }
                     withContext(Dispatchers.Main) {
-                        resolvedNotificationService?.toast("Imported ${importedFlows.size} flow(s) successfully.")
+                        notificationService?.toast("Imported ${importedFlows.size} flow(s) successfully.")
                     }
                 } else {
                     withContext(Dispatchers.Main) {
@@ -463,7 +469,7 @@ class FlowViewModel(
             } catch (e: Exception) {
                 Logger.e(e) { "Failed to import flows" }
                 withContext(Dispatchers.Main) {
-                    resolvedNotificationService?.toast("Failed to import flows: ${e.message}")
+                    notificationService?.toast("Failed to import flows: ${e.message}")
                 }
             }
         }
@@ -477,13 +483,13 @@ class FlowViewModel(
                 val importedFlows = importFlowFromBytes(bytes, "clipboard.zip")
                 if (importedFlows.isEmpty()) {
                     withContext(Dispatchers.Main) {
-                        resolvedNotificationService?.toast("No valid flows found in clipboard data.")
+                        notificationService?.toast("No valid flows found in clipboard data.")
                     }
                 }
             } catch (e: Exception) {
                 Logger.e(e) { "Failed to decode clipboard data for flow import" }
                 withContext(Dispatchers.Main) {
-                    resolvedNotificationService?.toast("Clipboard does not contain valid flow data.")
+                    notificationService?.toast("Clipboard does not contain valid flow data.")
                 }
             }
         }
@@ -495,14 +501,14 @@ class FlowViewModel(
         } catch (e: Exception) {
             Logger.e(e) { "Failed to import downloaded flow" }
             viewModelScope.launch(Dispatchers.Main) {
-                resolvedNotificationService?.toast("Failed to import downloaded flow: ${e.message}")
+                notificationService?.toast("Failed to import downloaded flow: ${e.message}")
             }
             return emptyList()
         }
 
         if (importedFlows.isEmpty()) {
             viewModelScope.launch(Dispatchers.Main) {
-                resolvedNotificationService?.toast("No valid flows found in the file.")
+                notificationService?.toast("No valid flows found in the file.")
             }
             return emptyList()
         }
@@ -513,7 +519,7 @@ class FlowViewModel(
             if (conflicts.isEmpty()) {
                 importedFlows.forEach { flowRepository.saveFlow(it) }
                 withContext(Dispatchers.Main) {
-                    resolvedNotificationService?.toast("Imported ${importedFlows.size} flow(s) successfully.")
+                    notificationService?.toast("Imported ${importedFlows.size} flow(s) successfully.")
                 }
             } else {
                 withContext(Dispatchers.Main) {
@@ -556,12 +562,12 @@ class FlowViewModel(
                             pendingImportedFlows = emptyList()
                         )
                     }
-                    resolvedNotificationService?.toast("Imported flow(s) resolved and saved.")
+                    notificationService?.toast("Imported flow(s) resolved and saved.")
                 }
             } catch (e: Exception) {
                 Logger.e(e) { "Failed to resolve import conflicts" }
                 withContext(Dispatchers.Main) {
-                    resolvedNotificationService?.toast("Failed to resolve conflicts: ${e.message}")
+                    notificationService?.toast("Failed to resolve conflicts: ${e.message}")
                 }
             }
         }
@@ -582,9 +588,12 @@ class FlowViewModel(
 
     fun resumeFlow(jobId: String) {
         viewModelScope.launch {
+            val jm = jobManager ?: run {
+                Logger.w { "JobManager is not configured; cannot resume flow job $jobId" }
+                return@launch
+            }
             try {
-                val jobManager = getKoin().get<JobManager>()
-                jobManager.resumeJob(jobId)
+                jm.resumeJob(jobId)
             } catch (e: Exception) {
                 Logger.e(e) { "Failed to resume flow job $jobId" }
             }
@@ -593,10 +602,18 @@ class FlowViewModel(
 
     fun restartFlow(flow: Flow, parameterValues: Map<String, String>) {
         viewModelScope.launch {
+            val service = resolveExecutionService() ?: run {
+                val message = "JobManager is not configured; cannot restart flow '${flow.name}'."
+                Logger.e { message }
+                withContext(Dispatchers.Main) {
+                    notificationService?.toast(message)
+                }
+                return@launch
+            }
             try {
-                resolveExecutionService().restartFlow(flow, parameterValues, saveResults).onFailure { error ->
+                service.restartFlow(flow, parameterValues, saveResults).onFailure { error ->
                     withContext(Dispatchers.Main) {
-                        resolvedNotificationService?.toast(error.message ?: "Failed to restart flow '${flow.name}'")
+                        notificationService?.toast(error.message ?: "Failed to restart flow '${flow.name}'")
                     }
                 }
             } catch (e: Exception) {
@@ -608,36 +625,43 @@ class FlowViewModel(
     private fun handleDeleteFlow(name: String) {
         if (isFlowLocked(name)) {
             viewModelScope.launch(Dispatchers.Main) {
-                resolvedNotificationService?.toast("Cannot delete flow '$name' because it is currently executing or utilized by an active job.")
+                notificationService?.toast("Cannot delete flow '$name' because it is currently executing or utilized by an active job.")
             }
             return
         }
         try {
-            try {
-                val jobManager = getKoin().get<JobManager>()
-                val relatedJobs = jobManager.jobs.value.filter {
+            jobManager?.let { jm ->
+                val relatedJobs = jm.jobs.value.filter {
                     it.type == JobType.Flow && it.capabilityName == name
                 }
                 viewModelScope.launch {
-                    relatedJobs.forEach { jobManager.cancelJob(it.id, force = true) }
+                    relatedJobs.forEach { jm.cancelJob(it.id, force = true) }
                 }
-            } catch (_: Exception) {
-                // Ignore if JobManager is not yet initialized
             }
             flowRepository.deleteFlow(name)
         } catch (e: FlowReadOnlyViolationException) {
             viewModelScope.launch(Dispatchers.Main) {
-                resolvedNotificationService?.toast(e.message ?: "Cannot delete flow '$name': Flow is currently read-only.")
+                notificationService?.toast(e.message ?: "Cannot delete flow '$name': Flow is currently read-only.")
             }
         }
     }
 
     fun executeFlow(flow: Flow, parameterValues: Map<String, String>) {
         viewModelScope.launch {
+            val service = resolveExecutionService() ?: run {
+                val message = "JobManager is not configured; cannot execute flow '${flow.name}'."
+                Logger.e { message }
+                notificationService?.notify(
+                    title = "Flow Execution Failed",
+                    message = message,
+                    type = NotificationType.Error
+                )
+                return@launch
+            }
             try {
-                val result = resolveExecutionService().enqueueFlow(flow, parameterValues, saveResults)
+                val result = service.enqueueFlow(flow, parameterValues, saveResults)
                 result.onSuccess {
-                    resolvedNotificationService?.notify(
+                    notificationService?.notify(
                         title = "Flow Execution Started",
                         message = "Flow '${flow.name}' is now queued for execution.",
                         type = NotificationType.Info
@@ -645,12 +669,12 @@ class FlowViewModel(
                 }.onFailure { error ->
                     val message = error.message ?: "Could not execute flow '${flow.name}'."
                     withContext(Dispatchers.Main) {
-                        resolvedNotificationService?.toast(message)
+                        notificationService?.toast(message)
                     }
                 }
             } catch (e: Exception) {
                 Logger.e(e) { "Failed to enqueue flow execution" }
-                resolvedNotificationService?.notify(
+                notificationService?.notify(
                     title = "Flow Execution Failed",
                     message = "Could not execute flow: ${e.message}",
                     type = NotificationType.Error
@@ -665,14 +689,14 @@ class FlowViewModel(
         FlowExecutionService.saveFlowDefaults(flowRepository, flow, parameterValues)
             .onSuccess {
                 viewModelScope.launch(Dispatchers.Main) {
-                    resolvedNotificationService?.toast(
+                    notificationService?.toast(
                         Res.string.flow_defaults_saved.localized.resolveNonComposable(flow.name)
                     )
                 }
             }
             .onFailure {
                 viewModelScope.launch(Dispatchers.Main) {
-                    resolvedNotificationService?.toast(
+                    notificationService?.toast(
                         Res.string.flow_error_read_only_save.localized.resolveNonComposable(flow.name)
                     )
                 }
@@ -683,14 +707,14 @@ class FlowViewModel(
         FlowExecutionService.clearFlowDefaults(flowRepository, flow)
             .onSuccess {
                 viewModelScope.launch(Dispatchers.Main) {
-                    resolvedNotificationService?.toast(
+                    notificationService?.toast(
                         Res.string.flow_defaults_cleared.localized.resolveNonComposable(flow.name)
                     )
                 }
             }
             .onFailure {
                 viewModelScope.launch(Dispatchers.Main) {
-                    resolvedNotificationService?.toast(
+                    notificationService?.toast(
                         Res.string.flow_error_read_only_save.localized.resolveNonComposable(flow.name)
                     )
                 }

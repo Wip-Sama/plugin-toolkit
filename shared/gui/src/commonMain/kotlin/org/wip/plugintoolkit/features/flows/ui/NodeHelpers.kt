@@ -154,7 +154,7 @@ fun getSystemNodeDisplayName(action: String): String = when (action.lowercase())
 
 fun getNodeDescription(node: Node): String {
     return when (node) {
-        is Node.CapabilityNode -> node.capability.description ?: "Executes the '${node.capability.name}' capability."
+        is Node.CapabilityNode -> node.capability.description.ifBlank { "Executes the '${node.capability.name}' capability." }
         is Node.SystemNode -> {
             when (node.systemAction.lowercase()) {
                 "save" -> "Saves data to a file at the specified file path."

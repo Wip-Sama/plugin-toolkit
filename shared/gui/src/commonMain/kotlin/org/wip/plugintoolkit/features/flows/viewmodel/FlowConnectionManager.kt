@@ -119,7 +119,7 @@ class FlowConnectionManager(
         val sourceNode = if (sourceNodeId != -1L) currentState.flow.nodes.find { it.id == sourceNodeId } else null
         val sourcePort = sourceNode?.outputs?.find { it.id == sourcePortId }
 
-        val effectiveSource = if (sourcePort != null && sourceNode != null) {
+        val effectiveSource = if (sourcePort != null) {
             Pair(sourceNode, sourcePort)
         } else if (sourceJunctionId != null) {
             val epInfo = currentState.flow.findJunctionEntrypoint(sourceJunctionId)

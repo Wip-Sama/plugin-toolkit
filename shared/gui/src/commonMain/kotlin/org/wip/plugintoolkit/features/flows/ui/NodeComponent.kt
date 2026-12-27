@@ -366,7 +366,7 @@ fun NodeComponent(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = ToolkitTheme.spacing.mediumSmall),
+                        .padding(horizontal = ToolkitTheme.spacing.sm),
                     verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.none)
                 ) {
                     val capNode = node as? Node.CapabilityNode

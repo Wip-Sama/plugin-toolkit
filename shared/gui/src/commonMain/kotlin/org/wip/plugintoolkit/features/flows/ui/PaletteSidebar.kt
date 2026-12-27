@@ -35,6 +35,8 @@ import androidx.compose.material.icons.filled.DeviceHub
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
@@ -45,6 +47,7 @@ import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -83,7 +86,7 @@ import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
 import org.wip.plugintoolkit.api.CapabilityContext
-import org.wip.plugintoolkit.api.PluginEntry
+import org.wip.plugintoolkit.api.PluginManifest
 import org.wip.plugintoolkit.core.theme.LocalCompactPanelsByDefault
 import org.wip.plugintoolkit.core.theme.ToolkitTheme
 import org.wip.plugintoolkit.core.utils.PlatformVerticalScrollbar
@@ -103,6 +106,9 @@ import org.wip.plugintoolkit.shared.components.ToolkitTooltipBox
 import org.wip.plugintoolkit.shared.components.ToolkitTooltipPosition
 import org.wip.plugintoolkit.shared.components.sidebar.ToolkitFloatingSidebar
 import plugintoolkit.composeapp.generated.resources.Res
+import plugintoolkit.composeapp.generated.resources.dialog_confirm
+import plugintoolkit.composeapp.generated.resources.dialog_cancel
+import plugintoolkit.composeapp.generated.resources.dialog_unsaved_changes
 import plugintoolkit.composeapp.generated.resources.flow_palette_collapse
 import plugintoolkit.composeapp.generated.resources.flow_palette_drag_to_board
 import plugintoolkit.composeapp.generated.resources.flow_palette_drop_on_board
@@ -132,7 +138,7 @@ sealed class PaletteNode {
 fun PaletteSidebar(
     flows: List<Flow>,
     currentFlowName: String,
-    plugins: List<PluginEntry>,
+    plugins: List<PluginManifest>,
     rootLayoutCoordinates: LayoutCoordinates?,
     onDragStart: (PaletteNode, Offset, Offset) -> Unit,
     onDrag: (Offset) -> Unit,
@@ -271,7 +277,7 @@ fun PaletteSidebar(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(
-                                    start = ToolkitTheme.spacing.mediumSmall,
+                                    start = ToolkitTheme.spacing.sm,
                                     end = ToolkitTheme.spacing.extraSmall,
                                     top = ToolkitTheme.spacing.extraSmall
                                 ),
@@ -342,7 +348,7 @@ fun PaletteSidebar(
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(ToolkitTheme.spacing.mediumSmall),
+                                .padding(ToolkitTheme.spacing.sm),
                             singleLine = true
                         )
 
@@ -460,7 +466,7 @@ fun PaletteSidebar(
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun CapabilitiesPalette(
-    plugins: List<PluginEntry>,
+    plugins: List<PluginManifest>,
     searchQuery: String,
     rootLayoutCoordinates: LayoutCoordinates?,
     onDragStart: (PaletteNode, Offset, Offset) -> Unit,
@@ -482,8 +488,7 @@ private fun CapabilitiesPalette(
     }
 
     val groupedCaps = remember(searchQuery, plugins) {
-        plugins.map { p ->
-            val manifest = p.getManifest().getOrThrow()
+        plugins.map { manifest ->
             manifest.plugin to manifest.capabilities.filter {
                 it.context != CapabilityContext.STANDALONE_ONLY &&
                     !it.isInteractive &&
@@ -499,17 +504,17 @@ private fun CapabilitiesPalette(
                 .fillMaxSize()
                 .verticalScroll(scrollState)
                 .padding(
-                    start = ToolkitTheme.spacing.mediumSmall,
-                    top = ToolkitTheme.spacing.mediumSmall,
-                    bottom = ToolkitTheme.spacing.mediumSmall,
-                    end = ToolkitTheme.spacing.mediumSmall + scrollbarReserve
+                    start = ToolkitTheme.spacing.sm,
+                    top = ToolkitTheme.spacing.sm,
+                    bottom = ToolkitTheme.spacing.sm,
+                    end = ToolkitTheme.spacing.sm + scrollbarReserve
                 ),
             verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.medium)
         ) {
             groupedCaps.forEach { (plugin, caps) ->
                 val settingsStore = remember(plugin.id, plugins) { pluginManager.loadPluginSettings(plugin.id) }
                 val manifest = remember(plugin.id, plugins) {
-                    plugins.find { it.getManifest().getOrThrow().plugin.id == plugin.id }?.getManifest()?.getOrNull()
+                    plugins.find { it.plugin.id == plugin.id }
                 }
                 val locks = pluginLocksState[plugin.id] ?: pluginLocksState.values.fold(emptyMap<String, Boolean>()) { acc, map -> acc + map }
                 val settings = settingsStore.settings + settingsStore.globalParams
@@ -632,10 +637,10 @@ private fun SystemPalette(
                 .fillMaxSize()
                 .verticalScroll(scrollState)
                 .padding(
-                    start = ToolkitTheme.spacing.mediumSmall,
-                    top = ToolkitTheme.spacing.mediumSmall,
-                    bottom = ToolkitTheme.spacing.mediumSmall,
-                    end = ToolkitTheme.spacing.mediumSmall + scrollbarReserve
+                    start = ToolkitTheme.spacing.sm,
+                    top = ToolkitTheme.spacing.sm,
+                    bottom = ToolkitTheme.spacing.sm,
+                    end = ToolkitTheme.spacing.sm + scrollbarReserve
                 ),
             verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.medium)
         ) {
@@ -765,10 +770,10 @@ private fun FlowsPalette(
                 .fillMaxSize()
                 .verticalScroll(scrollState)
                 .padding(
-                    start = ToolkitTheme.spacing.mediumSmall,
-                    top = ToolkitTheme.spacing.mediumSmall,
-                    bottom = ToolkitTheme.spacing.mediumSmall,
-                    end = ToolkitTheme.spacing.mediumSmall + scrollbarReserve
+                    start = ToolkitTheme.spacing.sm,
+                    top = ToolkitTheme.spacing.sm,
+                    bottom = ToolkitTheme.spacing.sm,
+                    end = ToolkitTheme.spacing.sm + scrollbarReserve
                 ),
             verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.small)
         ) {
@@ -821,6 +826,35 @@ fun PaletteItem(
     val currentOnDrag by rememberUpdatedState(onDrag)
     val currentOnDragEnd by rememberUpdatedState(onDragEnd)
 
+    var showUnsavedNavigationDialog by remember { mutableStateOf(false) }
+
+    if (showUnsavedNavigationDialog && onNavigateToPluginSetting != null) {
+        AlertDialog(
+            onDismissRequest = { showUnsavedNavigationDialog = false },
+            title = { Text(stringResource(Res.string.dialog_unsaved_changes)) },
+            text = { Text("All the unsaved data will be lost. Are you sure you want to exit?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showUnsavedNavigationDialog = false
+                        onNavigateToPluginSetting(pluginId, targetSettingKey)
+                    }
+                ) {
+                    Text(stringResource(Res.string.dialog_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUnsavedNavigationDialog = false }) {
+                    Text(stringResource(Res.string.dialog_cancel))
+                }
+            }
+        )
+    }
+
+    val resolvedScreen = targetScreen ?: if (pluginId.isNotEmpty() || targetSettingKey.isNotEmpty()) {
+        Screen.PluginManager(pluginId = pluginId.ifEmpty { null }, scrollToSetting = targetSettingKey.ifEmpty { null })
+    } else null
+
     ToolkitTooltipBox(
         tooltip = tooltip ?: text,
         modifier = Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.5f)
@@ -831,18 +865,23 @@ fun PaletteItem(
                 .fillMaxWidth()
                 .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
                 .then(
-                    if (onNavigateToPluginSetting != null) {
-                        Modifier.lockedClickInterceptor(
-                            isLocked = !enabled,
-                            pluginId = pluginId,
-                            targetSettingKey = targetSettingKey,
-                            hasUnsavedChanges = hasUnsavedChanges,
-                            onNavigateToPluginSetting = onNavigateToPluginSetting
-                        )
+                    if (onNavigateToPluginSetting != null && !enabled) {
+                        Modifier.pointerInput(pluginId, targetSettingKey, hasUnsavedChanges) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    if (event.type == PointerEventType.Press) {
+                                        event.changes.forEach { it.consume() }
+                                        if (hasUnsavedChanges) {
+                                            showUnsavedNavigationDialog = true
+                                        } else {
+                                            onNavigateToPluginSetting(pluginId, targetSettingKey)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     } else {
-                        val resolvedScreen = targetScreen ?: if (pluginId.isNotEmpty() || targetSettingKey.isNotEmpty()) {
-                            Screen.PluginManager(pluginId = pluginId.ifEmpty { null }, scrollToSetting = targetSettingKey.ifEmpty { null })
-                        } else null
                         Modifier.lockedClickInterceptor(
                             isLocked = !enabled,
                             targetScreen = resolvedScreen,
@@ -887,10 +926,10 @@ fun PaletteItem(
             Row(
                 modifier = Modifier.padding(
                     horizontal = ToolkitTheme.spacing.medium,
-                    vertical = ToolkitTheme.spacing.mediumSmall
+                    vertical = ToolkitTheme.spacing.sm
                 ),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.mediumSmall)
+                horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.sm)
             ) {
                 Box(
                     modifier = Modifier
@@ -963,7 +1002,7 @@ fun PaletteItemPreview(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(if (isOverBoard) color else color.copy(alpha = ToolkitTheme.opacity.secondaryText))
-                    .padding(ToolkitTheme.spacing.mediumSmall)
+                    .padding(ToolkitTheme.spacing.sm)
             ) {
                 Text(
                     text = when (node) {
@@ -984,7 +1023,7 @@ fun PaletteItemPreview(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(ToolkitTheme.dimensions.emptyStateIconSize)
-                    .padding(ToolkitTheme.spacing.mediumSmall),
+                    .padding(ToolkitTheme.spacing.sm),
                 contentAlignment = Alignment.Center
             ) {
                 Text(

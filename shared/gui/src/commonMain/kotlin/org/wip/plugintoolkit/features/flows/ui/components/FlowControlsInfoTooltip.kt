@@ -119,8 +119,8 @@ fun FlowControlsInfoCard(
                     InfoCategorySection(
                         title = stringResource(Res.string.flow_info_cat_navigation),
                         actionIds = listOf(
-                            ShortcutActionId.FLOW_PAN_CANVAS,
-                            ShortcutActionId.FLOW_ZOOM_CANVAS,
+                            ACTION_FLOW_PAN_CANVAS,
+                            ACTION_FLOW_ZOOM_CANVAS,
                             ShortcutActionId.FLOW_UNDO,
                             ShortcutActionId.FLOW_REDO
                         )
@@ -149,11 +149,11 @@ fun FlowControlsInfoCard(
                     InfoCategorySection(
                         title = stringResource(Res.string.flow_info_cat_connections),
                         actionIds = listOf(
-                            ShortcutActionId.FLOW_CONNECT_PORT,
-                            ShortcutActionId.FLOW_DETACH_CONNECTION,
-                            ShortcutActionId.FLOW_BRANCH_WIRE,
-                            ShortcutActionId.FLOW_MOVE_POINT,
-                            ShortcutActionId.FLOW_CREATE_RAMIFICATION,
+                            ACTION_FLOW_CONNECT_PORT,
+                            ACTION_FLOW_DETACH_CONNECTION,
+                            ACTION_FLOW_BRANCH_WIRE,
+                            ACTION_FLOW_MOVE_POINT,
+                            ACTION_FLOW_CREATE_RAMIFICATION,
                             ShortcutActionId.FLOW_STRUCTURED_MODE
                         )
                     )
@@ -166,10 +166,10 @@ fun FlowControlsInfoCard(
                     InfoCategorySection(
                         title = stringResource(Res.string.flow_info_cat_selection),
                         actionIds = listOf(
-                            ShortcutActionId.FLOW_SELECT_NODE,
-                            ShortcutActionId.FLOW_TOGGLE_SELECTION,
-                            ShortcutActionId.FLOW_BOX_SELECT,
-                            ShortcutActionId.FLOW_MOVE_NODE,
+                            ACTION_FLOW_SELECT_NODE,
+                            ACTION_FLOW_TOGGLE_SELECTION,
+                            ACTION_FLOW_BOX_SELECT,
+                            ACTION_FLOW_MOVE_NODE,
                             ShortcutActionId.FLOW_COPY,
                             ShortcutActionId.FLOW_PASTE,
                             ShortcutActionId.FLOW_DELETE_SELECTED,
@@ -181,6 +181,18 @@ fun FlowControlsInfoCard(
         }
     }
 }
+
+private const val ACTION_FLOW_PAN_CANVAS = "flow.board.pan"
+private const val ACTION_FLOW_ZOOM_CANVAS = "flow.board.zoom"
+private const val ACTION_FLOW_SELECT_NODE = "flow.board.select_node"
+private const val ACTION_FLOW_TOGGLE_SELECTION = "flow.board.toggle_selection"
+private const val ACTION_FLOW_BOX_SELECT = "flow.board.box_select"
+private const val ACTION_FLOW_MOVE_NODE = "flow.selection.move"
+private const val ACTION_FLOW_CONNECT_PORT = "flow.point.connect"
+private const val ACTION_FLOW_DETACH_CONNECTION = "flow.point.detach"
+private const val ACTION_FLOW_BRANCH_WIRE = "flow.point.branch"
+private const val ACTION_FLOW_MOVE_POINT = "flow.point.move"
+private const val ACTION_FLOW_CREATE_RAMIFICATION = "flow.point.ramification"
 
 @Composable
 private fun InfoCategorySection(
@@ -210,20 +222,20 @@ private fun InfoCategorySection(
                 val action = remember(actionId, settings) { shortcutManager?.getAction(actionId) }
                 val triggerFormatted = remember(actionId, settings, controlScheme) {
                     when (actionId) {
-                        ShortcutActionId.FLOW_PAN_CANVAS -> {
+                        ACTION_FLOW_PAN_CANVAS -> {
                             controlScheme.panBindings.joinToString(" / ") { it.format().replace("]", "Drag ]") }
                         }
-                        ShortcutActionId.FLOW_ZOOM_CANVAS -> {
+                        ACTION_FLOW_ZOOM_CANVAS -> {
                             if (controlScheme.zoomRequiresCtrl) {
                                 if (FileUtils.isMac) "[ Cmd + Wheel ]" else "[ Ctrl + Wheel ]"
                             } else {
                                 "[ Scroll Wheel ]"
                             }
                         }
-                        ShortcutActionId.FLOW_BOX_SELECT -> {
+                        ACTION_FLOW_BOX_SELECT -> {
                             controlScheme.boxSelectBinding.format().replace("]", "Drag ]")
                         }
-                        ShortcutActionId.FLOW_TOGGLE_SELECTION -> {
+                        ACTION_FLOW_TOGGLE_SELECTION -> {
                             controlScheme.toggleSelectBinding.format()
                         }
                         else -> shortcutManager?.formatEffectiveTriggers(actionId) ?: "[ None ]"

@@ -72,6 +72,7 @@ import org.wip.plugintoolkit.core.theme.ToolkitTheme
 import org.wip.plugintoolkit.core.utils.PlatformVerticalScrollbar
 import org.wip.plugintoolkit.features.flows.model.Node
 import org.wip.plugintoolkit.features.flows.viewmodel.FlowViewModel
+import org.wip.plugintoolkit.features.flows.viewmodel.extractActiveCapabilityNames
 import org.wip.plugintoolkit.features.navigation.model.Screen
 import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
@@ -163,13 +164,13 @@ fun FlowRunnerView(
         pluginLocksState.values.fold(emptyMap<String, Boolean>()) { acc, map -> acc + map }
     }
 
-    val activeCapabilities = remember(state.flows, loadedPlugins) {
-        org.wip.plugintoolkit.features.plugin.logic.PluginLoader.getPlugins()
-            .mapNotNull { it.getManifest().getOrNull() }
-            .flatMap { it.capabilities }
-            .filter { !it.isInteractive && it.context != org.wip.plugintoolkit.api.CapabilityContext.INTERACTIVE_ONLY }
-            .map { it.name }
-            .toSet()
+    val vmActiveCapabilities by viewModel.activeCapabilities.collectAsState()
+    val activeCapabilities = remember(vmActiveCapabilities, loadedPlugins) {
+        if (vmActiveCapabilities.isNotEmpty()) {
+            vmActiveCapabilities
+        } else {
+            extractActiveCapabilityNames(loadedPlugins.mapNotNull { pkg -> pluginManager.getManifest(pkg) })
+        }
     }
 
     val executableFlows = remember(state.flows, activeCapabilities, pluginLocksState) {
@@ -594,7 +595,7 @@ fun FlowRunnerView(
                 }
 
                 val providedSettings = remember(currentFlow, pluginSettingsState) {
-                    val pluginIds = currentFlow?.nodes?.filterIsInstance<Node.CapabilityNode>()?.map { it.pluginInfo.id }?.distinct() ?: emptyList()
+                    val pluginIds = currentFlow.nodes.filterIsInstance<Node.CapabilityNode>().map { it.pluginInfo.id }.distinct()
                     val merged = mutableMapOf<String, kotlinx.serialization.json.JsonElement>()
                     pluginIds.forEach { pkg ->
                         val store = pluginSettingsState[pkg] ?: pluginManager.loadPluginSettings(pkg)

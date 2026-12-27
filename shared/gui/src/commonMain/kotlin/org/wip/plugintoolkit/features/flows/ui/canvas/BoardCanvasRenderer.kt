@@ -132,8 +132,8 @@ fun BoardGridAndConnectionsCanvas(
     portLayoutVersion: LongState? = null,
     curveStyle: ConnectionCurveStyle = ConnectionCurveStyle.CardinalSpline,
     roundness: Float = 0.5f,
-    stepMode: OrthogonalStepMode = state.orthogonalStepMode ?: flow.orthogonalStepMode ?: OrthogonalStepMode.Auto,
-    orthogonalPortLead: Boolean = state.orthogonalPortLead ?: flow.orthogonalPortLead ?: false,
+    stepMode: OrthogonalStepMode = state.orthogonalStepMode,
+    orthogonalPortLead: Boolean = state.orthogonalPortLead,
     modifier: Modifier = Modifier
 ) {
     val dimensions = ToolkitTheme.dimensions
@@ -143,6 +143,7 @@ fun BoardGridAndConnectionsCanvas(
     val customColors = ToolkitTheme.colors
 
     val connectionColor = MaterialTheme.colorScheme.primary
+    val errorColor = MaterialTheme.colorScheme.error
     val gridColor = MaterialTheme.colorScheme.outlineVariant
     val surfaceColor = MaterialTheme.colorScheme.surface
     val junctionMap = remember(flow.junctions) {
@@ -317,7 +318,7 @@ fun BoardGridAndConnectionsCanvas(
                             connection.targetNodeId in groupHighlightedNodeIds)
                     val connColor = connection.color
                     val baseColor = when {
-                        isInvalid -> customColors.red
+                        isInvalid -> errorColor
                         hasProblem -> customColors.warning
                         !connColor.isNullOrBlank() -> parseColorString(connColor)
                         else -> connectionColor
@@ -709,6 +710,7 @@ fun SelectionBoxCanvas(
         val dimensions = ToolkitTheme.dimensions
         val opacity = ToolkitTheme.opacity
         val connectionColor = MaterialTheme.colorScheme.primary
+    val errorColor = MaterialTheme.colorScheme.error
 
         Canvas(modifier = modifier.fillMaxSize().testTag("selection_box")) {
             val rectLeft = minOf(start.x, end.x)

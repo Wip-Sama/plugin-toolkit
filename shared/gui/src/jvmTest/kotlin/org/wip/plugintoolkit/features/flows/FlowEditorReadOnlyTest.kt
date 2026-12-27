@@ -80,7 +80,8 @@ class FlowEditorReadOnlyTest {
             settingsPersistence = MockSettingsPersistence(),
             notificationService = null,
             flowRepository = mockFlowRepo,
-            settingsRepository = mockSettingsRepo
+            settingsRepository = mockSettingsRepo,
+            jobManager = mockJobManager
         )
         for (i in 1..100) {
             if (vm.state.value.flow.name == flowName) break
