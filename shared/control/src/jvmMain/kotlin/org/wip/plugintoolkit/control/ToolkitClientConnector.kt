@@ -491,7 +491,9 @@ object ToolkitClientConnector {
                 repoInstallService = koin.get(),
                 updateOrchestrator = koin.get(),
                 ownerTypeProvider = { LockOwnerType.CLI.name },
-                pidProvider = { AppLockManager.getCurrentLockPid() }
+                pidProvider = { AppLockManager.getCurrentLockPid() },
+                pluginInstaller = koin.getOrNull(),
+                pluginLifecycleCoordinator = koin.getOrNull()
             )
 
             val resolvedRpcServer = LocalJsonRpcServer(inProcess, ownerType = LockOwnerType.CLI.name)
