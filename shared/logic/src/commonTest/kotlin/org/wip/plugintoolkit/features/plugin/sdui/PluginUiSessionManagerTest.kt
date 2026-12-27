@@ -1,21 +1,35 @@
 package org.wip.plugintoolkit.features.plugin.sdui
 
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkObject
+import io.mockk.unmockkObject
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
+import org.wip.plugintoolkit.api.DataProcessor
 import org.wip.plugintoolkit.api.ExecutionFileSystem
 import org.wip.plugintoolkit.api.ExecutionResult
 import org.wip.plugintoolkit.api.HostFileSystem
 import org.wip.plugintoolkit.api.PluginContext
+import org.wip.plugintoolkit.api.PluginEntry
 import org.wip.plugintoolkit.api.PluginFileSystem
 import org.wip.plugintoolkit.api.PluginLogger
+import org.wip.plugintoolkit.api.PluginRequest
 import org.wip.plugintoolkit.api.PluginResponse
 import org.wip.plugintoolkit.api.PluginSignal
 import org.wip.plugintoolkit.api.PluginSignalManager
@@ -23,6 +37,7 @@ import org.wip.plugintoolkit.api.PluginStorage
 import org.wip.plugintoolkit.api.ProgressReporter
 import org.wip.plugintoolkit.api.RelativePath
 import org.wip.plugintoolkit.api.sdui.ButtonNode
+import org.wip.plugintoolkit.api.sdui.CapabilityJobStatus
 import org.wip.plugintoolkit.api.sdui.ColumnNode
 import org.wip.plugintoolkit.api.sdui.ErrorBoundaryNode
 import org.wip.plugintoolkit.api.sdui.InteractiveUiProcessor
@@ -31,6 +46,11 @@ import org.wip.plugintoolkit.api.sdui.UiEvent
 import org.wip.plugintoolkit.api.sdui.UiNodeTree
 import org.wip.plugintoolkit.api.sdui.UiSessionContext
 import org.wip.plugintoolkit.api.sdui.uiTree
+import org.wip.plugintoolkit.features.job.logic.JobManager
+import org.wip.plugintoolkit.features.job.model.BackgroundJob
+import org.wip.plugintoolkit.features.job.model.JobProgress
+import org.wip.plugintoolkit.features.job.model.JobStatus
+import org.wip.plugintoolkit.features.plugin.logic.PluginLoader
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -349,6 +369,237 @@ class PluginUiSessionManagerTest {
         // Verify observeCapabilityJob
         val observedJob = sessionCtx.observeCapabilityJob(jobId).first()
         assertEquals(jobId, observedJob.jobId)
+
+        handle.close()
+    }
+
+    @Test
+    fun testTransactionalEventBurstAbove64IsDeliveredWithoutDrops() = runTest {
+        val manager = PluginUiSessionManager(this, StandardTestDispatcher(testScheduler))
+        val context = DummyPluginContext()
+        val burstCount = 150
+        val receivedIds = mutableListOf<String>()
+
+        val processor = object : InteractiveUiProcessor {
+            override fun openUiSession(context: UiSessionContext, events: Flow<UiEvent>): Flow<UiNodeTree> = flow {
+                emit(uiTree { text("Ready") })
+                events.collect { event ->
+                    if (event is UiEvent.Click) {
+                        receivedIds.add(event.nodeId)
+                        if (receivedIds.size == burstCount) {
+                            context.completeSession(PluginResponse(result = JsonPrimitive("all_received")))
+                        }
+                    }
+                }
+            }
+        }
+
+        val handle = manager.startSession("test.burst", "burstCap", context, processor)
+        // Dispatch 150 transactional clicks BEFORE the coroutine starts collecting
+        repeat(burstCount) { i ->
+            handle.dispatchEvent(UiEvent.Click(nodeId = "btn_$i"))
+        }
+        advanceUntilIdle()
+
+        val result = assertIs<ExecutionResult.Success>(handle.awaitResult())
+        assertEquals(JsonPrimitive("all_received"), result.response.result)
+        assertEquals(burstCount, receivedIds.size)
+        assertEquals("btn_0", receivedIds.first())
+        assertEquals("btn_${burstCount - 1}", receivedIds.last())
+    }
+
+    @Test
+    fun testInlineCapabilityCancellationMarksStatusCancelledNotFailed() = runTest {
+        val pluginId = "test.cancel.inline"
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+
+        val mockProc = object : DataProcessor {
+            override suspend fun process(request: PluginRequest, context: PluginContext): ExecutionResult {
+                started.complete(Unit)
+                gate.await()
+                return ExecutionResult.Success(PluginResponse(JsonPrimitive("never")))
+            }
+        }
+        val mockEntry = mockk<PluginEntry>(relaxed = true)
+        every { mockEntry.getProcessor() } returns Result.success(mockProc)
+
+        mockkObject(PluginLoader)
+        try {
+            every { PluginLoader.getPluginById(pluginId) } returns mockEntry
+
+            val manager = PluginUiSessionManager(this, UnconfinedTestDispatcher(testScheduler))
+            val context = DummyPluginContext()
+            var capturedContext: UiSessionContext? = null
+
+            val processor = object : InteractiveUiProcessor {
+                override fun openUiSession(context: UiSessionContext, events: Flow<UiEvent>): Flow<UiNodeTree> = flow {
+                    capturedContext = context
+                    emit(uiTree { text("Active") })
+                }
+            }
+
+            val handle = manager.startSession(pluginId, "cap", context, processor)
+            advanceUntilIdle()
+
+            val sessionCtx = assertNotNull(capturedContext)
+            val jobId = sessionCtx.launchCapability("longOp", emptyMap(), runInBackgroundQueue = false)
+            started.await()
+
+            sessionCtx.cancelCapabilityJob(jobId)
+            advanceUntilIdle()
+
+            val snapshot = sessionCtx.capabilityJobs.value.single { it.jobId == jobId }
+            assertEquals(CapabilityJobStatus.CANCELLED, snapshot.status)
+            assertTrue(snapshot.isTerminal)
+
+            handle.close()
+        } finally {
+            unmockkObject(PluginLoader)
+        }
+    }
+
+    @Test
+    fun testBackgroundJobCombineCollectorTerminatesUponTerminalStatus() = runTest {
+        val jobsFlow = MutableStateFlow<List<BackgroundJob>>(emptyList())
+        val endedJobsFlow = MutableStateFlow<List<BackgroundJob>>(emptyList())
+        val progressFlow = MutableStateFlow<Map<String, JobProgress>>(emptyMap())
+        val logsFlow = MutableStateFlow<Map<String, List<String>>>(emptyMap())
+
+        val mockJobManager = mockk<JobManager>(relaxed = true)
+        every { mockJobManager.jobs } returns jobsFlow
+        every { mockJobManager.endedJobs } returns endedJobsFlow
+        every { mockJobManager.jobProgress } returns progressFlow
+        every { mockJobManager.jobLogs } returns logsFlow
+        every { mockJobManager.enqueueJob(any()) } answers {
+            val job = firstArg<BackgroundJob>()
+            jobsFlow.value = listOf(job.copy(status = JobStatus.Running))
+        }
+
+        val manager = PluginUiSessionManager(
+            appScope = this,
+            jobManager = mockJobManager,
+            pluginManager = null,
+            dispatcher = UnconfinedTestDispatcher(testScheduler)
+        )
+        val context = DummyPluginContext()
+        var capturedContext: UiSessionContext? = null
+
+        val processor = object : InteractiveUiProcessor {
+            override fun openUiSession(context: UiSessionContext, events: Flow<UiEvent>): Flow<UiNodeTree> = flow {
+                capturedContext = context
+                emit(uiTree { text("Active") })
+            }
+        }
+
+        val handle = manager.startSession("test.bg", "cap", context, processor)
+        advanceUntilIdle()
+
+        val sessionCtx = assertNotNull(capturedContext)
+        val jobId = sessionCtx.launchCapability("bgCap", emptyMap(), runInBackgroundQueue = true)
+        advanceUntilIdle()
+
+        // While running, the combine collector is actively subscribed to jobManager flows
+        assertEquals(1, jobsFlow.subscriptionCount.value)
+        assertEquals(CapabilityJobStatus.RUNNING, sessionCtx.capabilityJobs.value.single { it.jobId == jobId }.status)
+
+        // Transition job to terminal Completed status
+        val runningJob = jobsFlow.value.single()
+        jobsFlow.value = emptyList()
+        endedJobsFlow.value = listOf(runningJob.copy(status = JobStatus.Completed, result = "done"))
+        advanceUntilIdle()
+
+        val terminalSnapshot = sessionCtx.capabilityJobs.value.single { it.jobId == jobId }
+        assertEquals(CapabilityJobStatus.COMPLETED, terminalSnapshot.status)
+        assertTrue(terminalSnapshot.isTerminal)
+        // Collector MUST have terminated and unsubscribed from all flows
+        assertEquals(0, jobsFlow.subscriptionCount.value)
+        assertEquals(0, endedJobsFlow.subscriptionCount.value)
+
+        handle.close()
+    }
+
+    @Test
+    fun testConcurrentInlineLaunchesProduceUniqueJobIds() = runBlocking {
+        val manager = PluginUiSessionManager(this, Dispatchers.Default)
+        val context = DummyPluginContext()
+        val capturedContext = CompletableDeferred<UiSessionContext>()
+
+        val processor = object : InteractiveUiProcessor {
+            override fun openUiSession(context: UiSessionContext, events: Flow<UiEvent>): Flow<UiNodeTree> = flow {
+                capturedContext.complete(context)
+                emit(uiTree { text("Ready") })
+            }
+        }
+
+        val handle = manager.startSession("test.atomic", "cap", context, processor)
+        val sessionCtx = capturedContext.await()
+
+        val ids = (1..50).map {
+            async(Dispatchers.Default) {
+                sessionCtx.launchCapability("cap", emptyMap(), runInBackgroundQueue = false)
+            }
+        }.awaitAll()
+
+        assertEquals(50, ids.toSet().size, "Atomic executionJobCounter must never produce duplicate job IDs")
+        handle.close()
+    }
+
+    @Test
+    fun testBackgroundJobCombineCollectorTerminatesUponCancelledStatusWithErrorResult() = runTest {
+        val jobsFlow = MutableStateFlow<List<BackgroundJob>>(emptyList())
+        val endedJobsFlow = MutableStateFlow<List<BackgroundJob>>(emptyList())
+        val progressFlow = MutableStateFlow<Map<String, JobProgress>>(emptyMap())
+        val logsFlow = MutableStateFlow<Map<String, List<String>>>(emptyMap())
+
+        val mockJobManager = mockk<JobManager>(relaxed = true)
+        every { mockJobManager.jobs } returns jobsFlow
+        every { mockJobManager.endedJobs } returns endedJobsFlow
+        every { mockJobManager.jobProgress } returns progressFlow
+        every { mockJobManager.jobLogs } returns logsFlow
+        every { mockJobManager.enqueueJob(any()) } answers {
+            val job = firstArg<BackgroundJob>()
+            jobsFlow.value = listOf(job.copy(status = JobStatus.Running))
+        }
+
+        val manager = PluginUiSessionManager(
+            appScope = this,
+            jobManager = mockJobManager,
+            pluginManager = null,
+            dispatcher = UnconfinedTestDispatcher(testScheduler)
+        )
+        val context = DummyPluginContext()
+        var capturedContext: UiSessionContext? = null
+
+        val processor = object : InteractiveUiProcessor {
+            override fun openUiSession(context: UiSessionContext, events: Flow<UiEvent>): Flow<UiNodeTree> = flow {
+                capturedContext = context
+                emit(uiTree { text("Active") })
+            }
+        }
+
+        val handle = manager.startSession("test.bg.cancelled", "cap", context, processor)
+        advanceUntilIdle()
+
+        val sessionCtx = assertNotNull(capturedContext)
+        val jobId = sessionCtx.launchCapability("bgCap", emptyMap(), runInBackgroundQueue = true)
+        advanceUntilIdle()
+
+        assertEquals(1, jobsFlow.subscriptionCount.value)
+
+        // Simulate real JobManager _jobs -> _endedJobs handoff with Cancelled status
+        val runningJob = jobsFlow.value.single()
+        jobsFlow.value = emptyList()
+        endedJobsFlow.value = listOf(runningJob.copy(status = JobStatus.Cancelled, errorMessage = "User stopped"))
+        advanceUntilIdle()
+
+        val terminalSnapshot = sessionCtx.capabilityJobs.value.single { it.jobId == jobId }
+        assertEquals(CapabilityJobStatus.CANCELLED, terminalSnapshot.status)
+        assertTrue(terminalSnapshot.isTerminal)
+        val err = assertIs<ExecutionResult.Error>(terminalSnapshot.result)
+        assertEquals("User stopped", err.message)
+        assertEquals(0, jobsFlow.subscriptionCount.value)
+        assertEquals(0, endedJobsFlow.subscriptionCount.value)
 
         handle.close()
     }

@@ -1,12 +1,16 @@
 package org.wip.plugintoolkit.core.update
 
 import co.touchlab.kermit.Logger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
 import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
+import org.wip.plugintoolkit.core.loomDispatcher
 import org.wip.plugintoolkit.core.utils.FileUtils
 import org.wip.plugintoolkit.features.job.logic.JobManager
 import org.wip.plugintoolkit.features.job.model.JobStatus
+import org.wip.plugintoolkit.features.plugin.logic.assertPathContainedIn
 import org.wip.plugintoolkit.features.settings.logic.SettingsRepository
 
 /**
@@ -20,7 +24,7 @@ sealed interface UpdateDownloadOutcome {
 
 /**
  * Headless orchestrator coordinating update checks, active-job guards, cached downloads,
- * retry logic, and checksum verification for both GUI (`SettingsViewModel`) and CLI.
+ * retry logic, and fail-closed SHA-256 checksum verification for both GUI (`SettingsViewModel`) and CLI.
  */
 class AppUpdateOrchestrator(
     private val updateService: UpdateService,
@@ -41,8 +45,9 @@ class AppUpdateOrchestrator(
     fun activeRunningJobCount(): Int = jobManager.jobs.value.count { it.status == JobStatus.Running }
 
     /**
-     * Guards against running jobs, reuses a valid cached installer when present, downloads with retries,
-     * and validates the installer checksum when provided.
+     * Guards against running jobs, validates update metadata and expected SHA-256 checksum,
+     * reuses a cryptographically verified cached installer when present, downloads with retries,
+     * and fails closed whenever checksum verification cannot prove integrity.
      */
     suspend fun prepareAndDownload(
         update: UpdateInfo,
@@ -58,14 +63,54 @@ class AppUpdateOrchestrator(
             jobManager.stopAll()
         }
 
-        val dest = "${settingsRepository.getSettingsDir()}/${update.fileName}"
+        val safeFileName = UpdateSecurity.sanitizeFileName(update.fileName)
+            ?: return UpdateDownloadOutcome.Failed("Invalid update file name: '${update.fileName}'.")
+
+        if (!UpdateSecurity.isTrustedReleaseDownloadUrl(update.downloadUrl)) {
+            return UpdateDownloadOutcome.Failed(
+                "Untrusted update download URL: HTTPS GitHub release URL is required."
+            )
+        }
+
+        val expectedChecksum = update.checksum?.trim()?.takeIf { UpdateSecurity.isValidSha256Hex(it) }
+            ?: return UpdateDownloadOutcome.Failed(
+                "Missing or invalid expected SHA-256 checksum for update '$safeFileName'."
+            )
+
+        val settingsDir = settingsRepository.getSettingsDir().trim()
+        if (settingsDir.isEmpty()) {
+            return UpdateDownloadOutcome.Failed("Update target directory is unavailable.")
+        }
+
+        val dest = "$settingsDir/$safeFileName"
+        try {
+            assertPathContainedIn(settingsDir, dest, allowEqual = false)
+        } catch (e: Exception) {
+            Logger.e(e) { "AppUpdateOrchestrator: Destination path '$dest' failed containment check" }
+            return UpdateDownloadOutcome.Failed("Invalid update destination path.")
+        }
+
         val destPath = Path(dest)
         val partPath = Path("$dest.part")
 
-        val cachedSize = SystemFileSystem.metadataOrNull(destPath)?.size
-        if (SystemFileSystem.exists(destPath) && cachedSize == update.size) {
-            Logger.i { "AppUpdateOrchestrator: Update already downloaded and cached at '$dest'" }
-            return UpdateDownloadOutcome.ReadyToInstall(filePath = dest, cached = true)
+        val cachedMeta = SystemFileSystem.metadataOrNull(destPath)
+        val cachedSize = cachedMeta?.size
+        if (SystemFileSystem.exists(destPath)) {
+            if (cachedMeta?.isRegularFile == true && update.size > 0L && cachedSize == update.size) {
+                val cachedChecksum = computeChecksumSafe(dest)
+                if (cachedChecksum != null && cachedChecksum.equals(expectedChecksum, ignoreCase = true)) {
+                    Logger.i { "AppUpdateOrchestrator: Verified cached update checksum at '$dest'" }
+                    return UpdateDownloadOutcome.ReadyToInstall(filePath = dest, cached = true)
+                }
+                Logger.w {
+                    "AppUpdateOrchestrator: Cached file at '$dest' failed checksum verification (actual=$cachedChecksum); deleting and re-downloading"
+                }
+            } else {
+                Logger.w {
+                    "AppUpdateOrchestrator: Deleting stale cached entry at '$dest' (isRegularFile=${cachedMeta?.isRegularFile}, cachedSize=$cachedSize, expectedSize=${update.size})"
+                }
+            }
+            deleteIfExists(destPath)
         }
 
         var retries = maxRetries.coerceAtLeast(1)
@@ -83,6 +128,9 @@ class AppUpdateOrchestrator(
                     deleteIfExists(partPath)
                     Logger.w { "AppUpdateOrchestrator: Download failed ($lastError). Retries left: $retries" }
                 }
+            } catch (e: CancellationException) {
+                deleteIfExists(partPath)
+                throw e
             } catch (e: Exception) {
                 retries--
                 lastError = e.message ?: "Download error"
@@ -92,28 +140,40 @@ class AppUpdateOrchestrator(
         }
 
         if (!success) {
-            val actualSize = SystemFileSystem.metadataOrNull(destPath)?.size
-            if (SystemFileSystem.exists(destPath) && actualSize != update.size) {
-                deleteIfExists(destPath)
-            }
+            deleteIfExists(destPath)
+            deleteIfExists(partPath)
             return UpdateDownloadOutcome.Failed(lastError ?: "Failed to download update.")
         }
 
-        val expectedChecksum = update.checksum
-        if (expectedChecksum != null) {
-            val actualChecksum = checksumCalculator(dest)
-            if (actualChecksum != null && !actualChecksum.equals(expectedChecksum, ignoreCase = true)) {
-                Logger.e {
-                    "AppUpdateOrchestrator: Checksum mismatch! Expected=$expectedChecksum, Actual=$actualChecksum"
-                }
-                deleteIfExists(destPath)
-                deleteIfExists(partPath)
-                return UpdateDownloadOutcome.Failed("Checksum mismatch for downloaded update.")
+        val actualChecksum = computeChecksumSafe(dest)
+        if (actualChecksum == null) {
+            Logger.e { "AppUpdateOrchestrator: Failed to compute SHA-256 checksum for downloaded update '$dest'" }
+            deleteIfExists(destPath)
+            deleteIfExists(partPath)
+            return UpdateDownloadOutcome.Failed("Failed to compute checksum for downloaded update.")
+        }
+        if (!actualChecksum.equals(expectedChecksum, ignoreCase = true)) {
+            Logger.e {
+                "AppUpdateOrchestrator: Checksum mismatch! Expected=$expectedChecksum, Actual=$actualChecksum"
             }
-            Logger.i { "AppUpdateOrchestrator: Checksum validation passed for '$dest'" }
+            deleteIfExists(destPath)
+            deleteIfExists(partPath)
+            return UpdateDownloadOutcome.Failed("Checksum mismatch for downloaded update.")
         }
 
+        Logger.i { "AppUpdateOrchestrator: Checksum validation passed for '$dest'" }
         return UpdateDownloadOutcome.ReadyToInstall(filePath = dest, cached = false)
+    }
+
+    private suspend fun computeChecksumSafe(path: String): String? = withContext(loomDispatcher) {
+        try {
+            checksumCalculator(path)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.e(e) { "AppUpdateOrchestrator: Exception while computing SHA-256 checksum for '$path'" }
+            null
+        }
     }
 
     private fun deleteIfExists(path: Path) {

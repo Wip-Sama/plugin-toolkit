@@ -28,12 +28,10 @@ import org.wip.plugintoolkit.features.settings.logic.SettingsPersistence
 import org.wip.plugintoolkit.features.settings.logic.SettingsRepository
 
 /**
- * Creates a minimal Koin module for standalone plugin execution.
- * Omits multi-plugin marketplace, repository synchronization, flow editor,
- * and installer services while providing all core services needed to run,
- * configure, and manage background execution of a single plugin.
+ * Shared base Koin module registering core logic singletons common to both the full
+ * host application (`logicModule`) and standalone single-plugin execution.
  */
-fun createStandaloneLogicModule(): Module = module {
+val baseLogicModule: Module = module {
     single<SemanticRegistry> { DefaultSemanticRegistry() }
     single<SettingsPersistence> { JvmSettingsPersistence() }
     single { SettingsRepository(get(), get(named("LoomScope"))) }
@@ -55,6 +53,23 @@ fun createStandaloneLogicModule(): Module = module {
     single { PluginRegistry(get(), get(named("AppScope")), get(named("LoomDispatcher")), get()) }
     single { PluginLifecycleManager(get(), get(), get(), get()) }
     single { PluginLifecycleCoordinator(get(), get(), get(), get(named("AppScope"))) }
+    single { SandboxCleanupManager() }
+    single { ScratchDiskManager(get(), get()) }
+    single { JobManager(get(named("LoomScope")), get()) }
+    single { CapabilityExecutionService(get(), get()) }
+    single { PluginSettingsService(get()) }
+    single<SystemNodeExecutorRegistry> { DefaultSystemNodeExecutorRegistry(get()) }
+    single { PluginUiSessionManager(get(named("AppScope")), getOrNull(), getOrNull()) }
+}
+
+/**
+ * Creates a minimal Koin module for standalone plugin execution.
+ * Reuses [baseLogicModule] and omits multi-plugin marketplace, repository synchronization,
+ * flow editor, and installer services while providing all core services needed to run,
+ * configure, and manage background execution of a single plugin.
+ */
+fun createStandaloneLogicModule(): Module = module {
+    includes(baseLogicModule)
     single {
         PluginManager(
             repoManager = null,
@@ -67,11 +82,4 @@ fun createStandaloneLogicModule(): Module = module {
             scope = get(named("LoomScope"))
         )
     }
-    single { SandboxCleanupManager() }
-    single { ScratchDiskManager() }
-    single { JobManager(get(named("LoomScope")), get()) }
-    single { CapabilityExecutionService(get(), get()) }
-    single { PluginSettingsService(get()) }
-    single<SystemNodeExecutorRegistry> { DefaultSystemNodeExecutorRegistry(get()) }
-    single { PluginUiSessionManager(get(named("AppScope")), getOrNull(), getOrNull()) }
 }

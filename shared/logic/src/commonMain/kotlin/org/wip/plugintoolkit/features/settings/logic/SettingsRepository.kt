@@ -2,9 +2,9 @@ package org.wip.plugintoolkit.features.settings.logic
 
 import co.touchlab.kermit.Logger
 import kotlinx.atomicfu.atomic
-import kotlinx.atomicfu.update
 import kotlinx.collections.immutable.PersistentList
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.channels.Channel
@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -31,6 +32,7 @@ class SettingsRepository(
     scope: CoroutineScope
 ) {
 
+    private val stateLock = Any()
     private val loadState = atomic<LoadState>(LoadState.Loading())
     private val saveMutex = Mutex()
     private val dirtyVersion = atomic(0L)
@@ -42,52 +44,65 @@ class SettingsRepository(
     private val _isLoaded = MutableStateFlow(false)
     val isLoaded: StateFlow<Boolean> = _isLoaded.asStateFlow()
 
-    private val saveChannel = Channel<Pair<Long, AppSettings>>(Channel.CONFLATED)
+    private val saveChannel = Channel<Long>(Channel.CONFLATED)
 
     init {
         scope.launch {
             try {
                 val loaded = persistence.load()
-                var applied = loaded
-                var hadPending = false
-                loadState.update { state ->
-                    when (state) {
-                        is LoadState.Loading -> {
-                            for (fn in state.pending) {
+                synchronized(stateLock) {
+                    val state = loadState.value
+                    var applied = loaded
+                    var hadPending = false
+                    if (state is LoadState.Loading) {
+                        for (fn in state.pending) {
+                            try {
                                 applied = fn(applied)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Logger.e(e) { "SettingsRepository: Skipping failed pending settings replay update" }
                             }
-                            hadPending = state.pending.isNotEmpty()
-                            LoadState.Ready
                         }
-                        is LoadState.Ready -> state
+                        hadPending = state.pending.isNotEmpty()
+                        loadState.value = LoadState.Ready
+                    }
+                    _settings.value = applied
+                    if (hadPending) {
+                        val version = dirtyVersion.incrementAndGet()
+                        saveChannel.trySend(version)
                     }
                 }
-                _settings.value = applied
-                if (hadPending) {
-                    val version = dirtyVersion.incrementAndGet()
-                    saveChannel.trySend(version to applied)
-                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 Logger.e(t) { "SettingsRepository: Error loading settings from persistence" }
-                loadState.value = LoadState.Ready
+                synchronized(stateLock) {
+                    loadState.value = LoadState.Ready
+                }
             } finally {
                 _isLoaded.value = true
             }
 
-            try {
-                saveChannel.receiveAsFlow()
-                    .debounce(500.milliseconds)
-                    .collect { (version, snapshot) ->
+            saveChannel.receiveAsFlow()
+                .debounce(SAVE_DEBOUNCE_MS.milliseconds)
+                .collect {
+                    try {
                         saveMutex.withLock {
-                            if (version > persistedVersion.value) {
+                            val (targetVersion, snapshot) = synchronized(stateLock) {
+                                dirtyVersion.value to _settings.value
+                            }
+                            if (targetVersion > persistedVersion.value) {
                                 persistence.save(snapshot)
-                                persistedVersion.value = version
+                                persistedVersion.value = targetVersion
                             }
                         }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Logger.e(e) { "SettingsRepository: Error persisting settings; auto-save remains active" }
                     }
-            } catch (t: Throwable) {
-                Logger.e(t) { "SettingsRepository: Error in saveChannel flow collector" }
-            }
+                }
         }
     }
 
@@ -95,18 +110,16 @@ class SettingsRepository(
      * Updates settings atomically and schedules a debounced save to disk.
      */
     fun updateSettings(update: (AppSettings) -> AppSettings) {
-        var updatedSnapshot: AppSettings? = null
-        loadState.update { state ->
-            when (state) {
-                is LoadState.Loading -> LoadState.Loading(state.pending.add(update))
-                is LoadState.Ready -> state
+        synchronized(stateLock) {
+            // Apply before queuing into Loading.pending so a throwing update lambda cannot poison replay.
+            _settings.updateAndGet(update)
+            val state = loadState.value
+            if (state is LoadState.Loading) {
+                loadState.value = LoadState.Loading(state.pending.adding(update))
             }
+            val version = dirtyVersion.incrementAndGet()
+            saveChannel.trySend(version)
         }
-        val next = update(_settings.value)
-        _settings.value = next
-        updatedSnapshot = next
-        val version = dirtyVersion.incrementAndGet()
-        saveChannel.trySend(version to updatedSnapshot)
     }
 
     /**
@@ -116,9 +129,10 @@ class SettingsRepository(
     suspend fun flush() {
         isLoaded.first { it }
         saveMutex.withLock {
-            val targetVersion = dirtyVersion.value
+            val (targetVersion, snapshot) = synchronized(stateLock) {
+                dirtyVersion.value to _settings.value
+            }
             if (persistedVersion.value < targetVersion) {
-                val snapshot = _settings.value
                 Logger.d { "SettingsRepository: Flushing pending settings (version=$targetVersion)" }
                 persistence.save(snapshot)
                 persistedVersion.value = targetVersion
@@ -148,5 +162,9 @@ class SettingsRepository(
     @Deprecated("Use [updateSettings] for atomic updates")
     fun saveSettings(settings: AppSettings) {
         updateSettings { settings }
+    }
+
+    companion object {
+        private const val SAVE_DEBOUNCE_MS: Long = 500L
     }
 }
