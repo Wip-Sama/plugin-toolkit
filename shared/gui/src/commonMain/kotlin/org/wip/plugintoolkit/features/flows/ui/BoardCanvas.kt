@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.LongState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +43,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -89,6 +91,88 @@ import org.wip.plugintoolkit.shared.components.menu.ToolkitDropdownMenuItem
 import org.wip.plugintoolkit.shared.components.tooltip
 import kotlin.math.roundToInt
 
+/**
+ * Precomputed incoming/outgoing external connection flags for all groups on a board.
+ */
+internal data class GroupConnectionFlags(
+    val groupsWithIncoming: Set<Long>,
+    val groupsWithOutgoing: Set<Long>
+)
+
+/**
+ * Computes which groups have external incoming or outgoing connections in a single O(G + C) pass.
+ */
+internal fun computeGroupConnectionFlags(
+    groups: List<FlowGroup>,
+    connections: List<Connection>
+): GroupConnectionFlags {
+    if (groups.isEmpty() || connections.isEmpty()) {
+        return GroupConnectionFlags(emptySet(), emptySet())
+    }
+    val nodeToGroupIds = HashMap<Long, MutableList<Long>>()
+    val groupNodeSets = HashMap<Long, Set<Long>>(groups.size)
+    for (group in groups) {
+        val nodeSet = group.nodeIds.toSet()
+        groupNodeSets[group.id] = nodeSet
+        for (nodeId in nodeSet) {
+            nodeToGroupIds.getOrPut(nodeId) { mutableListOf() }.add(group.id)
+        }
+    }
+    val incoming = HashSet<Long>()
+    val outgoing = HashSet<Long>()
+    for (connection in connections) {
+        val sourceGroups = nodeToGroupIds[connection.sourceNodeId]
+        if (sourceGroups != null) {
+            for (groupId in sourceGroups) {
+                if (connection.targetNodeId !in groupNodeSets[groupId].orEmpty()) {
+                    outgoing.add(groupId)
+                }
+            }
+        }
+        val targetGroups = nodeToGroupIds[connection.targetNodeId]
+        if (targetGroups != null) {
+            for (groupId in targetGroups) {
+                if (connection.sourceNodeId !in groupNodeSets[groupId].orEmpty()) {
+                    incoming.add(groupId)
+                }
+            }
+        }
+    }
+    return GroupConnectionFlags(groupsWithIncoming = incoming, groupsWithOutgoing = outgoing)
+}
+
+/**
+ * Collects distinct non-blank colors across all flow elements while preserving insertion order.
+ */
+internal fun collectDistinctFlowColors(flow: Flow): List<String> {
+    val result = LinkedHashSet<String>()
+    flow.nodes.forEach { it.color?.takeIf(String::isNotBlank)?.let(result::add) }
+    flow.connections.forEach { it.color?.takeIf(String::isNotBlank)?.let(result::add) }
+    flow.junctions.forEach { it.color?.takeIf(String::isNotBlank)?.let(result::add) }
+    flow.groups.forEach { it.color?.takeIf(String::isNotBlank)?.let(result::add) }
+    flow.labels.forEach { it.color?.takeIf(String::isNotBlank)?.let(result::add) }
+    return result.toList()
+}
+
+/**
+ * Computes the screen-space midpoint of a direct connection badge, applying [scale] and [offset] exactly once.
+ */
+internal fun computeOrderBadgeScreenMidpoint(
+    sourceBoardPos: Offset,
+    targetBoardPos: Offset,
+    scale: Float,
+    offset: Offset
+): Offset {
+    val startPos = (sourceBoardPos * scale) + offset
+    val endPos = (targetBoardPos * scale) + offset
+    return BoardMathUtils.getBezierMidpoint(startPos, endPos)
+}
+
+private class FlowColorCache(
+    var colors: List<String> = emptyList(),
+    var initialized: Boolean = false
+)
+
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun BoardCanvas(
@@ -124,7 +208,7 @@ fun BoardCanvas(
     nodeSizes: Map<Long, IntSize>,
     isReadOnly: Boolean = false,
     problematicConnections: Set<Connection> = emptySet(),
-    portLayoutVersion: Int = 0,
+    portLayoutVersion: LongState? = null,
     onTogglePaintTool: () -> Unit = {},
     onToggleWashTool: () -> Unit = {},
     onSelectPaintColor: (String) -> Unit = {},
@@ -454,36 +538,56 @@ fun BoardCanvas(
             )
     ) {
         val draggedId = state.draggedNodeId
-        val isDraggedNode = draggedId != null && flow.nodes.any { it.id == draggedId }
-        val isDraggedGroup = draggedId != null && flow.groups.any { it.id == draggedId }
-        val isDraggedLabel = draggedId != null && flow.labels.any { it.id == draggedId }
-        val isDraggedPoint = draggedId != null && flow.junctions.any { it.id == draggedId }
+        val isDraggedNode = remember(draggedId, flow.nodes) {
+            draggedId != null && flow.nodes.any { it.id == draggedId }
+        }
+        val isDraggedGroup = remember(draggedId, flow.groups) {
+            draggedId != null && flow.groups.any { it.id == draggedId }
+        }
+        val isDraggedLabel = remember(draggedId, flow.labels) {
+            draggedId != null && flow.labels.any { it.id == draggedId }
+        }
+        val isDraggedPoint = remember(draggedId, flow.junctions) {
+            draggedId != null && flow.junctions.any { it.id == draggedId }
+        }
 
-        val isDraggedInSelection = draggedId != null && (
-            (isDraggedNode && state.selectedNodeIds.contains(draggedId)) ||
-            (isDraggedGroup && state.selectedGroupIds.contains(draggedId)) ||
-            (isDraggedLabel && state.selectedLabelIds.contains(draggedId)) ||
-            (isDraggedPoint && state.selectedPointIds.contains(draggedId))
-        )
+        val isDraggedInSelection = remember(
+            draggedId,
+            isDraggedNode,
+            isDraggedGroup,
+            isDraggedLabel,
+            isDraggedPoint,
+            state.selectedNodeIds,
+            state.selectedGroupIds,
+            state.selectedLabelIds,
+            state.selectedPointIds
+        ) {
+            draggedId != null && (
+                (isDraggedNode && state.selectedNodeIds.contains(draggedId)) ||
+                (isDraggedGroup && state.selectedGroupIds.contains(draggedId)) ||
+                (isDraggedLabel && state.selectedLabelIds.contains(draggedId)) ||
+                (isDraggedPoint && state.selectedPointIds.contains(draggedId))
+            )
+        }
 
-        val movingGroupIds = remember(state.draggedNodeId, state.selectedGroupIds, isDraggedInSelection, flow.groups) {
-            if (state.draggedNodeId == null) emptySet()
-            else if (isDraggedInSelection) state.selectedGroupIds + (if (flow.groups.any { it.id == state.draggedNodeId }) setOf(state.draggedNodeId) else emptySet())
-            else if (flow.groups.any { it.id == state.draggedNodeId }) setOf(state.draggedNodeId)
+        val movingGroupIds = remember(draggedId, isDraggedGroup, state.selectedGroupIds, isDraggedInSelection) {
+            if (draggedId == null) emptySet()
+            else if (isDraggedInSelection) state.selectedGroupIds + (if (isDraggedGroup) setOf(draggedId) else emptySet())
+            else if (isDraggedGroup) setOf(draggedId)
             else emptySet()
         }
 
-        val movingLabelIds = remember(state.draggedNodeId, state.selectedLabelIds, isDraggedInSelection, flow.labels) {
-            if (state.draggedNodeId == null) emptySet()
-            else if (isDraggedInSelection) state.selectedLabelIds + (if (flow.labels.any { it.id == state.draggedNodeId }) setOf(state.draggedNodeId) else emptySet())
-            else if (flow.labels.any { it.id == state.draggedNodeId }) setOf(state.draggedNodeId)
+        val movingLabelIds = remember(draggedId, isDraggedLabel, state.selectedLabelIds, isDraggedInSelection) {
+            if (draggedId == null) emptySet()
+            else if (isDraggedInSelection) state.selectedLabelIds + (if (isDraggedLabel) setOf(draggedId) else emptySet())
+            else if (isDraggedLabel) setOf(draggedId)
             else emptySet()
         }
 
-        val movingPointIds = remember(state.draggedNodeId, state.selectedPointIds, isDraggedInSelection, flow.junctions, state.capturedJunctionIds) {
-            val base = if (state.draggedNodeId == null) emptySet()
-            else if (isDraggedInSelection) state.selectedPointIds + (if (flow.junctions.any { it.id == state.draggedNodeId }) setOf(state.draggedNodeId) else emptySet())
-            else if (flow.junctions.any { it.id == state.draggedNodeId }) setOf(state.draggedNodeId)
+        val movingPointIds = remember(draggedId, isDraggedPoint, state.selectedPointIds, isDraggedInSelection, state.capturedJunctionIds) {
+            val base = if (draggedId == null) emptySet()
+            else if (isDraggedInSelection) state.selectedPointIds + (if (isDraggedPoint) setOf(draggedId) else emptySet())
+            else if (isDraggedPoint) setOf(draggedId)
             else emptySet()
             base + state.capturedJunctionIds
         }
@@ -512,10 +616,15 @@ fun BoardCanvas(
             }
         }
 
+        val renderedFlow = remember(flow, renderedGroups, renderedJunctions) {
+            if (renderedGroups === flow.groups && renderedJunctions === flow.junctions) flow
+            else flow.copy(groups = renderedGroups, junctions = renderedJunctions)
+        }
+
         // 1. Grid and Connections Canvas
         BoardGridAndConnectionsCanvas(
             state = state,
-            flow = flow.copy(groups = renderedGroups, junctions = renderedJunctions),
+            flow = renderedFlow,
             interactionState = interactionState,
             isDrawingConnection = isDrawingConnection,
             connectionStartNodeId = connectionStartNodeId,
@@ -534,15 +643,23 @@ fun BoardCanvas(
         )
 
         // 1.1 Groups Layer (Behind nodes and labels)
+        val groupConnectionFlags = remember(flow.groups, flow.connections) {
+            computeGroupConnectionFlags(flow.groups, flow.connections)
+        }
+        val draggedNode = remember(draggedId, state.flow.nodes) {
+            draggedId?.let { id -> state.flow.nodes.find { it.id == id } }
+        }
+        val draggedNodeCurrPos = draggedNode?.let { it.position + state.currentDragOffset }
+
         flow.groups.forEach { group ->
             androidx.compose.runtime.key(group.id) {
-                val hasIncoming = flow.connections.any { it.targetNodeId in group.nodeIds && it.sourceNodeId !in group.nodeIds }
-                val hasOutgoing = flow.connections.any { it.sourceNodeId in group.nodeIds && it.targetNodeId !in group.nodeIds }
-                val isDropTarget = state.draggedNodeId != null && state.flow.nodes.find { it.id == state.draggedNodeId }?.let { dNode ->
-                    val currPos = dNode.position + state.currentDragOffset
-                    currPos.x >= group.position.x && currPos.x <= group.position.x + group.size.x &&
-                    currPos.y >= group.position.y && currPos.y <= group.position.y + group.size.y
-                } ?: false
+                val hasIncoming = group.id in groupConnectionFlags.groupsWithIncoming
+                val hasOutgoing = group.id in groupConnectionFlags.groupsWithOutgoing
+                val isDropTarget = draggedNodeCurrPos != null &&
+                    draggedNodeCurrPos.x >= group.position.x &&
+                    draggedNodeCurrPos.x <= group.position.x + group.size.x &&
+                    draggedNodeCurrPos.y >= group.position.y &&
+                    draggedNodeCurrPos.y <= group.position.y + group.size.y
 
                 val isGroupSelected = state.selectedGroupIds.contains(group.id)
                 val isMoving = movingGroupIds.contains(group.id)
@@ -675,6 +792,7 @@ fun BoardCanvas(
         )
 
         // 4. Order Badges
+        val boardOffsetCompose = state.offset.toComposeOffset()
         flow.connections.forEach { conn ->
             if (conn.orderIndex != null) {
                 androidx.compose.runtime.key(
@@ -683,109 +801,42 @@ fun BoardCanvas(
                     conn.targetNodeId,
                     conn.targetPortId
                 ) {
-                    val sourcePortBoardPos = getPortBoardPosition(conn.sourceNodeId, conn.sourcePortId, true)
-                    val targetPortBoardPos = getPortBoardPosition(conn.targetNodeId, conn.targetPortId, false)
-                    if (sourcePortBoardPos != null && targetPortBoardPos != null) {
-                        val startPos = (sourcePortBoardPos * state.scale) + state.offset
-                        val endPos = (targetPortBoardPos * state.scale) + state.offset
-                        val midPoint = BoardMathUtils.getBezierMidpoint(startPos, endPos)
-
-                        var showMenu by remember { mutableStateOf(false) }
-
-                        Box(
-                            modifier = Modifier
-                                .testTag("order_badge_${conn.sourceNodeId}_${conn.targetNodeId}")
-                                .offset {
-                                    val currentSourcePortBoardPos = getPortBoardPosition(conn.sourceNodeId, conn.sourcePortId, true)
-                                    val currentTargetPortBoardPos = getPortBoardPosition(conn.targetNodeId, conn.targetPortId, false)
-                                    if (currentSourcePortBoardPos != null && currentTargetPortBoardPos != null) {
-                                        val currentStartPos = (currentSourcePortBoardPos * state.scale) + state.offset
-                                        val currentEndPos = (currentTargetPortBoardPos * state.scale) + state.offset
-                                        val currentMidPoint = BoardMathUtils.getBezierMidpoint(currentStartPos, currentEndPos)
-                                        IntOffset(
-                                            (currentMidPoint.x - spacing.mediumSmall.toPx()).roundToInt(),
-                                            (currentMidPoint.y - spacing.mediumSmall.toPx()).roundToInt()
-                                        )
-                                    } else {
-                                        IntOffset.Zero
-                                    }
-                                }
-                                .size(dimensions.iconMedium)
-                                .background(MaterialTheme.colorScheme.background, CircleShape)
-                                .border(dimensions.borderUnselected, MaterialTheme.colorScheme.primary, CircleShape)
-                                .clickable { showMenu = true },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = conn.orderIndex.toString(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onBackground,
-                                fontWeight = FontWeight.Bold
-                            )
-
-                            val overlay = LocalOverlayHost.current
-                            LaunchedEffect(showMenu) {
-                                if (showMenu) {
-                                    val scaledMidPoint = (midPoint * state.scale) + state.offset
-                                    val bounds = Rect(
-                                        left = scaledMidPoint.x,
-                                        top = scaledMidPoint.y,
-                                        right = scaledMidPoint.x,
-                                        bottom = scaledMidPoint.y
-                                    )
-                                    overlay?.show(
-                                        bounds = bounds,
-                                        onDismiss = { showMenu = false }
-                                    ) {
-                                        Card(
-                                            elevation = CardDefaults.cardElevation(defaultElevation = ToolkitTheme.dimensions.menuElevation),
-                                            shape = ToolkitTheme.shapes.large,
-                                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-                                            modifier = Modifier.widthIn(min = ToolkitTheme.dimensions.menuMinWidth).clip(ToolkitTheme.shapes.large)
-                                        ) {
-                                            Column(
-                                                modifier = Modifier.padding(
-                                                    horizontal = ToolkitTheme.spacing.xs,
-                                                    vertical = ToolkitTheme.spacing.xs
-                                                ),
-                                                verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.extraExtraSmall)
-                                            ) {
-                                                ToolkitDropdownMenuItem(
-                                                    text = { Text("Move to Start") },
-                                                    onClick = {
-                                                        onMoveConnectionFirst(conn)
-                                                        showMenu = false
-                                                    }
-                                                )
-                                                ToolkitDropdownMenuItem(
-                                                    text = { Text("Move to End") },
-                                                    onClick = {
-                                                        onMoveConnectionLast(conn)
-                                                        showMenu = false
-                                                    }
-                                                )
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    overlay?.hide()
-                                }
-                            }
-                        }
-                    }
+                    ConnectionOrderBadge(
+                        conn = conn,
+                        scale = state.scale,
+                        boardOffset = boardOffsetCompose,
+                        portLayoutVersion = portLayoutVersion,
+                        getPortBoardPosition = getPortBoardPosition,
+                        onMoveConnectionFirst = onMoveConnectionFirst,
+                        onMoveConnectionLast = onMoveConnectionLast
+                    )
                 }
             }
         }
 
         // 6. Floating App Bar (M3 Toolbar + Zoom Controls)
         val centerPosition = Offset(boardSize.width / 2f, boardSize.height / 2f)
-        val colorsInFlow = remember(flow) {
-            val nodeColors = flow.nodes.mapNotNull { it.color }.filter { it.isNotBlank() }
-            val connColors = flow.connections.mapNotNull { it.color }.filter { it.isNotBlank() }
-            val juncColors = flow.junctions.mapNotNull { it.color }.filter { it.isNotBlank() }
-            val groupColors = flow.groups.mapNotNull { it.color }.filter { it.isNotBlank() }
-            val labelColors = flow.labels.mapNotNull { it.color }.filter { it.isNotBlank() }
-            (nodeColors + connColors + juncColors + groupColors + labelColors).distinct()
+        val isActivelyDragging = state.draggedNodeId != null ||
+            interactionState.draggingJunctionId != null ||
+            interactionState.draggingWaypoint != null ||
+            interactionState.draggingSegment != null
+        val colorCache = remember { FlowColorCache() }
+        val skipColorScan = isActivelyDragging && colorCache.initialized
+        val colorsInFlow = remember(
+            if (skipColorScan) null else flow.nodes,
+            if (skipColorScan) null else flow.connections,
+            if (skipColorScan) null else flow.junctions,
+            if (skipColorScan) null else flow.groups,
+            if (skipColorScan) null else flow.labels
+        ) {
+            if (skipColorScan) {
+                colorCache.colors
+            } else {
+                collectDistinctFlowColors(flow).also {
+                    colorCache.colors = it
+                    colorCache.initialized = true
+                }
+            }
         }
 
         Box(modifier = Modifier.align(Alignment.BottomCenter)) {
@@ -825,4 +876,139 @@ fun BoardCanvas(
         }
     }
 }
+}
+
+@Composable
+private fun ConnectionOrderBadge(
+    conn: Connection,
+    scale: Float,
+    boardOffset: Offset,
+    portLayoutVersion: LongState?,
+    getPortBoardPosition: (Long, String, Boolean) -> Offset?,
+    onMoveConnectionFirst: (Connection) -> Unit,
+    onMoveConnectionLast: (Connection) -> Unit
+) {
+    val dimensions = ToolkitTheme.dimensions
+    val spacing = ToolkitTheme.spacing
+    val overlay = LocalOverlayHost.current
+    var showMenu by remember { mutableStateOf(false) }
+    var wasMenuShown by remember { mutableStateOf(false) }
+
+    DisposableEffect(overlay) {
+        onDispose {
+            if (wasMenuShown) {
+                wasMenuShown = false
+                overlay?.hide()
+            }
+        }
+    }
+
+    LaunchedEffect(showMenu, scale, boardOffset, overlay) {
+        if (showMenu) {
+            val sourcePos = getPortBoardPosition(conn.sourceNodeId, conn.sourcePortId, true)
+            val targetPos = getPortBoardPosition(conn.targetNodeId, conn.targetPortId, false)
+            if (sourcePos == null || targetPos == null) {
+                showMenu = false
+                return@LaunchedEffect
+            }
+            val popupPos = computeOrderBadgeScreenMidpoint(sourcePos, targetPos, scale, boardOffset)
+            val bounds = Rect(
+                left = popupPos.x,
+                top = popupPos.y,
+                right = popupPos.x,
+                bottom = popupPos.y
+            )
+            wasMenuShown = true
+            overlay?.show(
+                bounds = bounds,
+                onDismiss = { showMenu = false }
+            ) {
+                Card(
+                    elevation = CardDefaults.cardElevation(defaultElevation = ToolkitTheme.dimensions.menuElevation),
+                    shape = ToolkitTheme.shapes.large,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                    modifier = Modifier.widthIn(min = ToolkitTheme.dimensions.menuMinWidth).clip(ToolkitTheme.shapes.large)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(
+                            horizontal = ToolkitTheme.spacing.xs,
+                            vertical = ToolkitTheme.spacing.xs
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.extraExtraSmall)
+                    ) {
+                        ToolkitDropdownMenuItem(
+                            text = { Text("Move to Start") },
+                            onClick = {
+                                onMoveConnectionFirst(conn)
+                                showMenu = false
+                            }
+                        )
+                        ToolkitDropdownMenuItem(
+                            text = { Text("Move to End") },
+                            onClick = {
+                                onMoveConnectionLast(conn)
+                                showMenu = false
+                            }
+                        )
+                    }
+                }
+            }
+        } else if (wasMenuShown) {
+            wasMenuShown = false
+            overlay?.hide()
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .testTag("order_badge_${conn.sourceNodeId}_${conn.targetNodeId}")
+            .offset {
+                // Read portLayoutVersion strictly in placement phase.
+                if ((portLayoutVersion?.longValue ?: 0L) < 0L) return@offset IntOffset.Zero
+                val currentSourcePortBoardPos = getPortBoardPosition(conn.sourceNodeId, conn.sourcePortId, true)
+                val currentTargetPortBoardPos = getPortBoardPosition(conn.targetNodeId, conn.targetPortId, false)
+                if (currentSourcePortBoardPos != null && currentTargetPortBoardPos != null) {
+                    val currentMidPoint = computeOrderBadgeScreenMidpoint(
+                        currentSourcePortBoardPos,
+                        currentTargetPortBoardPos,
+                        scale,
+                        boardOffset
+                    )
+                    IntOffset(
+                        (currentMidPoint.x - spacing.mediumSmall.toPx()).roundToInt(),
+                        (currentMidPoint.y - spacing.mediumSmall.toPx()).roundToInt()
+                    )
+                } else {
+                    IntOffset.Zero
+                }
+            }
+            .graphicsLayer {
+                // Read portLayoutVersion strictly in draw phase and hide when port coordinates are not yet ready.
+                if ((portLayoutVersion?.longValue ?: 0L) < 0L) {
+                    alpha = 0f
+                    return@graphicsLayer
+                }
+                val hasCoords = getPortBoardPosition(conn.sourceNodeId, conn.sourcePortId, true) != null &&
+                    getPortBoardPosition(conn.targetNodeId, conn.targetPortId, false) != null
+                alpha = if (hasCoords) 1f else 0f
+            }
+            .size(dimensions.iconMedium)
+            .background(MaterialTheme.colorScheme.background, CircleShape)
+            .border(dimensions.borderUnselected, MaterialTheme.colorScheme.primary, CircleShape)
+            .clickable {
+                val hasCoords = getPortBoardPosition(conn.sourceNodeId, conn.sourcePortId, true) != null &&
+                    getPortBoardPosition(conn.targetNodeId, conn.targetPortId, false) != null
+                if (hasCoords) {
+                    showMenu = true
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = conn.orderIndex.toString(),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onBackground,
+            fontWeight = FontWeight.Bold
+        )
+    }
 }

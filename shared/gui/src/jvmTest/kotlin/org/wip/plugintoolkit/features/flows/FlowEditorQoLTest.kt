@@ -1,5 +1,6 @@
 package org.wip.plugintoolkit.features.flows
 
+import androidx.compose.ui.ImageComposeScene
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -1376,6 +1377,7 @@ class FlowEditorQoLTest {
             val b = orthoPoints[i + 1]
             assertTrue(a.x == b.x || a.y == b.y, "Segment from $a to $b must be strictly orthogonal")
         }
+        ImageComposeScene(width = 1, height = 1).close()
         val path = SplineMathUtils.buildConnectionPath(listOf(p0, p1, p2), ConnectionCurveStyle.Orthogonal)
         assertFalse(path.isEmpty)
     }

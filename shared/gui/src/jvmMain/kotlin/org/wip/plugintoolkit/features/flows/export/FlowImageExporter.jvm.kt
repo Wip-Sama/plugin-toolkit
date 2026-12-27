@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import co.touchlab.kermit.Logger
 import org.jetbrains.skia.EncodedImageFormat
 import org.wip.plugintoolkit.core.theme.AppTheme
 import org.wip.plugintoolkit.core.theme.ToolkitTheme
@@ -39,12 +40,107 @@ import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.Transferable
 import java.awt.datatransfer.UnsupportedFlavorException
 import java.io.ByteArrayInputStream
+import java.util.concurrent.CompletableFuture
 import javax.imageio.ImageIO
+import javax.swing.SwingUtilities
+import kotlin.math.floor
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+internal const val MIN_EXPORT_DIMENSION_PX: Int = 100
+internal const val MAX_EXPORT_DIMENSION_PX: Int = 8192
+internal const val MAX_EXPORT_TOTAL_PIXELS: Long = 33_554_432L // 32 MP (~128 MiB RGBA)
+
+internal data class SafeExportGeometry(
+    val pixelWidth: Int,
+    val pixelHeight: Int,
+    val effectiveScale: Float,
+    val wasDownscaled: Boolean
+)
+
+/**
+ * Computes safe raster dimensions and effective scale capped below off-heap Skia memory spikes
+ * while preserving the flow's aspect ratio.
+ */
+internal fun computeSafeExportGeometry(
+    boundsWidth: Float,
+    boundsHeight: Float,
+    requestedScale: Float
+): SafeExportGeometry {
+    val safeBoundsWidth = boundsWidth.coerceAtLeast(1f)
+    val safeBoundsHeight = boundsHeight.coerceAtLeast(1f)
+    val safeRequestedScale = requestedScale.coerceAtLeast(0.01f)
+
+    val requestedWidth = safeBoundsWidth * safeRequestedScale
+    val requestedHeight = safeBoundsHeight * safeRequestedScale
+    val edgeScale = minOf(1f, MAX_EXPORT_DIMENSION_PX.toFloat() / maxOf(requestedWidth, requestedHeight, 1f))
+    val edgeScaledArea = (requestedWidth * edgeScale).toDouble() * (requestedHeight * edgeScale).toDouble()
+    val areaScale = if (edgeScaledArea > MAX_EXPORT_TOTAL_PIXELS.toDouble()) {
+        sqrt(MAX_EXPORT_TOTAL_PIXELS.toDouble() / edgeScaledArea).toFloat()
+    } else {
+        1f
+    }
+
+    val combinedFactor = edgeScale * areaScale
+    val wasDownscaled = combinedFactor < 0.9999f
+    val effectiveScale = safeRequestedScale * combinedFactor
+    val rawWidth = safeBoundsWidth * effectiveScale
+    val rawHeight = safeBoundsHeight * effectiveScale
+    val pixelWidth = (if (wasDownscaled) floor(rawWidth) else rawWidth).toInt().coerceIn(MIN_EXPORT_DIMENSION_PX, MAX_EXPORT_DIMENSION_PX)
+    val pixelHeight = (if (wasDownscaled) floor(rawHeight) else rawHeight).toInt().coerceIn(MIN_EXPORT_DIMENSION_PX, MAX_EXPORT_DIMENSION_PX)
+
+    return SafeExportGeometry(
+        pixelWidth = pixelWidth,
+        pixelHeight = pixelHeight,
+        effectiveScale = effectiveScale,
+        wasDownscaled = wasDownscaled
+    )
+}
 
 actual object FlowImageExporter {
 
     actual fun renderFlowToPng(
+        flow: Flow,
+        appearance: AppearanceSettings,
+        options: FlowImageExportOptions,
+        selectedNodeIds: Set<Long>,
+        selectedGroupIds: Set<Long>,
+        selectedLabelIds: Set<Long>,
+        selectedPointIds: Set<Long>,
+        measuredPortPositions: Map<Triple<Long, String, Boolean>, Offset>,
+        measuredNodeSizes: Map<Long, IntSize>
+    ): ByteArray? {
+        return if (SwingUtilities.isEventDispatchThread()) {
+            Logger.w { "FlowImageExporter.renderFlowToPng called on Swing EDT; offloading to worker thread" }
+            CompletableFuture.supplyAsync {
+                renderFlowToPngOffEdt(
+                    flow = flow,
+                    appearance = appearance,
+                    options = options,
+                    selectedNodeIds = selectedNodeIds,
+                    selectedGroupIds = selectedGroupIds,
+                    selectedLabelIds = selectedLabelIds,
+                    selectedPointIds = selectedPointIds,
+                    measuredPortPositions = measuredPortPositions,
+                    measuredNodeSizes = measuredNodeSizes
+                )
+            }.join()
+        } else {
+            renderFlowToPngOffEdt(
+                flow = flow,
+                appearance = appearance,
+                options = options,
+                selectedNodeIds = selectedNodeIds,
+                selectedGroupIds = selectedGroupIds,
+                selectedLabelIds = selectedLabelIds,
+                selectedPointIds = selectedPointIds,
+                measuredPortPositions = measuredPortPositions,
+                measuredNodeSizes = measuredNodeSizes
+            )
+        }
+    }
+
+    private fun renderFlowToPngOffEdt(
         flow: Flow,
         appearance: AppearanceSettings,
         options: FlowImageExportOptions,
@@ -72,14 +168,23 @@ actual object FlowImageExporter {
             padding = options.padding
         ) ?: return null
 
-        val scale = options.resolution.scale
-        val pixelWidth = (bounds.width * scale).roundToInt().coerceIn(100, 16384)
-        val pixelHeight = (bounds.height * scale).roundToInt().coerceIn(100, 16384)
+        val geometry = computeSafeExportGeometry(
+            boundsWidth = bounds.width,
+            boundsHeight = bounds.height,
+            requestedScale = options.resolution.scale
+        )
+        if (geometry.wasDownscaled) {
+            Logger.w {
+                "Flow image export exceeds safe off-heap cap; downscaled from " +
+                    "${(bounds.width * options.resolution.scale).roundToInt()}x${(bounds.height * options.resolution.scale).roundToInt()} " +
+                    "to ${geometry.pixelWidth}x${geometry.pixelHeight} (effectiveScale=${geometry.effectiveScale})"
+            }
+        }
 
         val scene = ImageComposeScene(
-            width = pixelWidth,
-            height = pixelHeight,
-            density = Density(scale)
+            width = geometry.pixelWidth,
+            height = geometry.pixelHeight,
+            density = Density(geometry.effectiveScale)
         )
 
         return try {
@@ -342,9 +447,11 @@ actual object FlowImageExporter {
                 }
             }
 
-            val image = scene.render()
-            val pngData = image.encodeToData(EncodedImageFormat.PNG)
-            pngData?.bytes
+            scene.render().use { image ->
+                image.encodeToData(EncodedImageFormat.PNG)?.use { pngData ->
+                    pngData.bytes
+                }
+            }
         } finally {
             scene.close()
         }

@@ -120,6 +120,7 @@ fun isPointerOverAnyLabel(
     }
 }
 
+@Composable
 fun Modifier.boardConnectionTapGesture(
     interactionState: BoardInteractionState,
     connections: List<Connection>,
@@ -145,89 +146,106 @@ fun Modifier.boardConnectionTapGesture(
     orthogonalPortLead: Boolean = false,
     groups: List<FlowGroup> = emptyList(),
     labels: List<FlowLabel> = emptyList()
-): Modifier = this.pointerInput(
-    connections,
-    getPortBoardPosition,
-    scale,
-    offset,
-    nodes,
-    nodeSizes,
-    isPaintToolActive,
-    isWashToolActive,
-    isEyedropperActive,
-    junctions,
-    curveStyle,
-    roundness,
-    orthogonalStepMode,
-    orthogonalPortLead,
-    groups,
-    labels
-) {
-    val d = density?.density ?: 1f
-    detectTapGestures(
-        onTap = { tapOffset ->
-            val collapsedGroupNodeIds = groups.filter { it.isCollapsed }.flatMap { it.nodeIds }.toSet()
-            val isOverNode = isPointerOverAnyNode(
-                screenPos = tapOffset,
-                nodes = nodes,
-                nodeSizes = nodeSizes,
-                scale = scale,
-                offset = offset,
-                defaultNodeWidthPx = defaultNodeWidthPx,
-                densityValue = d,
-                collapsedGroupNodeIds = collapsedGroupNodeIds,
-                hoveredNodeId = interactionState.hoveredNodeId
-            )
-            val isOverGroup = isPointerOverAnyGroup(tapOffset, groups, scale, offset)
-            val isOverLabel = isPointerOverAnyLabel(tapOffset, labels, scale, offset, d)
-            if (isOverNode || isOverGroup || isOverLabel) {
-                return@detectTapGestures
-            }
-            focusRequester.requestFocus()
-            val bestConnection = ConnectionHitTester.findClosestConnection(
-                position = tapOffset,
-                connections = connections,
-                getPortBoardPosition = getPortBoardPosition,
-                scale = scale,
-                offset = offset,
-                junctions = junctions,
-                curveStyle = curveStyle,
-                roundness = roundness,
-                groups = groups,
-                density = d,
-                stepMode = orthogonalStepMode,
-                orthogonalPortLead = orthogonalPortLead,
-                nodes = nodes
-            )
-            if (bestConnection != null) {
-                if (isEyedropperActive && onSampleColor != null) {
-                    onSampleColor(bestConnection.color ?: "#808080")
-                } else if (isPaintToolActive && onPaintConnection != null) {
-                    onPaintConnection(bestConnection)
-                } else if (isWashToolActive && onWashConnection != null) {
-                    onWashConnection(bestConnection)
+): Modifier {
+    val currentConnections by rememberUpdatedState(connections)
+    val currentScale by rememberUpdatedState(scale)
+    val currentOffset by rememberUpdatedState(offset)
+    val currentGetPortBoardPosition by rememberUpdatedState(getPortBoardPosition)
+    val currentFocusRequester by rememberUpdatedState(focusRequester)
+    val currentNodes by rememberUpdatedState(nodes)
+    val currentNodeSizes by rememberUpdatedState(nodeSizes)
+    val currentDensity by rememberUpdatedState(density)
+    val currentDefaultNodeWidthPx by rememberUpdatedState(defaultNodeWidthPx)
+    val currentOnClearSelection by rememberUpdatedState(onClearSelection)
+    val currentIsPaintToolActive by rememberUpdatedState(isPaintToolActive)
+    val currentIsWashToolActive by rememberUpdatedState(isWashToolActive)
+    val currentIsEyedropperActive by rememberUpdatedState(isEyedropperActive)
+    val currentOnPaintConnection by rememberUpdatedState(onPaintConnection)
+    val currentOnWashConnection by rememberUpdatedState(onWashConnection)
+    val currentOnSampleColor by rememberUpdatedState(onSampleColor)
+    val currentJunctions by rememberUpdatedState(junctions)
+    val currentCurveStyle by rememberUpdatedState(curveStyle)
+    val currentRoundness by rememberUpdatedState(roundness)
+    val currentOrthogonalStepMode by rememberUpdatedState(orthogonalStepMode)
+    val currentOrthogonalPortLead by rememberUpdatedState(orthogonalPortLead)
+    val currentGroups by rememberUpdatedState(groups)
+    val currentLabels by rememberUpdatedState(labels)
+
+    return this.pointerInput(interactionState) {
+        detectTapGestures(
+            onTap = { tapOffset ->
+                val d = currentDensity?.density ?: 1f
+                val groupsSnapshot = currentGroups
+                val nodesSnapshot = currentNodes
+                val scaleSnapshot = currentScale
+                val offsetSnapshot = currentOffset
+                val collapsedGroupNodeIds = groupsSnapshot.filter { it.isCollapsed }.flatMap { it.nodeIds }.toSet()
+                val isOverNode = isPointerOverAnyNode(
+                    screenPos = tapOffset,
+                    nodes = nodesSnapshot,
+                    nodeSizes = currentNodeSizes,
+                    scale = scaleSnapshot,
+                    offset = offsetSnapshot,
+                    defaultNodeWidthPx = currentDefaultNodeWidthPx,
+                    densityValue = d,
+                    collapsedGroupNodeIds = collapsedGroupNodeIds,
+                    hoveredNodeId = interactionState.hoveredNodeId
+                )
+                val isOverGroup = isPointerOverAnyGroup(tapOffset, groupsSnapshot, scaleSnapshot, offsetSnapshot)
+                val isOverLabel = isPointerOverAnyLabel(tapOffset, currentLabels, scaleSnapshot, offsetSnapshot, d)
+                if (isOverNode || isOverGroup || isOverLabel) {
+                    return@detectTapGestures
                 }
-            } else {
-                interactionState.selectedConnection = null
-                interactionState.selectedJunctionId = null
-                onClearSelection()
+                currentFocusRequester.requestFocus()
+                val bestConnection = ConnectionHitTester.findClosestConnection(
+                    position = tapOffset,
+                    connections = currentConnections,
+                    getPortBoardPosition = currentGetPortBoardPosition,
+                    scale = scaleSnapshot,
+                    offset = offsetSnapshot,
+                    junctions = currentJunctions,
+                    curveStyle = currentCurveStyle,
+                    roundness = currentRoundness,
+                    groups = groupsSnapshot,
+                    density = d,
+                    stepMode = currentOrthogonalStepMode,
+                    orthogonalPortLead = currentOrthogonalPortLead,
+                    nodes = nodesSnapshot
+                )
+                if (bestConnection != null) {
+                    if (currentIsEyedropperActive && currentOnSampleColor != null) {
+                        currentOnSampleColor?.invoke(bestConnection.color ?: "#808080")
+                    } else if (currentIsPaintToolActive && currentOnPaintConnection != null) {
+                        currentOnPaintConnection?.invoke(bestConnection)
+                    } else if (currentIsWashToolActive && currentOnWashConnection != null) {
+                        currentOnWashConnection?.invoke(bestConnection)
+                    }
+                } else {
+                    interactionState.selectedConnection = null
+                    interactionState.selectedJunctionId = null
+                    currentOnClearSelection()
+                }
             }
-        }
-    )
+        )
+    }
 }
 
+@Composable
 fun Modifier.boardPanGesture(
     focusRequester: FocusRequester,
     controlScheme: CanvasControlScheme? = null,
     shortcutManager: ShortcutManager? = null,
     onPan: (Offset) -> Unit
 ): Modifier {
+    val currentFocusRequester by rememberUpdatedState(focusRequester)
+    val currentOnPan by rememberUpdatedState(onPan)
+
     if (controlScheme == null) {
         return this.shortcutDrag(
             shortcutManager = shortcutManager,
             actionId = ShortcutActionId.FLOW_PAN_CANVAS,
-            onDragStart = { focusRequester.requestFocus() },
-            onDrag = onPan
+            onDragStart = { currentFocusRequester.requestFocus() },
+            onDrag = { delta -> currentOnPan(delta) }
         )
     }
 
@@ -254,7 +272,7 @@ fun Modifier.boardPanGesture(
                     ) {
                         val change = event.changes.firstOrNull() ?: continue
                         event.changes.forEach { it.consume() }
-                        focusRequester.requestFocus()
+                        currentFocusRequester.requestFocus()
                         var lastPos = change.position
 
                         while (true) {
@@ -273,7 +291,7 @@ fun Modifier.boardPanGesture(
                                 val currentPos = dragEvent.changes.firstOrNull()?.position ?: lastPos
                                 val delta = currentPos - lastPos
                                 dragEvent.changes.forEach { it.consume() }
-                                onPan(delta)
+                                currentOnPan(delta)
                                 lastPos = currentPos
                             }
                         }

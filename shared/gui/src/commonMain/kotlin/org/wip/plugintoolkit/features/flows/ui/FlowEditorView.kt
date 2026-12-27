@@ -28,6 +28,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,6 +68,7 @@ import org.wip.plugintoolkit.features.flows.model.NodeSerializationUtils
 import org.wip.plugintoolkit.features.flows.ui.toModelOffset
 import org.wip.plugintoolkit.features.flows.ui.canvas.BoardInteractionState
 import org.wip.plugintoolkit.features.flows.ui.canvas.ConnectionHitTester
+import org.wip.plugintoolkit.features.flows.ui.canvas.PortLayoutTracker
 import org.wip.plugintoolkit.features.flows.ui.canvas.StructuredConnectionStartInfo
 import org.wip.plugintoolkit.api.ParameterConditionEvaluator
 import org.wip.plugintoolkit.features.flows.viewmodel.FlowEditorViewModel
@@ -99,7 +101,9 @@ import plugintoolkit.composeapp.generated.resources.flow_readonly_reason_running
 import plugintoolkit.composeapp.generated.resources.flow_readonly_reason_used_in_other
 import kotlin.math.roundToInt
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.wip.plugintoolkit.core.utils.PlatformUtils
 import org.wip.plugintoolkit.features.flows.export.FlowImageExporter
 import org.wip.plugintoolkit.features.flows.ui.FlowExportImageDialog
@@ -123,6 +127,7 @@ fun FlowEditorView(
     val flow = state.flow
     val pluginManager = koinInject<org.wip.plugintoolkit.features.plugin.logic.PluginManager>()
     val pluginLocksState by pluginManager.pluginLocksState.collectAsState()
+    val pluginSettingsState by pluginManager.pluginSettingsState.collectAsState()
     val density = androidx.compose.ui.platform.LocalDensity.current
 
     var boardSize by remember { mutableStateOf(IntSize.Zero) }
@@ -172,12 +177,12 @@ fun FlowEditorView(
         }
     }
     var structuredConnectionStartInfo by remember { mutableStateOf<StructuredConnectionStartInfo?>(null) }
-    var portLayoutVersion by remember { mutableStateOf(0) }
-    val portLayouts = remember { mutableStateMapOf<Triple<Long, String, Boolean>, LayoutCoordinates>() }
+    val portLayoutVersion = remember { mutableLongStateOf(0L) }
+    val portLayoutTracker = remember { PortLayoutTracker() }
     val getPortBoardPosition = { nodeId: Long, portId: String, isOutput: Boolean ->
-        val coords = portLayouts[Triple(nodeId, portId, isOutput)]
+        val coords = portLayoutTracker.getCoordinates(nodeId, portId, isOutput)
         val boardCoords = boardLayoutCoordinates
-        if (coords != null && boardCoords != null && coords.isAttached) {
+        if (coords != null && boardCoords != null && coords.isAttached && boardCoords.isAttached) {
             val center = boardCoords.localBoundingBoxOf(coords, false).center
             (center - state.offset) / state.scale
         } else {
@@ -249,11 +254,37 @@ fun FlowEditorView(
         }
     }
 
-    val problematicConnections = remember(flow.connections, flow.nodes, pluginLocksState) {
+    val capabilityPluginIds = remember(flow.nodes) {
+        flow.nodes.mapNotNull { (it as? Node.CapabilityNode)?.pluginInfo?.id }.distinct()
+    }
+    LaunchedEffect(capabilityPluginIds) {
+        val missingIds = capabilityPluginIds.filter { it !in pluginManager.pluginSettingsState.value }
+        if (missingIds.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                missingIds.forEach { pluginId ->
+                    pluginManager.loadPluginSettings(pluginId)
+                }
+            }
+        }
+    }
+
+    val effectiveConnections = remember(flow.connections) {
+        flow.getEffectiveConnections()
+    }
+    val mergedLocks = remember(pluginLocksState) {
+        if (pluginLocksState.isEmpty()) {
+            emptyMap()
+        } else {
+            buildMap {
+                pluginLocksState.values.forEach { putAll(it) }
+            }
+        }
+    }
+
+    val problematicConnections = remember(flow.connections, flow.nodes, effectiveConnections, pluginLocksState, pluginSettingsState) {
         val result = mutableSetOf<Connection>()
         val nodeMap = flow.nodes.associateBy { it.id }
-        val effectiveConns = flow.getEffectiveConnections()
-        val multiConnectedInputs = effectiveConns.groupBy { Pair(it.targetNodeId, it.targetPortId) }
+        val multiConnectedInputs = effectiveConnections.groupBy { Pair(it.targetNodeId, it.targetPortId) }
             .filter { (targetPair, conns) ->
                 if (conns.size <= 1) false
                 else {
@@ -278,7 +309,7 @@ fun FlowEditorView(
                     val currentParams = sourceNode.inputs.associate {
                         it.id to NodeSerializationUtils.anyToJsonElement(it.value ?: it.defaultValue)
                     }
-                    val settings = pluginManager.loadPluginSettings(sourceNode.pluginInfo.id).settings
+                    val settings = pluginSettingsState[sourceNode.pluginInfo.id]?.settings ?: emptyMap()
                     val locks = pluginLocksState[sourceNode.pluginInfo.id] ?: emptyMap()
                     if (!ParameterConditionEvaluator.isSatisfied(outPort.condition, currentParams, settings, locks)) {
                         isSourceInactive = true
@@ -293,7 +324,7 @@ fun FlowEditorView(
                     val currentParams = targetNode.inputs.associate {
                         it.id to NodeSerializationUtils.anyToJsonElement(it.value ?: it.defaultValue)
                     }
-                    val settings = pluginManager.loadPluginSettings(targetNode.pluginInfo.id).settings
+                    val settings = pluginSettingsState[targetNode.pluginInfo.id]?.settings ?: emptyMap()
                     val locks = pluginLocksState[targetNode.pluginInfo.id] ?: emptyMap()
                     if (!ParameterConditionEvaluator.isSatisfied(inPort.condition, currentParams, settings, locks)) {
                         isTargetInactive = true
@@ -324,7 +355,7 @@ fun FlowEditorView(
                         val currentParams = node.inputs.associate {
                             it.id to NodeSerializationUtils.anyToJsonElement(it.value ?: it.defaultValue)
                         }
-                        val settings = pluginManager.loadPluginSettings(node.pluginInfo.id).settings
+                        val settings = pluginSettingsState[node.pluginInfo.id]?.settings ?: emptyMap()
                         val locks = pluginLocksState[node.pluginInfo.id] ?: emptyMap()
                         ParameterConditionEvaluator.isSatisfied(condition, currentParams, settings, locks)
                     } else {
@@ -345,7 +376,7 @@ fun FlowEditorView(
                     val currentParams = node.inputs.associate {
                         it.id to NodeSerializationUtils.anyToJsonElement(it.value ?: it.defaultValue)
                     }
-                    val settings = pluginManager.loadPluginSettings(node.pluginInfo.id).settings
+                    val settings = pluginSettingsState[node.pluginInfo.id]?.settings ?: emptyMap()
                     val locks = pluginLocksState[node.pluginInfo.id] ?: emptyMap()
                     ParameterConditionEvaluator.isSatisfied(condition, currentParams, settings, locks)
                 } else {
@@ -498,7 +529,13 @@ fun FlowEditorView(
             connectionStartPortId = connectionStartPortId,
             connectionStartIsOutput = connectionStartIsOutput,
             connectionCurrentPos = connectionCurrentPos,
-            onBoardLayoutCoordinatesChanged = { boardLayoutCoordinates = it },
+            onBoardLayoutCoordinatesChanged = { coords ->
+                val wasNull = boardLayoutCoordinates == null
+                boardLayoutCoordinates = coords
+                if (wasNull) {
+                    portLayoutVersion.longValue++
+                }
+            },
             onBoardSizeChanged = { boardSize = it },
             onDeleteConnection = { viewModel.onEvent(FlowEvent.DeleteConnection(it)) },
             onDetachConnection = { connection, isSource, offset ->
@@ -557,7 +594,9 @@ fun FlowEditorView(
                 viewModel.onEvent(FlowEvent.ClearSelection)
             },
             onDeleteSelectedNodes = {
-                portLayouts.keys.removeAll { state.selectedNodeIds.contains(it.first) }
+                if (portLayoutTracker.removeNodePorts(state.selectedNodeIds)) {
+                    portLayoutVersion.longValue++
+                }
                 viewModel.onEvent(FlowEvent.DeleteSelectedNodes)
             },
             onCopy = { viewModel.onEvent(FlowEvent.CopySelectedNodes) },
@@ -740,42 +779,107 @@ fun FlowEditorView(
                 val collapsedGroupNodeIds = remember(flow.groups) {
                     flow.groups.filter { it.isCollapsed }.flatMap { it.nodeIds }.toSet()
                 }
+                val connectedInputsByNode = remember(flow.connections) {
+                    buildMap<Long, MutableSet<String>> {
+                        flow.connections.forEach { conn ->
+                            getOrPut(conn.targetNodeId) { mutableSetOf() }.add(conn.targetPortId)
+                        }
+                    }
+                }
+                val connectedOutputsByNode = remember(flow.connections) {
+                    buildMap<Long, MutableSet<String>> {
+                        flow.connections.forEach { conn ->
+                            getOrPut(conn.sourceNodeId) { mutableSetOf() }.add(conn.sourcePortId)
+                        }
+                    }
+                }
+                val hoveredWireTree = remember(hoveredConnection, flow.connections) {
+                    hoveredConnection?.let { flow.findConnectedWireTree(it) }
+                }
+                val hoveredWireTreeNodeIds = remember(hoveredWireTree, flow.connections) {
+                    hoveredWireTree?.let { flow.findConnectedNodesForWireTree(it) } ?: emptySet()
+                }
+                val hoveredWirePortsByNode = remember(hoveredWireTree) {
+                    if (hoveredWireTree == null) {
+                        emptyMap()
+                    } else {
+                        buildMap<Long, MutableSet<String>> {
+                            hoveredWireTree.forEach { conn ->
+                                getOrPut(conn.sourceNodeId) { mutableSetOf() }.add(conn.sourcePortId)
+                                getOrPut(conn.targetNodeId) { mutableSetOf() }.add(conn.targetPortId)
+                            }
+                        }
+                    }
+                }
+                val hoveredNodeConnectedSet = remember(hoveredNodeId, flow.connections) {
+                    hoveredNodeId?.let { flow.findConnectedNodesForNode(it) } ?: emptySet()
+                }
+                val draggedId = state.draggedNodeId
+                val isDraggedNode = remember(draggedId, flow.nodes) {
+                    draggedId != null && flow.nodes.any { it.id == draggedId }
+                }
+                val isDraggedGroup = remember(draggedId, flow.groups) {
+                    draggedId != null && flow.groups.any { it.id == draggedId }
+                }
+                val isDraggedLabel = remember(draggedId, flow.labels) {
+                    draggedId != null && flow.labels.any { it.id == draggedId }
+                }
+                val isDraggedPoint = remember(draggedId, flow.junctions) {
+                    draggedId != null && flow.junctions.any { it.id == draggedId }
+                }
+                val isDraggedInSelection = remember(
+                    draggedId,
+                    isDraggedNode,
+                    isDraggedGroup,
+                    isDraggedLabel,
+                    isDraggedPoint,
+                    state.selectedNodeIds,
+                    state.selectedGroupIds,
+                    state.selectedLabelIds,
+                    state.selectedPointIds
+                ) {
+                    draggedId != null && (
+                        (isDraggedNode && state.selectedNodeIds.contains(draggedId)) ||
+                        (isDraggedGroup && state.selectedGroupIds.contains(draggedId)) ||
+                        (isDraggedLabel && state.selectedLabelIds.contains(draggedId)) ||
+                        (isDraggedPoint && state.selectedPointIds.contains(draggedId))
+                    )
+                }
+                val movingGroupContainedNodeIds = remember(draggedId, isDraggedInSelection, state.selectedGroupIds, flow.groups) {
+                    if (draggedId == null) {
+                        emptySet()
+                    } else {
+                        buildSet {
+                            flow.groups.forEach { group ->
+                                if (group.id == draggedId || (isDraggedInSelection && group.id in state.selectedGroupIds)) {
+                                    addAll(group.nodeIds)
+                                }
+                            }
+                        }
+                    }
+                }
+                val startNodeForHighlight = remember(connectionStartNodeId, flow.nodes) {
+                    connectionStartNodeId?.let { id -> flow.nodes.find { it.id == id } }
+                }
 
                 flow.nodes.forEach { node ->
                     if (collapsedGroupNodeIds.contains(node.id)) return@forEach
                     key(node.id) {
-                        val isDragged = state.draggedNodeId == node.id
-                        val draggedId = state.draggedNodeId
-                        val isDraggedNode = draggedId != null && flow.nodes.any { it.id == draggedId }
-                        val isDraggedGroup = draggedId != null && flow.groups.any { it.id == draggedId }
-                        val isDraggedLabel = draggedId != null && flow.labels.any { it.id == draggedId }
-                        val isDraggedPoint = draggedId != null && flow.junctions.any { it.id == draggedId }
-
-                        val isDraggedInSelection = draggedId != null && (
-                            (isDraggedNode && state.selectedNodeIds.contains(draggedId)) ||
-                            (isDraggedGroup && state.selectedGroupIds.contains(draggedId)) ||
-                            (isDraggedLabel && state.selectedLabelIds.contains(draggedId)) ||
-                            (isDraggedPoint && state.selectedPointIds.contains(draggedId))
-                        )
+                        val isDragged = draggedId == node.id
                         val isPartOfSelectionDrag = isDraggedInSelection && state.selectedNodeIds.contains(node.id)
-                        val isContainedInMovingGroup = state.draggedNodeId != null && (
-                            (isDraggedInSelection && state.selectedGroupIds.any { gId -> flow.groups.find { it.id == gId }?.nodeIds?.contains(node.id) == true }) ||
-                            (flow.groups.find { it.id == state.draggedNodeId }?.nodeIds?.contains(node.id) == true)
-                        )
+                        val isContainedInMovingGroup = node.id in movingGroupContainedNodeIds
                         val dragOffset =
                             if (isDragged || isPartOfSelectionDrag || isContainedInMovingGroup) state.currentDragOffset.toComposeOffset() else Offset.Zero
-
 
                         val isNodeHighlighted = highlightedNodeId == node.id
                         val nodeHighlightedPortId = if (isNodeHighlighted) highlightedPortId else null
 
                         val nodeHighlightedPortColor =
                             if (isNodeHighlighted && highlightedPortId != null && connectionStartNodeId != null && connectionStartPortId != null) {
-                                val startNode = flow.nodes.find { it.id == connectionStartNodeId }
                                 val startPort = if (connectionStartIsOutput) {
-                                    startNode?.outputs?.find { it.id == connectionStartPortId }
+                                    startNodeForHighlight?.outputs?.find { it.id == connectionStartPortId }
                                 } else {
-                                    startNode?.inputs?.find { it.id == connectionStartPortId }
+                                    startNodeForHighlight?.inputs?.find { it.id == connectionStartPortId }
                                 }
 
                                 val targetPort = if (connectionStartIsOutput) {
@@ -809,50 +913,51 @@ fun FlowEditorView(
                                 } else null
                             } else null
 
-                        val nodeHighlightedPortIds = remember(node.id, nodeHighlightedPortId, hoveredConnection, flow.connections) {
-                            val ids = mutableSetOf<String>()
-                            if (nodeHighlightedPortId != null) {
-                                ids.add(nodeHighlightedPortId)
-                            }
-                            if (hoveredConnection != null) {
-                                val wireTree = flow.findConnectedWireTree(hoveredConnection)
-                                for (conn in wireTree) {
-                                    if (conn.sourceNodeId == node.id) {
-                                        ids.add(conn.sourcePortId)
-                                    }
-                                    if (conn.targetNodeId == node.id) {
-                                        ids.add(conn.targetPortId)
-                                    }
-                                }
-                            }
-                            ids
-                        }
-
-                        val isConnectedToHoveredNode = remember(hoveredNodeId, node.id, flow.connections) {
-                            if (hoveredNodeId == null) false
-                            else flow.findConnectedNodesForNode(hoveredNodeId).contains(node.id)
-                        }
-
-                        val isDimmedByConnectionHover = remember(hoveredConnection, node.id, flow.connections) {
-                            if (hoveredConnection == null) false
-                            else {
-                                val wireTree = flow.findConnectedWireTree(hoveredConnection)
-                                !flow.findConnectedNodesForWireTree(wireTree).contains(node.id)
+                        val hoveredPortsForNode = hoveredWirePortsByNode[node.id]
+                        val nodeHighlightedPortIds = remember(nodeHighlightedPortId, hoveredPortsForNode) {
+                            when {
+                                nodeHighlightedPortId == null && hoveredPortsForNode == null -> emptySet()
+                                nodeHighlightedPortId != null && hoveredPortsForNode == null -> setOf(nodeHighlightedPortId)
+                                nodeHighlightedPortId == null && hoveredPortsForNode != null -> hoveredPortsForNode
+                                else -> hoveredPortsForNode!! + nodeHighlightedPortId!!
                             }
                         }
 
+                        val isConnectedToHoveredNode = hoveredNodeId != null && node.id in hoveredNodeConnectedSet
+                        val isDimmedByConnectionHover = hoveredWireTree != null && node.id !in hoveredWireTreeNodeIds
                         val isDimmedByNodeHover = hoveredNodeId != null &&
                                 hoveredNodeId != node.id &&
                                 !isConnectedToHoveredNode
 
                         val isDimmed = isDimmedByConnectionHover || isDimmedByNodeHover
-                                
+
                         val targetAlpha = if (isDimmed) ToolkitTheme.opacity.disabled else 1f
                         val animatedAlpha by androidx.compose.animation.core.animateFloatAsState(
                             targetValue = targetAlpha,
                             animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
                             label = "NodeAlpha"
                         )
+
+                        val nodeConnectedInputs = connectedInputsByNode[node.id] ?: emptySet()
+                        val nodeConnectedOutputs = connectedOutputsByNode[node.id] ?: emptySet()
+                        val nodeSettings = if (node is Node.CapabilityNode) {
+                            pluginSettingsState[node.pluginInfo.id]?.settings ?: emptyMap()
+                        } else {
+                            emptyMap()
+                        }
+                        val nodeLocks = if (node is Node.CapabilityNode) {
+                            pluginLocksState[node.pluginInfo.id] ?: mergedLocks
+                        } else {
+                            emptyMap()
+                        }
+                        val isNodeReady = remember(node, flow.connections, nodeSettings, nodeLocks, effectiveConnections) {
+                            node.isReady(
+                                flow.connections,
+                                if (node is Node.CapabilityNode) nodeSettings else null,
+                                if (node is Node.CapabilityNode) nodeLocks else null,
+                                effectiveConnections
+                            )
+                        }
 
                         NodeCardContainer(
                             nodePosition = node.position.toComposeOffset(),
@@ -861,25 +966,16 @@ fun FlowEditorView(
                             boardOffset = state.offset.toComposeOffset(),
                             alpha = animatedAlpha
                         ) {
-
-
                             NodeComponent(
                                 node = node,
-                                connectedInputPortIds = flow.connections.filter { it.targetNodeId == node.id }
-                                    .map { it.targetPortId }.toSet(),
-                                connectedOutputPortIds = flow.connections.filter { it.sourceNodeId == node.id }
-                                    .map { it.sourcePortId }.toSet(),
+                                connectedInputPortIds = nodeConnectedInputs,
+                                connectedOutputPortIds = nodeConnectedOutputs,
                                 inferredTypes = state.inferredTypes,
                                 inferredSemanticTypes = state.inferredSemanticTypes,
                                 validationErrors = state.validationErrors,
-                                isReady = node.isReady(
-                                    flow.connections,
-                                    if (node is Node.CapabilityNode) pluginManager.loadPluginSettings(node.pluginInfo.id).settings else null,
-                                    if (node is Node.CapabilityNode) {
-                                        pluginLocksState[node.pluginInfo.id] ?: pluginLocksState.values.fold(emptyMap()) { acc, m -> acc + m }
-                                    } else null,
-                                    flow.getEffectiveConnections()
-                                ),
+                                providedSettings = nodeSettings,
+                                providedLocks = nodeLocks,
+                                isReady = isNodeReady,
                                 onFocusLost = {
                                     if (viewModel.isAutoSaveEnabled && !state.isReadOnly) {
                                         viewModel.onEvent(FlowEvent.Save)
@@ -897,7 +993,9 @@ fun FlowEditorView(
                                 },
                                 onEndMove = { id -> viewModel.onEvent(FlowEvent.EndMoveNode(id, density.density)) },
                                 onDelete = { id ->
-                                    portLayouts.keys.removeAll { it.first == id }
+                                    if (portLayoutTracker.removeNodePorts(id)) {
+                                        portLayoutVersion.longValue++
+                                    }
                                     viewModel.onEvent(FlowEvent.DeleteNode(id))
                                 },
                                 onExpand = { id -> viewModel.onEvent(FlowEvent.ExpandSubFlow(id)) },
@@ -948,8 +1046,17 @@ fun FlowEditorView(
                                 onToggleInputsCollapse = { id -> viewModel.onEvent(FlowEvent.ToggleNodeInputsCollapse(id)) },
                                 onToggleOutputsCollapse = { id -> viewModel.onEvent(FlowEvent.ToggleNodeOutputsCollapse(id)) },
                                 onPortPositioned = { nodeId, portId, isOutput, coords ->
-                                    portLayouts[Triple(nodeId, portId, isOutput)] = coords
-                                    portLayoutVersion++
+                                    val key = Triple(nodeId, portId, isOutput)
+                                    if (portLayoutTracker.updatePort(
+                                            key = key,
+                                            coords = coords,
+                                            boardCoords = boardLayoutCoordinates,
+                                            scale = state.scale,
+                                            offset = state.offset.toComposeOffset()
+                                        )
+                                    ) {
+                                        portLayoutVersion.longValue++
+                                    }
                                 },
                                  onPortDisposed = { nodeId, portId, isOutput ->
                                      val targetNode = flow.nodes.find { it.id == nodeId }
@@ -958,9 +1065,8 @@ fun FlowEditorView(
                                      } else {
                                          targetNode?.inputs?.any { it.id == portId } == true
                                      }
-                                     if (!portStillExists) {
-                                         portLayouts.remove(Triple(nodeId, portId, isOutput))
-                                         portLayoutVersion++
+                                     if (!portStillExists && portLayoutTracker.removePort(Triple(nodeId, portId, isOutput))) {
+                                         portLayoutVersion.longValue++
                                      }
                                  },
                                   onStartConnection = { nodeId, portId, isOutput ->
@@ -1129,12 +1235,15 @@ fun FlowEditorView(
         }
 
         // 3. Top Status Bar (Overlay Layer)
+        val hasBrokenNodes = remember(flow.nodes) {
+            flow.nodes.any { it is Node.CapabilityNode && it.isBroken }
+        }
         FlowEditorTopBar(
             flowName = flow.name,
             isReadOnly = state.isReadOnly,
             readOnlyReasons = state.readOnlyReasons,
             hasUnsavedChanges = state.hasUnsavedChanges,
-            hasBrokenNodes = flow.nodes.any { it is Node.CapabilityNode && it.isBroken },
+            hasBrokenNodes = hasBrokenNodes,
             onRefreshBrokenNodes = { viewModel.onEvent(FlowEvent.RefreshBrokenNodes) },
             onExportImage = { showExportImageDialog = true },
             onSave = {
@@ -1233,6 +1342,23 @@ fun FlowEditorView(
                     state.selectedLabelIds.isNotEmpty() ||
                     state.selectedPointIds.isNotEmpty()
 
+            val collectMeasuredPortPositions = {
+                val measuredPositions = mutableMapOf<Triple<Long, String, Boolean>, Offset>()
+                for (node in flow.nodes) {
+                    for (input in node.inputs) {
+                        getPortBoardPosition(node.id, input.id, false)?.let {
+                            measuredPositions[Triple(node.id, input.id, false)] = it
+                        }
+                    }
+                    for (output in node.outputs) {
+                        getPortBoardPosition(node.id, output.id, true)?.let {
+                            measuredPositions[Triple(node.id, output.id, true)] = it
+                        }
+                    }
+                }
+                measuredPositions
+            }
+
             FlowExportImageDialog(
                 flow = flow,
                 hasSelection = hasSelection,
@@ -1243,35 +1369,30 @@ fun FlowEditorView(
                 nodeSizes = nodeSizes,
                 onExportToPng = { options ->
                     showExportImageDialog = false
+                    val measuredPositions = collectMeasuredPortPositions()
+                    val nodeSizesSnapshot = nodeSizes.toMap()
+                    val flowSnapshot = flow
+                    val selectedNodeIdsSnapshot = state.selectedNodeIds
+                    val selectedGroupIdsSnapshot = state.selectedGroupIds
+                    val selectedLabelIdsSnapshot = state.selectedLabelIds
+                    val selectedPointIdsSnapshot = state.selectedPointIds
                     coroutineScope.launch {
                         try {
-                            val measuredPositions = mutableMapOf<Triple<Long, String, Boolean>, Offset>()
-                            for (node in flow.nodes) {
-                                for (input in node.inputs) {
-                                    getPortBoardPosition(node.id, input.id, false)?.let {
-                                        measuredPositions[Triple(node.id, input.id, false)] = it
-                                    }
-                                }
-                                for (output in node.outputs) {
-                                    getPortBoardPosition(node.id, output.id, true)?.let {
-                                        measuredPositions[Triple(node.id, output.id, true)] = it
-                                    }
-                                }
+                            val bytes = withContext(Dispatchers.Default) {
+                                FlowImageExporter.renderFlowToPng(
+                                    flow = flowSnapshot,
+                                    options = options,
+                                    selectedNodeIds = selectedNodeIdsSnapshot,
+                                    selectedGroupIds = selectedGroupIdsSnapshot,
+                                    selectedLabelIds = selectedLabelIdsSnapshot,
+                                    selectedPointIds = selectedPointIdsSnapshot,
+                                    measuredPortPositions = measuredPositions,
+                                    measuredNodeSizes = nodeSizesSnapshot
+                                )
                             }
 
-                            val bytes = FlowImageExporter.renderFlowToPng(
-                                flow = flow,
-                                options = options,
-                                selectedNodeIds = state.selectedNodeIds,
-                                selectedGroupIds = state.selectedGroupIds,
-                                selectedLabelIds = state.selectedLabelIds,
-                                selectedPointIds = state.selectedPointIds,
-                                measuredPortPositions = measuredPositions,
-                                measuredNodeSizes = nodeSizes
-                            )
-
                             if (bytes != null) {
-                                val baseName = flow.name.ifBlank { "flow" }.replace(Regex("[^a-zA-Z0-9_-]"), "_") + "_export"
+                                val baseName = flowSnapshot.name.ifBlank { "flow" }.replace(Regex("[^a-zA-Z0-9_-]"), "_") + "_export"
                                 val savedPath = PlatformUtils.saveFile(baseName, "png", bytes)
                                 if (savedPath != null) {
                                     notificationService.toast(exportSuccessMsg)
@@ -1286,35 +1407,32 @@ fun FlowEditorView(
                 },
                 onCopyToClipboard = { options ->
                     showExportImageDialog = false
+                    val measuredPositions = collectMeasuredPortPositions()
+                    val nodeSizesSnapshot = nodeSizes.toMap()
+                    val flowSnapshot = flow
+                    val selectedNodeIdsSnapshot = state.selectedNodeIds
+                    val selectedGroupIdsSnapshot = state.selectedGroupIds
+                    val selectedLabelIdsSnapshot = state.selectedLabelIds
+                    val selectedPointIdsSnapshot = state.selectedPointIds
                     coroutineScope.launch {
                         try {
-                            val measuredPositions = mutableMapOf<Triple<Long, String, Boolean>, Offset>()
-                            for (node in flow.nodes) {
-                                for (input in node.inputs) {
-                                    getPortBoardPosition(node.id, input.id, false)?.let {
-                                        measuredPositions[Triple(node.id, input.id, false)] = it
-                                    }
-                                }
-                                for (output in node.outputs) {
-                                    getPortBoardPosition(node.id, output.id, true)?.let {
-                                        measuredPositions[Triple(node.id, output.id, true)] = it
-                                    }
-                                }
+                            val bytes = withContext(Dispatchers.Default) {
+                                FlowImageExporter.renderFlowToPng(
+                                    flow = flowSnapshot,
+                                    options = options,
+                                    selectedNodeIds = selectedNodeIdsSnapshot,
+                                    selectedGroupIds = selectedGroupIdsSnapshot,
+                                    selectedLabelIds = selectedLabelIdsSnapshot,
+                                    selectedPointIds = selectedPointIdsSnapshot,
+                                    measuredPortPositions = measuredPositions,
+                                    measuredNodeSizes = nodeSizesSnapshot
+                                )
                             }
 
-                            val bytes = FlowImageExporter.renderFlowToPng(
-                                flow = flow,
-                                options = options,
-                                selectedNodeIds = state.selectedNodeIds,
-                                selectedGroupIds = state.selectedGroupIds,
-                                selectedLabelIds = state.selectedLabelIds,
-                                selectedPointIds = state.selectedPointIds,
-                                measuredPortPositions = measuredPositions,
-                                measuredNodeSizes = nodeSizes
-                            )
-
                             if (bytes != null) {
-                                val copied = FlowImageExporter.copyImageToClipboard(bytes)
+                                val copied = withContext(Dispatchers.IO) {
+                                    FlowImageExporter.copyImageToClipboard(bytes)
+                                }
                                 if (copied) {
                                     notificationService.toast(clipboardSuccessMsg)
                                 } else {

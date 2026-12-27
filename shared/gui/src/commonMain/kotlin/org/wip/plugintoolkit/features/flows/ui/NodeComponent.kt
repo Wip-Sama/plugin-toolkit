@@ -54,8 +54,8 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import org.wip.plugintoolkit.features.colorpicker.utils.toHex
+import kotlinx.serialization.json.JsonElement
 import org.jetbrains.compose.resources.stringResource
-import org.koin.compose.koinInject
 import org.wip.plugintoolkit.api.DataType
 import org.wip.plugintoolkit.api.ParameterConditionEvaluator
 import org.wip.plugintoolkit.api.ParameterRole
@@ -70,7 +70,6 @@ import org.wip.plugintoolkit.features.flows.ui.node.InputSectionType
 import org.wip.plugintoolkit.features.flows.ui.node.NodeInputSection
 import org.wip.plugintoolkit.features.flows.ui.node.NodeOutputSection
 import org.wip.plugintoolkit.features.flows.model.ValidationError
-import org.wip.plugintoolkit.features.plugin.logic.PluginManager
 import plugintoolkit.composeapp.generated.resources.Res
 import plugintoolkit.composeapp.generated.resources.node_hide_advanced_ports
 import plugintoolkit.composeapp.generated.resources.node_parameters_section
@@ -85,6 +84,8 @@ fun NodeComponent(
     inferredTypes: Map<Pair<Long, String>, DataType> = emptyMap(),
     inferredSemanticTypes: Map<Pair<Long, String>, List<SemanticType>> = emptyMap(),
     validationErrors: List<ValidationError> = emptyList(),
+    providedSettings: Map<String, JsonElement> = emptyMap(),
+    providedLocks: Map<String, Boolean> = emptyMap(),
     onMove: (Long, Offset, Boolean, Boolean) -> Unit, // id, delta, snap, showGhost
     onEndMove: (Long) -> Unit,
     onDelete: (Long) -> Unit,
@@ -148,15 +149,6 @@ fun NodeComponent(
         outputLocationsCollapsed = node.isCollapsed
     }
 
-    val pluginManager = koinInject<PluginManager>()
-    val providedSettings = remember(node) {
-        if (node is Node.CapabilityNode) {
-            pluginManager.loadPluginSettings(node.pluginInfo.id).settings
-        } else {
-            emptyMap()
-        }
-    }
-
     val currentParamElements = remember(node.inputs) {
         node.inputs.associate { input ->
             input.id to NodeSerializationUtils.anyToJsonElement(input.value ?: input.defaultValue)
@@ -169,18 +161,28 @@ fun NodeComponent(
 
     var showAdvancedPorts by remember(node.id) { mutableStateOf(false) }
 
-    val inactiveConnectedPortIds = remember(node.inputs, node.outputs, currentParamElements, providedSettings, connectedInputPortIds, connectedOutputPortIds) {
+    val inactiveConnectedPortIds = remember(
+        node.inputs,
+        node.outputs,
+        currentParamElements,
+        providedSettings,
+        providedLocks,
+        connectedInputPortIds,
+        connectedOutputPortIds
+    ) {
         val result = mutableSetOf<String>()
         for (input in node.inputs) {
             val isConnected = connectedInputPortIds.contains(input.id)
-            val isActive = input.condition == null || ParameterConditionEvaluator.isSatisfied(input.condition, currentParamElements, providedSettings)
+            val isActive = input.condition == null ||
+                ParameterConditionEvaluator.isSatisfied(input.condition, currentParamElements, providedSettings, providedLocks)
             if (!isActive && isConnected) {
                 result.add(input.id)
             }
         }
         for (output in node.outputs) {
             val isConnected = connectedOutputPortIds.contains(output.id)
-            val isActive = output.condition == null || ParameterConditionEvaluator.isSatisfied(output.condition, currentParamElements, providedSettings)
+            val isActive = output.condition == null ||
+                ParameterConditionEvaluator.isSatisfied(output.condition, currentParamElements, providedSettings, providedLocks)
             if (!isActive && isConnected) {
                 result.add(output.id)
             }
@@ -190,7 +192,8 @@ fun NodeComponent(
 
     fun isInputPortVisible(input: InputPort): Boolean {
         val isConnected = connectedInputPortIds.contains(input.id)
-        val isActive = input.condition == null || ParameterConditionEvaluator.isSatisfied(input.condition, currentParamElements, providedSettings)
+        val isActive = input.condition == null ||
+            ParameterConditionEvaluator.isSatisfied(input.condition, currentParamElements, providedSettings, providedLocks)
         return if (!isActive) {
             isConnected
         } else if (input.isAdvanced) {
@@ -202,7 +205,8 @@ fun NodeComponent(
 
     fun isOutputPortVisible(output: OutputPort): Boolean {
         val isConnected = connectedOutputPortIds.contains(output.id)
-        val isActive = output.condition == null || ParameterConditionEvaluator.isSatisfied(output.condition, currentParamElements, providedSettings)
+        val isActive = output.condition == null ||
+            ParameterConditionEvaluator.isSatisfied(output.condition, currentParamElements, providedSettings, providedLocks)
         return if (!isActive) {
             isConnected
         } else if (output.isAdvanced) {
@@ -415,6 +419,7 @@ fun NodeComponent(
                             inferredSemanticTypes = inferredSemanticTypes,
                             validationErrors = validationErrors,
                             providedSettings = providedSettings,
+                            providedLocks = providedLocks,
                             highlightedPortId = highlightedPortId,
                             highlightedPortIds = effectiveHighlightedPortIds,
                             highlightedPortColor = highlightedPortColor,

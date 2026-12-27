@@ -1,11 +1,10 @@
 package org.wip.plugintoolkit.features.flows.ui.canvas
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LongState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -14,57 +13,106 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PointMode
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import org.wip.plugintoolkit.core.theme.ToolkitTheme
 import org.wip.plugintoolkit.features.flows.model.Connection
 import org.wip.plugintoolkit.features.flows.model.Flow
-import org.wip.plugintoolkit.features.flows.ui.toComposeOffset
 import org.wip.plugintoolkit.features.flows.ui.snapToGrid
-import org.wip.plugintoolkit.features.flows.utils.BoardMathUtils
+import org.wip.plugintoolkit.features.flows.ui.toComposeOffset
 import org.wip.plugintoolkit.features.flows.utils.SplineMathUtils
 import org.wip.plugintoolkit.features.flows.viewmodel.FlowEditorState
 import org.wip.plugintoolkit.features.settings.model.ConnectionCurveStyle
 import org.wip.plugintoolkit.features.settings.model.OrthogonalStepMode
 import org.wip.plugintoolkit.shared.components.plugin.inputs.parseColorString
 
-private val sharedBezierPath = Path()
+private const val DEFAULT_NODE_BORDER_WIDTH_PX = 400f
 
-fun DrawScope.drawBezierCurve(start: Offset, end: Offset, color: Color, strokeWidth: Float) {
-    val controlPointOffset = kotlin.math.abs(end.x - start.x) / 2f
-    sharedBezierPath.reset()
-    sharedBezierPath.moveTo(start.x, start.y)
-    sharedBezierPath.cubicTo(
-        start.x + controlPointOffset, start.y,
-        end.x - controlPointOffset, end.y,
-        end.x, end.y
-    )
-    drawPath(
-        path = sharedBezierPath,
-        color = color,
-        style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
-    )
+private data class ConnectionEndpointKey(
+    val sourceNodeId: Long,
+    val sourcePortId: String,
+    val targetNodeId: Long,
+    val targetPortId: String
+)
+
+/**
+ * Reuses a single origin-aligned grid point list across pan, hover, and drag frames,
+ * rebuilding only when the grid dimensions or zoom step change.
+ */
+internal class GridPointsCache {
+    private var lastCols: Int = -1
+    private var lastRows: Int = -1
+    private var lastScaledGridSize: Float = -1f
+    private var points: ArrayList<Offset> = ArrayList()
+
+    fun getOriginPoints(cols: Int, rows: Int, scaledGridSize: Float): List<Offset> {
+        if (cols == lastCols && rows == lastRows && scaledGridSize == lastScaledGridSize) {
+            return points
+        }
+        val totalPoints = (cols + 1) * (rows + 1)
+        val buffer = ArrayList<Offset>(totalPoints)
+        for (i in 0..cols) {
+            val x = i * scaledGridSize
+            for (j in 0..rows) {
+                val y = j * scaledGridSize
+                buffer.add(Offset(x, y))
+            }
+        }
+        lastCols = cols
+        lastRows = rows
+        lastScaledGridSize = scaledGridSize
+        points = buffer
+        return buffer
+    }
 }
 
-fun DrawScope.drawBezierCurveSegment(
-    curve: BoardMathUtils.CubicBezierCurve,
-    color: Color,
-    strokeWidth: Float
-) {
-    sharedBezierPath.reset()
-    sharedBezierPath.moveTo(curve.p0.x, curve.p0.y)
-    sharedBezierPath.cubicTo(
-        curve.p1.x, curve.p1.y,
-        curve.p2.x, curve.p2.y,
-        curve.p3.x, curve.p3.y
-    )
-    drawPath(
-        path = sharedBezierPath,
-        color = color,
-        style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
-    )
+/**
+ * Cache key for a connection [Path] computed in scaled-board space (independent of pan offset).
+ */
+internal data class ConnectionPathCacheKey(
+    val boardPoints: List<Offset>,
+    val scale: Float,
+    val style: ConnectionCurveStyle,
+    val roundness: Float,
+    val stepMode: OrthogonalStepMode,
+    val orthogonalPortLead: Boolean,
+    val startHorizontal: Boolean,
+    val endHorizontal: Boolean,
+    val startFilletLeadIn: Offset?,
+    val endTrimDistance: Float,
+    val startBorderX: Float?,
+    val endBorderX: Float?,
+    val useMiddleRoute: Boolean,
+    val startPortLead: Boolean,
+    val endPortLead: Boolean
+)
+
+/**
+ * Double-buffered cache for connection [Path] instances that prunes unused entries each draw frame.
+ */
+internal class ConnectionPathCache<P> {
+    private var previous = HashMap<ConnectionPathCacheKey, P>()
+    private var current = HashMap<ConnectionPathCacheKey, P>()
+
+    fun beginFrame() {
+        current.clear()
+    }
+
+    fun getOrCompute(key: ConnectionPathCacheKey, builder: () -> P): P {
+        val cached = current[key] ?: previous[key]
+        val path = cached ?: builder()
+        current[key] = path
+        return path
+    }
+
+    fun endFrame() {
+        val oldPrevious = previous
+        previous = current
+        current = oldPrevious
+        current.clear()
+    }
 }
 
 @Composable
@@ -81,7 +129,7 @@ fun BoardGridAndConnectionsCanvas(
     getPortBoardPosition: (Long, String, Boolean) -> Offset?,
     connectionCurrentPos: Offset = Offset.Zero,
     problematicConnections: Set<Connection> = emptySet(),
-    portLayoutVersion: Int = 0,
+    portLayoutVersion: LongState? = null,
     curveStyle: ConnectionCurveStyle = ConnectionCurveStyle.CardinalSpline,
     roundness: Float = 0.5f,
     stepMode: OrthogonalStepMode = state.orthogonalStepMode ?: flow.orthogonalStepMode ?: OrthogonalStepMode.Auto,
@@ -97,7 +145,12 @@ fun BoardGridAndConnectionsCanvas(
     val connectionColor = MaterialTheme.colorScheme.primary
     val gridColor = MaterialTheme.colorScheme.outlineVariant
     val surfaceColor = MaterialTheme.colorScheme.surface
-    val junctionMap = flow.junctions.associate { it.id to it.position.toComposeOffset() }
+    val junctionMap = remember(flow.junctions) {
+        flow.junctions.associate { it.id to it.position.toComposeOffset() }
+    }
+    val nodesById = remember(flow.nodes) {
+        flow.nodes.associateBy { it.id }
+    }
 
     val hoveredWireTree = remember(interactionState.hoveredConnection, flow.connections) {
         interactionState.hoveredConnection?.let { flow.findConnectedWireTree(it) }
@@ -105,19 +158,69 @@ fun BoardGridAndConnectionsCanvas(
     val nodeHoveredWireTree = remember(interactionState.hoveredNodeId, flow.connections) {
         interactionState.hoveredNodeId?.let { flow.findAllConnectionsForNode(it) }
     }
-
-    val connectionAlphas = flow.connections.associateWith { connection ->
-        val isDimmedByConnectionHover = hoveredWireTree != null && connection !in hoveredWireTree
-        val isDimmedByNodeHover = nodeHoveredWireTree != null && connection !in nodeHoveredWireTree
-        val isDimmed = isDimmedByConnectionHover || isDimmedByNodeHover
-        if (isDimmed) opacity.disabled else 1f
+    val hoveredWireJunctionIds = remember(hoveredWireTree) {
+        hoveredWireTree?.let { tree ->
+            buildSet {
+                tree.forEach { conn ->
+                    conn.sourceJunctionId?.let { add(it) }
+                    conn.targetJunctionId?.let { add(it) }
+                }
+            }
+        }
+    }
+    val nodeHoveredWireJunctionIds = remember(nodeHoveredWireTree) {
+        nodeHoveredWireTree?.let { tree ->
+            buildSet {
+                tree.forEach { conn ->
+                    conn.sourceJunctionId?.let { add(it) }
+                    conn.targetJunctionId?.let { add(it) }
+                }
+            }
+        }
     }
 
+    val connectionAlphas = remember(flow.connections, hoveredWireTree, nodeHoveredWireTree, opacity.disabled) {
+        flow.connections.associateWith { connection ->
+            val isDimmedByConnectionHover = hoveredWireTree != null && connection !in hoveredWireTree
+            val isDimmedByNodeHover = nodeHoveredWireTree != null && connection !in nodeHoveredWireTree
+            val isDimmed = isDimmedByConnectionHover || isDimmedByNodeHover
+            if (isDimmed) opacity.disabled else 1f
+        }
+    }
+    val invalidConnectionKeys = remember(state.validationErrors) {
+        if (state.validationErrors.isEmpty()) {
+            emptySet()
+        } else {
+            state.validationErrors.mapTo(HashSet(state.validationErrors.size)) { error ->
+                ConnectionEndpointKey(
+                    sourceNodeId = error.sourceNodeId,
+                    sourcePortId = error.sourcePortId,
+                    targetNodeId = error.targetNodeId,
+                    targetPortId = error.targetPortId
+                )
+            }
+        }
+    }
+    val groupHighlightedNodeIds = remember(flow.groups, state.selectedGroupIds) {
+        if (state.selectedGroupIds.isEmpty()) {
+            emptySet()
+        } else {
+            buildSet {
+                flow.groups.forEach { group ->
+                    if (group.id in state.selectedGroupIds) {
+                        addAll(group.nodeIds)
+                    }
+                }
+            }
+        }
+    }
+    val gridPointsCache = remember { GridPointsCache() }
+    val connectionPathCache = remember { ConnectionPathCache<Path>() }
+
     Canvas(modifier = modifier.fillMaxSize().testTag("board_grid")) {
-        // Read portLayoutVersion and currentDragOffset to ensure canvas redraws reactively during node dragging
-        if (portLayoutVersion < 0) return@Canvas
+        // Read portLayoutVersion strictly in DrawScope so port layout updates invalidate drawing, not composition.
+        if ((portLayoutVersion?.longValue ?: 0L) < 0L) return@Canvas
         val canvasOffset = state.offset.toComposeOffset()
-        val _activeDragOffset = state.currentDragOffset
         val scaledGridSize = gridSize * state.scale
         val startX = (state.offset.x % scaledGridSize) - scaledGridSize
         val startY = (state.offset.y % scaledGridSize) - scaledGridSize
@@ -126,28 +229,22 @@ fun BoardGridAndConnectionsCanvas(
         val rows = (size.height / scaledGridSize).toInt() + 2
 
         if (state.scale >= 0.4f && scaledGridSize > 0f) {
-            val totalPoints = (cols + 1) * (rows + 1)
-            val gridPoints = ArrayList<Offset>(totalPoints)
-            for (i in 0..cols) {
-                val x = startX + i * scaledGridSize
-                for (j in 0..rows) {
-                    val y = startY + j * scaledGridSize
-                    gridPoints.add(Offset(x, y))
-                }
+            val gridPoints = gridPointsCache.getOriginPoints(cols, rows, scaledGridSize)
+            translate(left = startX, top = startY) {
+                drawPoints(
+                    points = gridPoints,
+                    pointMode = PointMode.Points,
+                    color = gridColor,
+                    strokeWidth = 3f * state.scale,
+                    cap = StrokeCap.Round
+                )
             }
-            drawPoints(
-                points = gridPoints,
-                pointMode = PointMode.Points,
-                color = gridColor,
-                strokeWidth = 3f * state.scale,
-                cap = StrokeCap.Round
-            )
         }
 
         // Draw junctions (Unified connection points)
         flow.junctions.forEach { junction ->
-            val isJuncDimmedByConn = hoveredWireTree != null && hoveredWireTree.none { it.sourceJunctionId == junction.id || it.targetJunctionId == junction.id }
-            val isJuncDimmedByNode = nodeHoveredWireTree != null && nodeHoveredWireTree.none { it.sourceJunctionId == junction.id || it.targetJunctionId == junction.id }
+            val isJuncDimmedByConn = hoveredWireJunctionIds != null && junction.id !in hoveredWireJunctionIds
+            val isJuncDimmedByNode = nodeHoveredWireJunctionIds != null && junction.id !in nodeHoveredWireJunctionIds
             val juncAlpha = if (isJuncDimmedByConn || isJuncDimmedByNode) opacity.disabled else 1f
 
             val center = (junction.position.toComposeOffset() * state.scale) + canvasOffset
@@ -164,8 +261,8 @@ fun BoardGridAndConnectionsCanvas(
             val isJunctionVisible = !state.hideConnectionPointsUnlessHovered ||
                     isHovered || isSelected ||
                     isDrawingConnection || interactionState.isDrawingStructuredConnection ||
-                    (hoveredWireTree != null && !isJuncDimmedByConn) ||
-                    (nodeHoveredWireTree != null && !isJuncDimmedByNode)
+                    (hoveredWireJunctionIds != null && !isJuncDimmedByConn) ||
+                    (nodeHoveredWireJunctionIds != null && !isJuncDimmedByNode)
 
             if (isJunctionVisible) {
                 drawCircle(
@@ -193,166 +290,202 @@ fun BoardGridAndConnectionsCanvas(
         }
 
         // Draw connections, waypoints, and midpoints
-        flow.connections.forEach { connection ->
-            val boardPoints = ConnectionHitTester.getConnectionBoardPoints(
-                connection = connection,
-                getPortBoardPosition = getPortBoardPosition,
-                junctionMap = junctionMap,
-                groups = flow.groups,
-                density = this.density
-            )
-            val screenPoints = boardPoints?.map { (it * state.scale) + canvasOffset }
-
-            if (screenPoints != null && screenPoints.size >= 2) {
-                val isInvalid = state.validationErrors.any {
-                    it.sourceNodeId == connection.sourceNodeId &&
-                            it.sourcePortId == connection.sourcePortId &&
-                            it.targetNodeId == connection.targetNodeId &&
-                            it.targetPortId == connection.targetPortId
-                }
-                val hasProblem = problematicConnections.contains(connection)
-                val isSelected = interactionState.selectedConnection == connection
-                val isHovered = interactionState.hoveredConnection == connection
-                val isGroupHighlighted = flow.groups.any { group ->
-                    state.selectedGroupIds.contains(group.id) &&
-                            (connection.sourceNodeId in group.nodeIds || connection.targetNodeId in group.nodeIds)
-                }
-                val connColor = connection.color
-                val baseColor = when {
-                    isInvalid -> customColors.red
-                    hasProblem -> customColors.warning
-                    !connColor.isNullOrBlank() -> parseColorString(connColor)
-                    else -> connectionColor
-                }
-                val color = when {
-                    isSelected -> { Color(0xFFFF9800) }
-                    isHovered && interactionState.hoveredConnectionIsSource == null -> { Color(0xFFFF2D55) }
-                    isGroupHighlighted -> { baseColor }
-                    else -> { baseColor }
-                }.copy(alpha = connectionAlphas[connection] ?: 1f)
-
-                val strokeWidth = if (isSelected || isHovered || isGroupHighlighted) {
-                    dimensions.strokeWidthMedium.toPx()
-                } else {
-                    dimensions.strokeWidthThin.toPx()
-                }
-                val (startIsHorizontal, endIsHorizontal) = ConnectionHitTester.getConnectionOrientations(
+        connectionPathCache.beginFrame()
+        try {
+            flow.connections.forEach { connection ->
+                val boardPoints = ConnectionHitTester.getConnectionBoardPoints(
                     connection = connection,
-                    connections = flow.connections,
-                    junctionMap = junctionMap,
                     getPortBoardPosition = getPortBoardPosition,
-                    groups = flow.groups,
-                    density = this.density,
-                    stepMode = stepMode,
-                    orthogonalPortLead = orthogonalPortLead,
-                    nodes = flow.nodes
-                )
-
-                val filletParams = ConnectionHitTester.getJunctionFilletParams(
-                    connection = connection,
-                    connections = flow.connections,
                     junctionMap = junctionMap,
-                    getPortBoardPosition = getPortBoardPosition,
                     groups = flow.groups,
-                    density = this.density,
-                    scale = state.scale,
-                    offset = canvasOffset,
-                    tension = roundness,
-                    stepMode = stepMode,
-                    orthogonalPortLead = orthogonalPortLead,
-                    nodes = flow.nodes
-                )
-                val effectiveStyle = curveStyle
-                val startBorderX = ConnectionHitTester.getSourceNodeBorderX(connection, flow.nodes)
-                val endBorderX = ConnectionHitTester.getTargetNodeBorderX(connection, flow.nodes)
-                val path = SplineMathUtils.buildConnectionPath(
-                    points = screenPoints,
-                    style = effectiveStyle,
-                    tension = roundness,
-                    startHorizontal = startIsHorizontal,
-                    endHorizontal = endIsHorizontal,
-                    scale = state.scale,
-                    canvasOffset = canvasOffset,
-                    stepMode = stepMode,
-                    startFilletLeadIn = filletParams.startFilletLeadIn,
-                    endTrimDistance = filletParams.endTrimDistance,
-                    useMiddleRouteForDirectConnection =
-                        ConnectionHitTester.usesMiddleRouteForDirectConnection(connection, orthogonalPortLead),
-                    startPortLead = ConnectionHitTester.hasStartPortLead(connection, orthogonalPortLead),
-                    endPortLead = ConnectionHitTester.hasEndPortLead(connection, orthogonalPortLead),
-                    startBorderX = startBorderX,
-                    endBorderX = endBorderX,
-                    boardPoints = boardPoints
-                )
-                drawPath(
-                    path = path,
-                    color = color,
-                    style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+                    density = this.density
                 )
 
-                // When holding Ctrl to reattach, indicate which end will detach with a prominent ring cap
-                if (isHovered && interactionState.hoveredConnectionIsSource != null) {
-                    val detachEndPos = if (interactionState.hoveredConnectionIsSource == true) screenPoints.first() else screenPoints.last()
-                    drawCircle(
-                        color = Color(0xFFFF2D55),
-                        radius = 9f * state.scale,
-                        center = detachEndPos
-                    )
-                    drawCircle(
-                        color = surfaceColor,
-                        radius = 5.5f * state.scale,
-                        center = detachEndPos
-                    )
-                }
+                if (boardPoints != null && boardPoints.size >= 2) {
+                    val isInvalid = invalidConnectionKeys.isNotEmpty() &&
+                        ConnectionEndpointKey(
+                            sourceNodeId = connection.sourceNodeId,
+                            sourcePortId = connection.sourcePortId,
+                            targetNodeId = connection.targetNodeId,
+                            targetPortId = connection.targetPortId
+                        ) in invalidConnectionKeys
+                    val hasProblem = problematicConnections.contains(connection)
+                    val isSelected = interactionState.selectedConnection == connection
+                    val isHovered = interactionState.hoveredConnection == connection
+                    val isGroupHighlighted = groupHighlightedNodeIds.isNotEmpty() &&
+                        (connection.sourceNodeId in groupHighlightedNodeIds ||
+                            connection.targetNodeId in groupHighlightedNodeIds)
+                    val connColor = connection.color
+                    val baseColor = when {
+                        isInvalid -> customColors.red
+                        hasProblem -> customColors.warning
+                        !connColor.isNullOrBlank() -> parseColorString(connColor)
+                        else -> connectionColor
+                    }
+                    val color = when {
+                        isSelected -> Color(0xFFFF9800)
+                        isHovered && interactionState.hoveredConnectionIsSource == null -> Color(0xFFFF2D55)
+                        isGroupHighlighted -> baseColor
+                        else -> baseColor
+                    }.copy(alpha = connectionAlphas[connection] ?: 1f)
 
-                // If floating connection, draw an open ring cap at the floating target end
-                if (connection.isFloating) {
-                    val endPos = screenPoints.last()
-                    drawCircle(
-                        color = surfaceColor,
-                        radius = 6f * state.scale,
-                        center = endPos
+                    val strokeWidth = if (isSelected || isHovered || isGroupHighlighted) {
+                        dimensions.strokeWidthMedium.toPx()
+                    } else {
+                        dimensions.strokeWidthThin.toPx()
+                    }
+                    val (startIsHorizontal, endIsHorizontal) = ConnectionHitTester.getConnectionOrientations(
+                        connection = connection,
+                        connections = flow.connections,
+                        junctionMap = junctionMap,
+                        getPortBoardPosition = getPortBoardPosition,
+                        groups = flow.groups,
+                        density = this.density,
+                        stepMode = stepMode,
+                        orthogonalPortLead = orthogonalPortLead,
+                        nodes = flow.nodes
                     )
-                    drawCircle(
-                        color = color,
-                        radius = 6f * state.scale,
-                        center = endPos,
-                        style = Stroke(width = 2.5f * state.scale)
+
+                    val filletParams = ConnectionHitTester.getJunctionFilletParams(
+                        connection = connection,
+                        connections = flow.connections,
+                        junctionMap = junctionMap,
+                        getPortBoardPosition = getPortBoardPosition,
+                        groups = flow.groups,
+                        density = this.density,
+                        scale = state.scale,
+                        offset = Offset.Zero,
+                        tension = roundness,
+                        stepMode = stepMode,
+                        orthogonalPortLead = orthogonalPortLead,
+                        nodes = flow.nodes
                     )
-                }
+                    val startBorderX = if (connection.sourceJunctionId == null && connection.sourceNodeId != Connection.FLOATING_NODE_ID) {
+                        nodesById[connection.sourceNodeId]?.let { it.position.x + DEFAULT_NODE_BORDER_WIDTH_PX }
+                    } else {
+                        null
+                    }
+                    val endBorderX = if (connection.targetJunctionId == null && !connection.isFloating && connection.targetNodeId != Connection.FLOATING_NODE_ID) {
+                        nodesById[connection.targetNodeId]?.position?.x
+                    } else {
+                        null
+                    }
+                    val useMiddleRoute = ConnectionHitTester.usesMiddleRouteForDirectConnection(connection, orthogonalPortLead)
+                    val startPortLead = ConnectionHitTester.hasStartPortLead(connection, orthogonalPortLead)
+                    val endPortLead = ConnectionHitTester.hasEndPortLead(connection, orthogonalPortLead)
+                    val cacheKey = ConnectionPathCacheKey(
+                        boardPoints = boardPoints,
+                        scale = state.scale,
+                        style = curveStyle,
+                        roundness = roundness,
+                        stepMode = stepMode,
+                        orthogonalPortLead = orthogonalPortLead,
+                        startHorizontal = startIsHorizontal,
+                        endHorizontal = endIsHorizontal,
+                        startFilletLeadIn = filletParams.startFilletLeadIn,
+                        endTrimDistance = filletParams.endTrimDistance,
+                        startBorderX = startBorderX,
+                        endBorderX = endBorderX,
+                        useMiddleRoute = useMiddleRoute,
+                        startPortLead = startPortLead,
+                        endPortLead = endPortLead
+                    )
+                    val path = connectionPathCache.getOrCompute(cacheKey) {
+                        val scaledPoints = boardPoints.map { it * state.scale }
+                        SplineMathUtils.buildConnectionPath(
+                            points = scaledPoints,
+                            style = curveStyle,
+                            tension = roundness,
+                            startHorizontal = startIsHorizontal,
+                            endHorizontal = endIsHorizontal,
+                            scale = state.scale,
+                            canvasOffset = Offset.Zero,
+                            stepMode = stepMode,
+                            startFilletLeadIn = filletParams.startFilletLeadIn,
+                            endTrimDistance = filletParams.endTrimDistance,
+                            useMiddleRouteForDirectConnection = useMiddleRoute,
+                            startPortLead = startPortLead,
+                            endPortLead = endPortLead,
+                            startBorderX = startBorderX,
+                            endBorderX = endBorderX,
+                            boardPoints = boardPoints
+                        )
+                    }
+                    translate(left = canvasOffset.x, top = canvasOffset.y) {
+                        drawPath(
+                            path = path,
+                            color = color,
+                            style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+                        )
+                    }
 
-                // Draw Waypoints (Unified connection points)
-                connection.waypoints.forEachIndexed { index, wp ->
-                    val center = (wp.toComposeOffset() * state.scale) + canvasOffset
-                    val isWpHovered = interactionState.hoveredWaypoint?.first == connection &&
-                            interactionState.hoveredWaypoint?.second == index
-                    val isWpDragging = interactionState.draggingWaypoint?.first == connection &&
-                            interactionState.draggingWaypoint?.second == index
-                            
-                    val isWpVisible = !state.hideConnectionPointsUnlessHovered ||
-                            isWpHovered || isWpDragging ||
-                            isDrawingConnection || interactionState.isDrawingStructuredConnection ||
-                            isHovered || isSelected || isGroupHighlighted ||
-                            (hoveredWireTree != null && connection in hoveredWireTree) ||
-                            (nodeHoveredWireTree != null && connection in nodeHoveredWireTree)
-
-                    if (isWpVisible) {
-                        val wpRadius = (if (isWpHovered || isWpDragging) 7.5f else 5.5f) * state.scale
-                        val wpColor = if (!connColor.isNullOrBlank()) parseColorString(connColor) else connectionColor
+                    // When holding Ctrl to reattach, indicate which end will detach with a prominent ring cap
+                    if (isHovered && interactionState.hoveredConnectionIsSource != null) {
+                        val detachBoardPos = if (interactionState.hoveredConnectionIsSource == true) boardPoints.first() else boardPoints.last()
+                        val detachEndPos = (detachBoardPos * state.scale) + canvasOffset
                         drawCircle(
-                            color = wpColor,
-                            radius = wpRadius,
-                            center = center
+                            color = Color(0xFFFF2D55),
+                            radius = 9f * state.scale,
+                            center = detachEndPos
                         )
                         drawCircle(
                             color = surfaceColor,
-                            radius = wpRadius,
-                            center = center,
-                            style = Stroke(width = 1.5f * state.scale)
+                            radius = 5.5f * state.scale,
+                            center = detachEndPos
                         )
+                    }
+
+                    // If floating connection, draw an open ring cap at the floating target end
+                    if (connection.isFloating) {
+                        val endPos = (boardPoints.last() * state.scale) + canvasOffset
+                        drawCircle(
+                            color = surfaceColor,
+                            radius = 6f * state.scale,
+                            center = endPos
+                        )
+                        drawCircle(
+                            color = color,
+                            radius = 6f * state.scale,
+                            center = endPos,
+                            style = Stroke(width = 2.5f * state.scale)
+                        )
+                    }
+
+                    // Draw Waypoints (Unified connection points)
+                    connection.waypoints.forEachIndexed { index, wp ->
+                        val center = (wp.toComposeOffset() * state.scale) + canvasOffset
+                        val isWpHovered = interactionState.hoveredWaypoint?.first == connection &&
+                                interactionState.hoveredWaypoint?.second == index
+                        val isWpDragging = interactionState.draggingWaypoint?.first == connection &&
+                                interactionState.draggingWaypoint?.second == index
+
+                        val isWpVisible = !state.hideConnectionPointsUnlessHovered ||
+                                isWpHovered || isWpDragging ||
+                                isDrawingConnection || interactionState.isDrawingStructuredConnection ||
+                                isHovered || isSelected || isGroupHighlighted ||
+                                (hoveredWireTree != null && connection in hoveredWireTree) ||
+                                (nodeHoveredWireTree != null && connection in nodeHoveredWireTree)
+
+                        if (isWpVisible) {
+                            val wpRadius = (if (isWpHovered || isWpDragging) 7.5f else 5.5f) * state.scale
+                            val wpColor = if (!connColor.isNullOrBlank()) parseColorString(connColor) else connectionColor
+                            drawCircle(
+                                color = wpColor,
+                                radius = wpRadius,
+                                center = center
+                            )
+                            drawCircle(
+                                color = surfaceColor,
+                                radius = wpRadius,
+                                center = center,
+                                style = Stroke(width = 1.5f * state.scale)
+                            )
+                        }
                     }
                 }
             }
+        } finally {
+            connectionPathCache.endFrame()
         }
 
         // Draw snapping indicator on wire
@@ -420,8 +553,8 @@ fun BoardGridAndConnectionsCanvas(
 
                 val previewSourceNodeId = if (connectionStartIsOutput) connectionStartNodeId else (if (isTargetNodePort) highlightedNodeId else null)
                 val previewTargetNodeId = if (!connectionStartIsOutput) connectionStartNodeId else (if (isTargetNodePort) highlightedNodeId else null)
-                val previewStartBorderX = previewSourceNodeId?.let { id -> flow.nodes.find { it.id == id } }?.let { it.position.x + 400f }
-                val previewEndBorderX = previewTargetNodeId?.let { id -> flow.nodes.find { it.id == id } }?.let { it.position.x }
+                val previewStartBorderX = previewSourceNodeId?.let { id -> nodesById[id] }?.let { it.position.x + DEFAULT_NODE_BORDER_WIDTH_PX }
+                val previewEndBorderX = previewTargetNodeId?.let { id -> nodesById[id] }?.position?.x
 
                 val path = SplineMathUtils.buildConnectionPath(
                     pts,
@@ -517,8 +650,8 @@ fun BoardGridAndConnectionsCanvas(
 
                 val isStartNodePort = interactionState.structuredConnectionStartNodeId != null && interactionState.structuredConnectionSourceJunctionId == null
                 val isEndNodePort = highlightedNodeId != null && highlightedPortId != null
-                val previewStartBorderX = if (isStartNodePort) flow.nodes.find { it.id == interactionState.structuredConnectionStartNodeId }?.let { it.position.x + 400f } else null
-                val previewEndBorderX = if (isEndNodePort) flow.nodes.find { it.id == highlightedNodeId }?.let { it.position.x } else null
+                val previewStartBorderX = if (isStartNodePort) nodesById[interactionState.structuredConnectionStartNodeId]?.let { it.position.x + DEFAULT_NODE_BORDER_WIDTH_PX } else null
+                val previewEndBorderX = if (isEndNodePort) nodesById[highlightedNodeId]?.position?.x else null
 
                 val previewPath = SplineMathUtils.buildConnectionPath(
                     previewScreenPts,

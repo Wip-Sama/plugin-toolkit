@@ -3,7 +3,10 @@ package org.wip.plugintoolkit.features.flows
 import androidx.compose.ui.geometry.Offset
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.koin.core.context.startKoin
 import org.koin.core.context.stopKoin
 import org.koin.dsl.module
@@ -11,6 +14,12 @@ import org.wip.plugintoolkit.api.DataType
 import org.wip.plugintoolkit.api.PrimitiveType
 import org.wip.plugintoolkit.core.utils.SemanticRegistry
 import org.wip.plugintoolkit.features.flows.export.FlowImageExporter
+import org.wip.plugintoolkit.features.flows.export.MAX_EXPORT_DIMENSION_PX
+import org.wip.plugintoolkit.features.flows.export.MAX_EXPORT_TOTAL_PIXELS
+import org.wip.plugintoolkit.features.flows.export.computeSafeExportGeometry
+import java.io.ByteArrayInputStream
+import javax.imageio.ImageIO
+import javax.swing.SwingUtilities
 import org.wip.plugintoolkit.features.flows.model.Connection
 import org.wip.plugintoolkit.features.flows.model.Flow
 import org.wip.plugintoolkit.features.flows.model.FlowGroup
@@ -351,5 +360,70 @@ class FlowImageExportTest {
         val result = FlowImageExporter.copyImageToClipboard(bytes)
         // If headless display is available in JVM environment, result is true
         assertTrue(result || !java.awt.GraphicsEnvironment.isHeadless())
+    }
+
+    @Test
+    fun testComputeSafeExportGeometryCapsOversizedDimensionsAndPreservesAspectRatio() {
+        val normal = computeSafeExportGeometry(boundsWidth = 1000f, boundsHeight = 500f, requestedScale = 2f)
+        assertEquals(2000, normal.pixelWidth)
+        assertEquals(1000, normal.pixelHeight)
+        assertEquals(2f, normal.effectiveScale)
+        assertFalse(normal.wasDownscaled)
+
+        val hugeSquare = computeSafeExportGeometry(boundsWidth = 20000f, boundsHeight = 20000f, requestedScale = 2f)
+        assertTrue(hugeSquare.wasDownscaled)
+        assertTrue(hugeSquare.pixelWidth <= MAX_EXPORT_DIMENSION_PX)
+        assertTrue(hugeSquare.pixelHeight <= MAX_EXPORT_DIMENSION_PX)
+        assertTrue(hugeSquare.pixelWidth.toLong() * hugeSquare.pixelHeight.toLong() <= MAX_EXPORT_TOTAL_PIXELS)
+        assertEquals(hugeSquare.pixelWidth, hugeSquare.pixelHeight)
+
+        val hugeWide = computeSafeExportGeometry(boundsWidth = 20000f, boundsHeight = 5000f, requestedScale = 2f)
+        assertTrue(hugeWide.wasDownscaled)
+        assertEquals(MAX_EXPORT_DIMENSION_PX, hugeWide.pixelWidth)
+        assertTrue(hugeWide.pixelHeight <= MAX_EXPORT_DIMENSION_PX)
+        assertTrue(hugeWide.pixelWidth.toLong() * hugeWide.pixelHeight.toLong() <= MAX_EXPORT_TOTAL_PIXELS)
+    }
+
+    @Test
+    fun testRenderFlowToPngHugeFlowIsCappedSafelyAndDecodesValidPng() {
+        val farNode = (node3 as Node.SystemNode).copy(id = 99L, position = ModelOffset(20000f, 20000f))
+        val hugeFlow = sampleFlow.copy(nodes = listOf(node1, farNode), groups = emptyList(), labels = emptyList(), junctions = emptyList(), connections = emptyList())
+        val options = FlowImageExportOptions(
+            scope = FlowImageExportScope.WholeFlow,
+            resolution = FlowImageExportResolution.UltraHD,
+            background = FlowImageExportBackground.SolidBackground,
+            padding = 40f
+        )
+
+        val bytes = FlowImageExporter.renderFlowToPng(
+            flow = hugeFlow,
+            appearance = AppearanceSettings(),
+            options = options
+        )
+
+        assertNotNull(bytes)
+        val decoded = ImageIO.read(ByteArrayInputStream(bytes))
+        assertNotNull(decoded)
+        assertTrue(decoded.width <= MAX_EXPORT_DIMENSION_PX)
+        assertTrue(decoded.height <= MAX_EXPORT_DIMENSION_PX)
+        assertTrue(decoded.width.toLong() * decoded.height.toLong() <= MAX_EXPORT_TOTAL_PIXELS)
+    }
+
+    @Test
+    fun testRenderFlowToPngRunsOffEdt() = runBlocking {
+        val options = FlowImageExportOptions(
+            scope = FlowImageExportScope.WholeFlow,
+            resolution = FlowImageExportResolution.Half
+        )
+        val bytes = withContext(Dispatchers.Default) {
+            assertFalse(SwingUtilities.isEventDispatchThread())
+            FlowImageExporter.renderFlowToPng(
+                flow = sampleFlow,
+                appearance = AppearanceSettings(),
+                options = options
+            )
+        }
+        assertNotNull(bytes)
+        assertEquals(0x89.toByte(), bytes[0])
     }
 }
