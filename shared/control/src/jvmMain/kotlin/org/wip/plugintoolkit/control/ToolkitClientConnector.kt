@@ -1,16 +1,27 @@
 package org.wip.plugintoolkit.control
 
 import co.touchlab.kermit.Logger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.koin.core.context.GlobalContext
-import org.koin.core.context.startKoin
-import org.koin.core.context.stopKoin
+import kotlinx.io.buffered
+import kotlinx.io.files.Path
+import kotlinx.io.files.SystemFileSystem
+import kotlinx.io.readString
+import kotlinx.io.writeString
+import kotlinx.serialization.json.Json
+import org.koin.core.Koin
+import org.koin.core.KoinApplication
+import org.koin.dsl.koinApplication
 import org.koin.dsl.module
 import org.wip.plugintoolkit.AppConfig
 import org.wip.plugintoolkit.control.local.InProcessToolkitClient
@@ -32,10 +43,11 @@ import org.wip.plugintoolkit.core.utils.LockResult
 import org.wip.plugintoolkit.features.job.logic.JobManager
 import org.wip.plugintoolkit.features.plugin.logic.PluginManager
 import org.wip.plugintoolkit.features.plugin.logic.PluginRegistry
-import org.wip.plugintoolkit.features.settings.logic.JvmSettingsPersistence
 import org.wip.plugintoolkit.features.settings.logic.SettingsPersistence
 import org.wip.plugintoolkit.features.settings.logic.SettingsRepository
+import org.wip.plugintoolkit.features.settings.model.AppSettings
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * How a headless client (CLI / future MCP / TUI) connects to PluginToolkit.
@@ -93,18 +105,118 @@ class ConnectedToolkitSession(
     private val cleanup: suspend () -> Unit
 ) : AutoCloseable {
 
-    @Volatile
-    private var closed = false
+    private val closed = AtomicBoolean(false)
 
+    /**
+     * Atomically and idempotently executes session teardown inside [NonCancellable] so locks,
+     * settings flushes, RPC listeners, and isolated DI containers always close even if the caller
+     * coroutine was cancelled.
+     */
     suspend fun closeAsync() {
-        if (closed) return
-        closed = true
-        cleanup()
+        if (!closed.compareAndSet(false, true)) return
+        withContext(NonCancellable) {
+            cleanup()
+        }
     }
 
     override fun close() {
-        if (closed) return
-        kotlinx.coroutines.runBlocking { closeAsync() }
+        if (closed.get()) return
+        runBlocking { closeAsync() }
+    }
+}
+
+/**
+ * Isolated per-session [KoinApplication] holder that keeps standalone host singletons completely
+ * out of Koin's static `GlobalContext`.
+ */
+private class IsolatedKoinHolder(
+    private val koinApplication: KoinApplication
+) : AutoCloseable {
+    private val closed = AtomicBoolean(false)
+
+    val koin: Koin
+        get() = koinApplication.koin
+
+    override fun close() {
+        if (closed.compareAndSet(false, true)) {
+            koinApplication.close()
+        }
+    }
+}
+
+/**
+ * Headless [SettingsPersistence] wired directly to [SystemConfig] without touching Koin `GlobalContext`
+ * or desktop AWT APIs.
+ */
+private class IsolatedSettingsPersistence(
+    private val systemConfig: SystemConfig,
+    private val isTransient: Boolean
+) : SettingsPersistence {
+    private val json = Json {
+        prettyPrint = true
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    private val settingsDirPath: String by lazy { systemConfig.getAppDataDir() }
+    private val settingsDir: Path by lazy { Path(settingsDirPath) }
+    private val settingsFile: Path by lazy { Path("$settingsDirPath/${systemConfig.SETTINGS_FILE_NAME}") }
+
+    override fun getSettingsDir(): String = settingsDirPath
+
+    override fun getJobsDir(): String {
+        val jobsDirPath = "$settingsDirPath/${systemConfig.JOBS_DIR_NAME}"
+        val jobsDir = Path(jobsDirPath)
+        if (!SystemFileSystem.exists(jobsDir)) {
+            SystemFileSystem.createDirectories(jobsDir)
+        }
+        return jobsDirPath
+    }
+
+    override suspend fun load(): AppSettings = withContext(Dispatchers.IO) {
+        if (isTransient) {
+            Logger.i { "IsolatedSettingsPersistence: Transient mode active, returning default AppSettings" }
+            return@withContext AppSettings()
+        }
+        try {
+            if (SystemFileSystem.exists(settingsFile)) {
+                val content = SystemFileSystem.source(settingsFile).buffered().use { it.readString() }
+                if (content.isBlank()) AppSettings() else json.decodeFromString<AppSettings>(content)
+            } else {
+                AppSettings()
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Logger.e(t) { "IsolatedSettingsPersistence: Error loading settings" }
+            AppSettings()
+        }
+    }
+
+    override suspend fun save(settings: AppSettings) = withContext(Dispatchers.IO) {
+        if (isTransient) {
+            Logger.d { "IsolatedSettingsPersistence: Transient mode active, disk save suppressed" }
+            return@withContext
+        }
+        try {
+            if (!SystemFileSystem.exists(settingsDir)) {
+                SystemFileSystem.createDirectories(settingsDir)
+            }
+            val content = json.encodeToString(AppSettings.serializer(), settings)
+            SystemFileSystem.sink(settingsFile).buffered().use { it.writeString(content) }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Logger.e(t) { "IsolatedSettingsPersistence: Error saving settings" }
+        }
+    }
+
+    override fun openLogFolder() {
+        Logger.d { "IsolatedSettingsPersistence: openLogFolder is unavailable in headless mode" }
+    }
+
+    override fun openLatestLog() {
+        Logger.d { "IsolatedSettingsPersistence: openLatestLog is unavailable in headless mode" }
     }
 }
 
@@ -138,21 +250,30 @@ private class HeadlessNotificationService(
  *
  * When another instance (Desktop App, Daemon, or another CLI invocation) already holds
  * `.lock`, connects to its authenticated loopback JSON-RPC 2.0 server. Otherwise acquires
- * `.lock` as [LockOwnerType.CLI], boots a scoped headless Koin runtime, and exposes a
- * short-lived [LocalJsonRpcServer] for the lifetime of the session so concurrent CLI
- * commands or a newly opened Desktop App can inspect status cleanly.
+ * `.lock` as [LockOwnerType.CLI], boots an isolated headless `koinApplication` runtime
+ * (never registering host singletons in Koin `GlobalContext`), and exposes a short-lived
+ * [LocalJsonRpcServer] for the lifetime of the session so concurrent CLI commands or a newly
+ * opened Desktop App can inspect status cleanly.
  */
 object ToolkitClientConnector {
 
     private const val RETRY_DELAY_MS = 250L
     private const val SETTINGS_LOAD_TIMEOUT_MS = 5000L
+    private const val MILLIS_PER_SECOND = 1000L
 
     suspend fun connect(options: ConnectionOptions): ConnectedToolkitSession {
+        return connectWithHooks(options)
+    }
+
+    internal suspend fun connectWithHooks(
+        options: ConnectionOptions,
+        afterKoinCreated: suspend (Koin) -> Unit = {}
+    ): ConnectedToolkitSession {
         val appDataDir = File(options.systemConfig.getAppDataDir())
         return when (options.mode) {
             ConnectionMode.ATTACH_ONLY -> connectAttachedOnly(appDataDir, options)
-            ConnectionMode.STANDALONE -> startStandalone(appDataDir, options)
-            ConnectionMode.AUTO -> connectAuto(appDataDir, options)
+            ConnectionMode.STANDALONE -> startStandalone(appDataDir, options, afterKoinCreated)
+            ConnectionMode.AUTO -> connectAuto(appDataDir, options, afterKoinCreated)
         }
     }
 
@@ -183,8 +304,12 @@ object ToolkitClientConnector {
         )
     }
 
-    private suspend fun connectAuto(appDataDir: File, options: ConnectionOptions): ConnectedToolkitSession {
-        val deadlineMs = System.currentTimeMillis() + options.lockWaitSeconds.coerceAtLeast(0) * 1000L
+    private suspend fun connectAuto(
+        appDataDir: File,
+        options: ConnectionOptions,
+        afterKoinCreated: suspend (Koin) -> Unit
+    ): ConnectedToolkitSession {
+        val deadlineMs = System.currentTimeMillis() + options.lockWaitSeconds.coerceAtLeast(0) * MILLIS_PER_SECOND
 
         while (true) {
             when (val lockResult = AppLockManager.acquireLock(
@@ -193,7 +318,11 @@ object ToolkitClientConnector {
                 ownerType = LockOwnerType.CLI
             )) {
                 is LockResult.Acquired -> {
-                    return startStandaloneWithHeldLock(options, releaseLockOnClose = true)
+                    return startStandaloneWithHeldLock(
+                        options = options,
+                        releaseLockOnClose = true,
+                        afterKoinCreated = afterKoinCreated
+                    )
                 }
 
                 is LockResult.AlreadyRunning -> {
@@ -247,7 +376,11 @@ object ToolkitClientConnector {
         }
     }
 
-    private suspend fun startStandalone(appDataDir: File, options: ConnectionOptions): ConnectedToolkitSession {
+    private suspend fun startStandalone(
+        appDataDir: File,
+        options: ConnectionOptions,
+        afterKoinCreated: suspend (Koin) -> Unit
+    ): ConnectedToolkitSession {
         val lockResult = if (options.forceLock) {
             AppLockManager.forceClearAndAcquire(appDataDir, options.systemConfig.LOCK_FILE_NAME, LockOwnerType.CLI)
         } else {
@@ -255,7 +388,11 @@ object ToolkitClientConnector {
         }
 
         return when (lockResult) {
-            is LockResult.Acquired -> startStandaloneWithHeldLock(options, releaseLockOnClose = true)
+            is LockResult.Acquired -> startStandaloneWithHeldLock(
+                options = options,
+                releaseLockOnClose = true,
+                afterKoinCreated = afterKoinCreated
+            )
             is LockResult.AlreadyRunning -> throw ToolkitException(
                 ToolkitErrorCode.CONFLICT,
                 "Another PluginToolkit instance (${lockResult.ownerType}, PID=${lockResult.pid}) is already running. " +
@@ -271,99 +408,132 @@ object ToolkitClientConnector {
 
     private suspend fun startStandaloneWithHeldLock(
         options: ConnectionOptions,
-        releaseLockOnClose: Boolean
+        releaseLockOnClose: Boolean,
+        afterKoinCreated: suspend (Koin) -> Unit
     ): ConnectedToolkitSession {
-        var startedKoinLocally = false
-        if (GlobalContext.getOrNull() != null) {
-            stopKoin()
-        }
-
-        val koinApp = try {
-            startKoin {
+        val koinHolder = try {
+            val isolatedApp = koinApplication {
                 modules(
                     coroutineModule,
+                    logicModule,
                     module {
                         single<SystemConfig> { options.systemConfig }
-                        single<SettingsPersistence> { JvmSettingsPersistence(isTransient = options.safeMode) }
+                        single<SettingsPersistence> {
+                            IsolatedSettingsPersistence(
+                                systemConfig = options.systemConfig,
+                                isTransient = options.safeMode
+                            )
+                        }
                         single<NotificationService> { HeadlessNotificationService(options.notificationSink) }
-                    },
-                    logicModule
+                    }
                 )
-            }.also { startedKoinLocally = true }
+            }
+            IsolatedKoinHolder(isolatedApp)
         } catch (t: Throwable) {
-            if (releaseLockOnClose) AppLockManager.releaseLock()
+            withContext(NonCancellable) {
+                if (releaseLockOnClose) {
+                    runCatching { AppLockManager.releaseLock() }
+                }
+            }
+            if (t is CancellationException) throw t
             throw ToolkitException(ToolkitErrorCode.INTERNAL_ERROR, "Failed to initialize Koin: ${t.message}", cause = t)
         }
 
-        val koin = koinApp.koin
-        val settingsRepository = koin.get<SettingsRepository>()
-        val pluginRegistry = koin.get<PluginRegistry>()
-        val pluginManager = koin.get<PluginManager>()
-        val jobManager = koin.get<JobManager>()
+        var jobManager: JobManager? = null
+        var rpcServer: LocalJsonRpcServer? = null
 
-        withTimeoutOrNull(SETTINGS_LOAD_TIMEOUT_MS) {
-            settingsRepository.isLoaded.first { it }
-        }
+        return try {
+            val koin = koinHolder.koin
+            afterKoinCreated(koin)
 
-        when (options.initProfile) {
-            StandaloneInitProfile.MINIMAL -> Unit
-            StandaloneInitProfile.PLUGINS_METADATA -> {
-                pluginRegistry.initialize()
+            val settingsRepository = koin.get<SettingsRepository>()
+            val pluginRegistry = koin.get<PluginRegistry>()
+            val pluginManager = koin.get<PluginManager>()
+            val resolvedJobManager = koin.get<JobManager>().also { jobManager = it }
+
+            withTimeoutOrNull(SETTINGS_LOAD_TIMEOUT_MS) {
+                settingsRepository.isLoaded.first { it }
             }
-            StandaloneInitProfile.FULL_RUNTIME -> {
-                pluginRegistry.initialize()
-                val candidates = pluginManager.installedPlugins.value.filter { plugin ->
-                    plugin.isEnabled &&
-                        plugin.isValidated &&
-                        (options.targetPluginIds.isEmpty() || plugin.pkg in options.targetPluginIds)
+
+            when (options.initProfile) {
+                StandaloneInitProfile.MINIMAL -> Unit
+                StandaloneInitProfile.PLUGINS_METADATA -> {
+                    pluginRegistry.initialize()
                 }
-                candidates.forEach { plugin ->
-                    runCatching { pluginManager.loadPlugin(plugin.pkg) }
-                        .onFailure { Logger.w(it) { "Standalone init: failed to load plugin '${plugin.pkg}'" } }
+                StandaloneInitProfile.FULL_RUNTIME -> {
+                    pluginRegistry.initialize()
+                    val candidates = pluginManager.installedPlugins.value.filter { plugin ->
+                        plugin.isEnabled &&
+                            plugin.isValidated &&
+                            (options.targetPluginIds.isEmpty() || plugin.pkg in options.targetPluginIds)
+                    }
+                    candidates.forEach { plugin ->
+                        runCatching { pluginManager.loadPlugin(plugin.pkg) }
+                            .onFailure { Logger.w(it) { "Standalone init: failed to load plugin '${plugin.pkg}'" } }
+                    }
                 }
             }
-        }
 
-        val inProcess = InProcessToolkitClient(
-            systemConfig = options.systemConfig,
-            settingsRepository = settingsRepository,
-            pluginManager = pluginManager,
-            pluginRegistry = pluginRegistry,
-            jobManager = jobManager,
-            flowRepository = koin.get(),
-            repoManager = koin.get(),
-            sandboxCleanupManager = koin.get(),
-            scratchDiskManager = koin.get(),
-            capabilityExecutionService = koin.get(),
-            flowExecutionService = koin.get(),
-            flowTransferService = koin.get(),
-            pluginSettingsService = koin.get(),
-            repoInstallService = koin.get(),
-            updateOrchestrator = koin.get(),
-            ownerTypeProvider = { LockOwnerType.CLI.name },
-            pidProvider = { AppLockManager.getCurrentLockPid() }
-        )
+            val inProcess = InProcessToolkitClient(
+                systemConfig = options.systemConfig,
+                settingsRepository = settingsRepository,
+                pluginManager = pluginManager,
+                pluginRegistry = pluginRegistry,
+                jobManager = resolvedJobManager,
+                flowRepository = koin.get(),
+                repoManager = koin.get(),
+                sandboxCleanupManager = koin.get(),
+                scratchDiskManager = koin.get(),
+                capabilityExecutionService = koin.get(),
+                flowExecutionService = koin.get(),
+                flowTransferService = koin.get(),
+                pluginSettingsService = koin.get(),
+                repoInstallService = koin.get(),
+                updateOrchestrator = koin.get(),
+                ownerTypeProvider = { LockOwnerType.CLI.name },
+                pidProvider = { AppLockManager.getCurrentLockPid() }
+            )
 
-        val rpcServer = LocalJsonRpcServer(inProcess, ownerType = LockOwnerType.CLI.name)
-        AppLockManager.setJsonRpcHandler(rpcServer)
+            val resolvedRpcServer = LocalJsonRpcServer(inProcess, ownerType = LockOwnerType.CLI.name)
+                .also { rpcServer = it }
+            AppLockManager.setJsonRpcHandler(resolvedRpcServer)
 
-        return ConnectedToolkitSession(
-            client = inProcess,
-            isAttached = false,
-            hostPid = AppLockManager.getCurrentLockPid(),
-            hostOwnerType = LockOwnerType.CLI,
-            cleanup = {
-                runCatching { settingsRepository.flush() }
+            ConnectedToolkitSession(
+                client = inProcess,
+                isAttached = false,
+                hostPid = AppLockManager.getCurrentLockPid(),
+                hostOwnerType = LockOwnerType.CLI,
+                cleanup = {
+                    withContext(NonCancellable) {
+                        runCatching { settingsRepository.flush() }
+                        AppLockManager.setJsonRpcHandler(null)
+                        runCatching { resolvedRpcServer.shutdown() }
+                        runCatching { resolvedJobManager.stopAll() }
+                        if (releaseLockOnClose) {
+                            runCatching { AppLockManager.releaseLock() }
+                        }
+                        runCatching { koinHolder.close() }
+                    }
+                }
+            )
+        } catch (t: Throwable) {
+            Logger.w(t) { "ToolkitClientConnector: Standalone initialization failed; rolling back lock and Koin runtime" }
+            withContext(NonCancellable) {
                 AppLockManager.setJsonRpcHandler(null)
-                runCatching { rpcServer.shutdown() }
-                runCatching { jobManager.stopAll() }
+                runCatching { rpcServer?.shutdown() }
+                runCatching { jobManager?.stopAll() }
                 if (releaseLockOnClose) {
-                    AppLockManager.releaseLock()
+                    runCatching { AppLockManager.releaseLock() }
                 }
-                if (startedKoinLocally) {
-                    runCatching { stopKoin() }
-                }
+                runCatching { koinHolder.close() }
             }
-        )
+            if (t is CancellationException) throw t
+            if (t is ToolkitException) throw t
+            throw ToolkitException(
+                ToolkitErrorCode.INTERNAL_ERROR,
+                "Failed to initialize standalone PluginToolkit session: ${t.message}",
+                cause = t
+            )
+        }
     }
 }

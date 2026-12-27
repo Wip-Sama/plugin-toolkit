@@ -1,7 +1,10 @@
 package org.wip.plugintoolkit.control.rpc
 
 import co.touchlab.kermit.Logger
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -14,6 +17,8 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -82,6 +87,7 @@ import org.wip.plugintoolkit.control.protocol.JsonRpcResponse
 import org.wip.plugintoolkit.control.protocol.RpcMethods
 import org.wip.plugintoolkit.control.protocol.ToolkitErrorCode
 import org.wip.plugintoolkit.control.protocol.ToolkitException
+import org.wip.plugintoolkit.core.utils.AppLockManager
 import org.wip.plugintoolkit.features.flows.logic.FlowConflictPolicy
 import org.wip.plugintoolkit.features.plugin.logic.PluginSettingsSnapshot
 import org.wip.plugintoolkit.features.settings.logic.SettingDescriptor
@@ -104,7 +110,8 @@ class RemoteJsonRpcToolkitClient private constructor(
     private val socket: Socket,
     private val reader: BufferedReader,
     private val writer: BufferedWriter,
-    val authResponse: AuthResponse
+    val authResponse: AuthResponse,
+    private val requestTimeoutMs: Long = DEFAULT_REQUEST_TIMEOUT_MS
 ) : ToolkitClient {
 
     private val requestId = AtomicLong(0L)
@@ -112,9 +119,7 @@ class RemoteJsonRpcToolkitClient private constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val pending = ConcurrentHashMap<Long, CompletableDeferred<JsonRpcResponse>>()
     private val subscriptions = ConcurrentHashMap<String, Channel<JobStreamEvent>>()
-
-    @Volatile
-    private var closed = false
+    private val closed = AtomicBoolean(false)
 
     init {
         scope.launch {
@@ -124,7 +129,7 @@ class RemoteJsonRpcToolkitClient private constructor(
 
     private fun readLoop() {
         try {
-            while (!closed) {
+            while (!closed.get()) {
                 val line = reader.readLine()?.trim() ?: break
                 if (line.isEmpty()) continue
 
@@ -144,32 +149,77 @@ class RemoteJsonRpcToolkitClient private constructor(
                         val channel = subscriptions[payload.subscriptionId] ?: continue
                         channel.trySend(payload.event)
                         if (payload.event is JobStreamEvent.Finished) {
+                            subscriptions.remove(payload.subscriptionId, channel)
                             channel.close()
-                            subscriptions.remove(payload.subscriptionId)
+                        }
+                    } else if (notif.method == LocalJsonRpcServer.EVENT_JOB_CLOSED && notif.params != null) {
+                        val payload = runCatching {
+                            ControlJson.decodeFromJsonElement<JobStreamClosedPayload>(notif.params)
+                        }.getOrNull() ?: continue
+                        val channel = subscriptions.remove(payload.subscriptionId) ?: continue
+                        if (payload.errorCode != null) {
+                            val errorCode = ToolkitErrorCode.entries.firstOrNull { it.name == payload.errorCode }
+                                ?: ToolkitErrorCode.INTERNAL_ERROR
+                            channel.close(
+                                ToolkitException(
+                                    code = errorCode,
+                                    message = payload.message ?: payload.errorCode,
+                                    details = payload.details
+                                )
+                            )
+                        } else {
+                            channel.close()
                         }
                     }
                 }
             }
         } catch (t: Throwable) {
-            if (!closed) {
+            if (!closed.get()) {
                 Logger.v { "RemoteJsonRpcToolkitClient: Read loop ended (${t.message})" }
             }
         } finally {
+            val unexpectedDisconnect = closed.compareAndSet(false, true)
+            scope.cancel()
+            runCatching { socket.close() }
             val error = ToolkitException(ToolkitErrorCode.IPC_ERROR, "IPC connection closed.")
-            pending.values.forEach { it.completeExceptionally(error) }
-            pending.clear()
-            subscriptions.values.forEach { it.close() }
-            subscriptions.clear()
+            failAllPendingAndCloseSubscriptions(
+                pendingError = error,
+                subscriptionError = if (unexpectedDisconnect) error else null
+            )
         }
     }
 
-    private suspend fun callRaw(method: String, params: JsonElement? = null): JsonElement {
-        if (closed) {
+    private fun failAllPendingAndCloseSubscriptions(
+        pendingError: ToolkitException,
+        subscriptionError: Throwable?
+    ) {
+        pending.values.forEach { it.completeExceptionally(pendingError) }
+        pending.clear()
+        subscriptions.values.forEach { channel ->
+            if (subscriptionError != null) {
+                channel.close(subscriptionError)
+            } else {
+                channel.close()
+            }
+        }
+        subscriptions.clear()
+    }
+
+    private suspend fun callRaw(
+        method: String,
+        params: JsonElement? = null,
+        timeoutMs: Long = requestTimeoutMs
+    ): JsonElement {
+        if (closed.get()) {
             throw ToolkitException(ToolkitErrorCode.IPC_ERROR, "IPC client is closed.")
         }
         val id = requestId.incrementAndGet()
         val deferred = CompletableDeferred<JsonRpcResponse>()
         pending[id] = deferred
+        if (closed.get()) {
+            pending.remove(id)
+            throw ToolkitException(ToolkitErrorCode.IPC_ERROR, "IPC client is closed.")
+        }
 
         val encoded = ControlJson.encodeToString(JsonRpcRequest(id = id, method = method, params = params))
         try {
@@ -178,12 +228,37 @@ class RemoteJsonRpcToolkitClient private constructor(
                 writer.write("\n")
                 writer.flush()
             }
+        } catch (ce: CancellationException) {
+            pending.remove(id)
+            throw ce
         } catch (t: Throwable) {
             pending.remove(id)
             throw ToolkitException(ToolkitErrorCode.IPC_ERROR, "Failed to send RPC request '$method': ${t.message}", cause = t)
         }
 
-        val response = deferred.await()
+        val response = try {
+            if (timeoutMs > 0L) {
+                withContext(Dispatchers.IO) {
+                    withTimeoutOrNull(timeoutMs) {
+                        deferred.await()
+                    }
+                } ?: run {
+                    pending.remove(id)
+                    throw ToolkitException(
+                        ToolkitErrorCode.IPC_ERROR,
+                        "RPC request '$method' timed out after ${timeoutMs}ms."
+                    )
+                }
+            } else {
+                deferred.await()
+            }
+        } catch (ce: CancellationException) {
+            pending.remove(id)
+            throw ce
+        } catch (t: Throwable) {
+            pending.remove(id)
+            throw t
+        }
         response.error?.let { throw it.toToolkitException() }
         return response.result ?: JsonNull
     }
@@ -606,37 +681,64 @@ class RemoteJsonRpcToolkitClient private constructor(
         call(RpcMethods.JOB_REPORT, buildJsonObject { put("jobId", jobId) })
 
     override fun watchJob(jobId: String, includeExistingLogs: Boolean): Flow<JobStreamEvent> = channelFlow {
+        val clientSubId = UUID.randomUUID().toString()
         val channel = Channel<JobStreamEvent>(Channel.UNLIMITED)
-        val responseObj = callRaw(
-            RpcMethods.JOB_WATCH,
-            buildJsonObject {
-                put("jobId", jobId)
-                put("includeExistingLogs", includeExistingLogs)
-            }
-        ).jsonObject
-        val subId = responseObj["subscriptionId"]?.jsonPrimitive?.contentOrNull
-            ?: throw ToolkitException(ToolkitErrorCode.IPC_ERROR, "Missing subscriptionId in job.watch response.")
-        subscriptions[subId] = channel
+        subscriptions[clientSubId] = channel
 
-        val forwarder = launch {
-            for (event in channel) {
-                send(event)
-                if (event is JobStreamEvent.Finished) {
-                    close()
-                    break
+        val activeSubId = try {
+            val responseObj = callRaw(
+                RpcMethods.JOB_WATCH,
+                buildJsonObject {
+                    put("jobId", jobId)
+                    put("includeExistingLogs", includeExistingLogs)
+                    put("subscriptionId", clientSubId)
+                }
+            ).jsonObject
+            val returnedSubId = responseObj["subscriptionId"]?.jsonPrimitive?.contentOrNull
+                ?: throw ToolkitException(
+                    ToolkitErrorCode.IPC_ERROR,
+                    "Missing subscriptionId in job.watch response."
+                )
+            if (returnedSubId != clientSubId) {
+                subscriptions.remove(clientSubId, channel)
+                subscriptions[returnedSubId] = channel
+                if (closed.get()) {
+                    subscriptions.remove(returnedSubId, channel)
+                    channel.close(ToolkitException(ToolkitErrorCode.IPC_ERROR, "IPC client is closed."))
                 }
             }
-            close()
+            returnedSubId
+        } catch (t: Throwable) {
+            subscriptions.remove(clientSubId, channel)
+            channel.close()
+            throw t
+        }
+
+        val forwarder = launch {
+            try {
+                for (event in channel) {
+                    send(event)
+                    if (event is JobStreamEvent.Finished) {
+                        close()
+                        return@launch
+                    }
+                }
+                close()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                close(t)
+            }
         }
 
         awaitClose {
             forwarder.cancel()
-            subscriptions.remove(subId)
+            val wasStillActive = subscriptions.remove(activeSubId, channel)
             channel.close()
-            if (!closed) {
+            if (wasStillActive && !closed.get()) {
                 scope.launch {
                     runCatching {
-                        callRaw(RpcMethods.JOB_UNWATCH, buildJsonObject { put("subscriptionId", subId) })
+                        callRaw(RpcMethods.JOB_UNWATCH, buildJsonObject { put("subscriptionId", activeSubId) })
                     }
                 }
             }
@@ -842,23 +944,24 @@ class RemoteJsonRpcToolkitClient private constructor(
     )
 
     override fun close() {
-        if (closed) return
-        closed = true
+        if (!closed.compareAndSet(false, true)) return
         scope.cancel()
         runCatching { socket.close() }
-        val error = ToolkitException(ToolkitErrorCode.IPC_ERROR, "IPC client closed.")
-        pending.values.forEach { it.completeExceptionally(error) }
-        pending.clear()
-        subscriptions.values.forEach { it.close() }
-        subscriptions.clear()
+        failAllPendingAndCloseSubscriptions(
+            pendingError = ToolkitException(ToolkitErrorCode.IPC_ERROR, "IPC client closed."),
+            subscriptionError = null
+        )
     }
 
     companion object {
         const val DEFAULT_CONNECT_TIMEOUT_MS: Int = 1500
         const val DEFAULT_AUTH_TIMEOUT_MS: Int = 2000
+        const val DEFAULT_REQUEST_TIMEOUT_MS: Long = 30_000L
 
         /**
          * Opens a loopback TCP connection to `127.0.0.1:[port]` and completes `rpc.authenticate`.
+         *
+         * @param requestTimeoutMs Per-request timeout in milliseconds (`<= 0` disables per-request timeouts).
          */
         fun connect(
             port: Int,
@@ -866,7 +969,8 @@ class RemoteJsonRpcToolkitClient private constructor(
             clientName: String = "ptk-cli",
             clientVersion: String = AppConfig.VERSION,
             connectTimeoutMs: Int = DEFAULT_CONNECT_TIMEOUT_MS,
-            authTimeoutMs: Int = DEFAULT_AUTH_TIMEOUT_MS
+            authTimeoutMs: Int = DEFAULT_AUTH_TIMEOUT_MS,
+            requestTimeoutMs: Long = DEFAULT_REQUEST_TIMEOUT_MS
         ): RemoteJsonRpcToolkitClient {
             val socket = Socket()
             try {
@@ -883,7 +987,7 @@ class RemoteJsonRpcToolkitClient private constructor(
                             token = token,
                             clientName = clientName,
                             clientVersion = clientVersion,
-                            protocolVersion = 2
+                            protocolVersion = AppLockManager.PROTOCOL_VERSION_V2
                         )
                     )
                 )
@@ -902,7 +1006,7 @@ class RemoteJsonRpcToolkitClient private constructor(
                 }
 
                 socket.soTimeout = 0
-                return RemoteJsonRpcToolkitClient(socket, reader, writer, authResp)
+                return RemoteJsonRpcToolkitClient(socket, reader, writer, authResp, requestTimeoutMs)
             } catch (ex: ToolkitException) {
                 runCatching { socket.close() }
                 throw ex
