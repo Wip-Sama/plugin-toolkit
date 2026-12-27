@@ -2,8 +2,7 @@ Version: 5.0.0
 Date: 11-12-2026
 Added:
 	- Bundled the CLI (`plugin-toolkit` / `ptk`) inside Desktop installers and portable zip distributions (reusing the bundled JRE and `.portable` auto-detection)
-	- Full-parity headless CLI covering plugins, capabilities, flows, background jobs, repositories, settings, diagnostics, and signing utilities (`--json`, `--ndjson`, shell completions, and `ptk system install-cli`)
-	- Shared `:shared:control` layer with authenticated local JSON-RPC 2.0 IPC and Hybrid Auto-Attach single-instance support between CLI and Desktop GUI
+	- Full-parity headless CLI covering plugins, capabilities, flows, background jobs, repositories, settings, diagnostics.
 Changes:
 	- Flow icon [TODO]
 Fixed:
