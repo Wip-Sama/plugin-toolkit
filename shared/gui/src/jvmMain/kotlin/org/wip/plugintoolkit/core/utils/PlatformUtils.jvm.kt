@@ -34,7 +34,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
-@Suppress("EXPECT_ACTUAL_CLASSIFIERS_ARE_IN_BETA_WARNING")
 actual object PlatformUtils {
     actual val isWindows: Boolean = FileUtils.isWindows
     actual val isLinux: Boolean = FileUtils.isLinux

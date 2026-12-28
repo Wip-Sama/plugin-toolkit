@@ -23,10 +23,6 @@ import plugintoolkit.composeapp.generated.resources.*
  * Registers extension and plugin system behavior and security settings.
  */
 fun SettingsRegistryBuilder.pluginDefinitions(dialogService: DialogService? = null) {
-    val effectiveDialogService = dialogService ?: run {
-        org.koin.core.context.GlobalContext.getOrNull()?.get<DialogService>()
-    }
-
     nav(SettingNavKey.SystemSettings) {
         section(Res.string.section_plugins) {
             bindGroup(AppSettings::extensions, { copy(extensions = it) }) {
@@ -57,8 +53,8 @@ fun SettingsRegistryBuilder.pluginDefinitions(dialogService: DialogService? = nu
                     Icons.AutoMirrored.Filled.OpenInNew,
                     subtitle = SettingText.Resource(Res.string.setting_plugin_settings_in_place_subtitle),
                     onBeforeChange = { isEnabling, onProceed ->
-                        if (isEnabling && effectiveDialogService != null) {
-                            effectiveDialogService.showConfirmation(
+                        if (isEnabling && dialogService != null) {
+                            dialogService.showConfirmation(
                                 title = "Warning: In-Place Settings",
                                 message = "Opening settings in-place may cause some components to not update their unlocked states until reloaded. Are you sure you want to enable this mode?",
                                 onConfirm = onProceed

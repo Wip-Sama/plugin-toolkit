@@ -29,18 +29,5 @@ suspend fun LocalizedString.resolveSuspend(vararg additionalArgs: Any): String =
     else -> toString()
 }
 
-@Deprecated(
-    message = "Blocks the calling thread with runBlocking. Use resolve() in @Composable or resolveSuspend() inside coroutines.",
-    replaceWith = ReplaceWith("resolveSuspend(*additionalArgs)")
-)
-fun LocalizedString.resolveNonComposable(vararg additionalArgs: Any): String = when (this) {
-    is LocalizedString.Raw -> text
-    is LocalizedString.Resource -> key
-    is ComposeLocalizedString -> kotlinx.coroutines.runBlocking {
-        getString(res, *(args + additionalArgs.toList()).toTypedArray())
-    }
-    else -> toString()
-}
-
 val StringResource.localized: LocalizedString get() = ComposeLocalizedString(this)
 fun StringResource.localizedWithArgs(vararg args: Any): LocalizedString = ComposeLocalizedString(this, args.toList())

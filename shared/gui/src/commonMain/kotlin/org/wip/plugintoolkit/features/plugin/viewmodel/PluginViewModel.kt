@@ -32,16 +32,13 @@ class PluginViewModel(
     private val jobManager: JobManager,
     private val notificationService: NotificationService,
     private val pluginManager: PluginManager,
-    private val capabilityExecutionService: CapabilityExecutionService = CapabilityExecutionService(pluginManager, jobManager),
-    private val loadedPluginCatalog: LoadedPluginCatalog = DefaultLoadedPluginCatalog
+    private val capabilityExecutionService: CapabilityExecutionService = CapabilityExecutionService(pluginManager, jobManager)
 ) : ViewModel() {
     var jarPath by mutableStateOf("")
     var selectedPlugin by mutableStateOf<PluginEntry?>(null)
     var selectedCapability by mutableStateOf<Capability?>(null)
     var loadedPlugins by mutableStateOf(
-        resolveLoadedEntries(
-            runCatching { pluginManager.loadedPlugins.value }.getOrDefault(emptySet())
-        )
+        runCatching { pluginManager.loadedPluginEntries.value }.getOrDefault(emptyList())
     )
 
     var saveResults by mutableStateOf(true)
@@ -85,42 +82,29 @@ class PluginViewModel(
         }
     }
 
-    private fun resolveLoadedEntries(activeIds: Set<String>): List<PluginEntry> {
-        val entries = loadedPluginCatalog.getLoadedPlugins()
-        if (activeIds.isEmpty()) return emptyList()
-        return entries.filter { entry ->
-            try {
-                activeIds.contains(entry.getManifest().getOrThrow().plugin.id)
-            } catch (t: Throwable) {
-                Logger.e(t) { "Failed to get manifest during VM sync" }
-                false
-            }
-        }
-    }
-
     init {
         // Sync with PluginManager
-        pluginManager.loadedPlugins
-            .onEach { activeIds ->
-                loadedPlugins = resolveLoadedEntries(activeIds)
+        pluginManager.loadedPluginEntries
+            .onEach { entries ->
+                loadedPlugins = entries
                 val selectedId = try {
                     selectedPlugin?.getManifest()?.getOrThrow()?.plugin?.id
                 } catch (t: Throwable) {
                     null
                 }
                 if (selectedPlugin != null) {
-                    if (selectedId == null || !activeIds.contains(selectedId)) {
-                        selectPlugin(null)
+                    val refreshedPlugin = if (selectedId == null) {
+                        null
                     } else {
-                        val refreshedPlugin = loadedPlugins.find {
-                            it.getManifest().getOrNull()?.plugin?.id == selectedId
-                        }
-                        if (refreshedPlugin != null && refreshedPlugin !== selectedPlugin) {
-                            selectedPlugin = refreshedPlugin
-                            val currentCapName = selectedCapability?.name
-                            if (currentCapName != null) {
-                                selectedCapability = refreshedPlugin.getManifest().getOrNull()?.capabilities?.find { it.name == currentCapName }
-                            }
+                        entries.find { it.getManifest().getOrNull()?.plugin?.id == selectedId }
+                    }
+                    if (refreshedPlugin == null) {
+                        selectPlugin(null)
+                    } else if (refreshedPlugin !== selectedPlugin) {
+                        selectedPlugin = refreshedPlugin
+                        val currentCapName = selectedCapability?.name
+                        if (currentCapName != null) {
+                            selectedCapability = refreshedPlugin.getManifest().getOrNull()?.capabilities?.find { it.name == currentCapName }
                         }
                     }
                 }
@@ -182,9 +166,11 @@ class PluginViewModel(
                 }
             }
             if (result.isSuccess) {
-                loadedPlugins = resolveLoadedEntries(pluginManager.loadedPlugins.value)
-                val selected = installedMatch?.pkg?.let { loadedPluginCatalog.getPluginById(it) }
-                    ?: loadedPlugins.lastOrNull()
+                val currentEntries = pluginManager.loadedPluginEntries.value
+                loadedPlugins = currentEntries
+                val selected = installedMatch?.pkg?.let { pkg ->
+                    currentEntries.find { it.getManifest().getOrNull()?.plugin?.id == pkg }
+                } ?: currentEntries.lastOrNull()
                 if (selected != null) {
                     selectPlugin(selected)
                 }
@@ -215,7 +201,7 @@ class PluginViewModel(
             ?: return
         viewModelScope.launch {
             pluginManager.unloadPlugin(targetPkg)
-            loadedPlugins = resolveLoadedEntries(pluginManager.loadedPlugins.value)
+            loadedPlugins = pluginManager.loadedPluginEntries.value
             selectPlugin(null)
         }
     }

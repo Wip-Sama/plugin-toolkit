@@ -3,12 +3,18 @@ package org.wip.plugintoolkit.features.plugin.logic
 import co.touchlab.kermit.Logger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import org.wip.plugintoolkit.api.PluginAction
+import org.wip.plugintoolkit.api.PluginEntry
 import org.wip.plugintoolkit.api.PluginManifest
 import org.wip.plugintoolkit.api.PluginMigration
 import org.wip.plugintoolkit.features.plugin.model.InstalledPlugin
@@ -24,10 +30,17 @@ class PluginManager(
     private val scanner: PluginScanner? = null,
     private val coordinator: PluginLifecycleCoordinator,
     private val folderManager: PluginFolderManager? = null,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    private val entryResolver: (Set<String>) -> List<PluginEntry> = ::resolveEntriesFromLoader
 ) {
     val installedPlugins: StateFlow<List<InstalledPlugin>> = registry.installedPlugins
     val loadedPlugins: StateFlow<Set<String>> = lifecycleManager.loadedPlugins
+    private val _loadedPluginEntries = MutableStateFlow(
+        resolveLoadedEntries(runCatching { lifecycleManager.loadedPlugins.value }.getOrDefault(emptySet()))
+    )
+    /** Reactive list of currently loaded [PluginEntry] instances synchronized with [loadedPlugins]. */
+    val loadedPluginEntries: StateFlow<List<PluginEntry>> = _loadedPluginEntries.asStateFlow()
+    private val loadedEntriesSyncJob: Job
     val loadingPlugins: StateFlow<Set<String>> = lifecycleManager.loadingPlugins
     val pluginLoadingSteps: StateFlow<Map<String, String>> = lifecycleManager.pluginLoadingSteps
     val isRegistryReady: StateFlow<Boolean> = registry.isReady
@@ -36,6 +49,27 @@ class PluginManager(
 
     init {
         Logger.i { "Initializing PluginManager facade" }
+        loadedEntriesSyncJob = lifecycleManager.loadedPlugins
+            .onEach { activeIds ->
+                _loadedPluginEntries.value = resolveLoadedEntries(activeIds)
+            }
+            .launchIn(scope)
+    }
+
+    /** Returns the currently loaded [PluginEntry] for [pkg], or `null` if not loaded. */
+    fun getLoadedPluginEntry(pkg: String): PluginEntry? =
+        _loadedPluginEntries.value.firstOrNull { entry ->
+            runCatching { entry.getManifest().getOrNull()?.plugin?.id }.getOrNull() == pkg
+        }
+
+    private fun resolveLoadedEntries(activeIds: Set<String>): List<PluginEntry> {
+        if (activeIds.isEmpty()) return emptyList()
+        return entryResolver(activeIds)
+    }
+
+    private fun refreshLoadedPluginEntries() {
+        val activeIds = runCatching { lifecycleManager.loadedPlugins.value }.getOrDefault(emptySet())
+        _loadedPluginEntries.value = resolveLoadedEntries(activeIds)
     }
 
     // --- Installation & Updates ---
@@ -46,6 +80,7 @@ class PluginManager(
             if (manifest != null) {
                 coordinator.handlePostInstall(manifest.plugin.id, manifest)
             }
+            refreshLoadedPluginEntries()
         }.map { }
     }
 
@@ -64,6 +99,7 @@ class PluginManager(
             if (manifest != null) {
                 coordinator.handlePostInstall(plugin.pkg, manifest)
             }
+            refreshLoadedPluginEntries()
         }.map { }
     }
 
@@ -71,6 +107,7 @@ class PluginManager(
         val inst = installer ?: return Result.failure(UnsupportedOperationException("Installer not configured in standalone mode"))
         return inst.uninstall(pkg).onSuccess {
             coordinator.closeActor(pkg)
+            refreshLoadedPluginEntries()
         }
     }
 
@@ -80,6 +117,7 @@ class PluginManager(
             if (manifest != null) {
                 coordinator.handlePostUpdate(pkg, manifest, inst)
             }
+            refreshLoadedPluginEntries()
         }.map { }
     }
 
@@ -89,6 +127,7 @@ class PluginManager(
             if (manifest != null) {
                 coordinator.handlePostUpdate(pkg, manifest, inst)
             }
+            refreshLoadedPluginEntries()
         }.map { }
     }
 
@@ -99,11 +138,19 @@ class PluginManager(
 
     // --- Lifecycle Management ---
 
-    suspend fun loadPlugin(pkg: String) = coordinator.loadPlugin(pkg)
+    suspend fun loadPlugin(pkg: String) = coordinator.loadPlugin(pkg).also {
+        refreshLoadedPluginEntries()
+    }
 
-    suspend fun unloadPlugin(pkg: String) = coordinator.unloadPlugin(pkg)
+    suspend fun unloadPlugin(pkg: String) {
+        coordinator.unloadPlugin(pkg)
+        refreshLoadedPluginEntries()
+    }
 
-    suspend fun reloadPluginAwait(pkg: String) = coordinator.reloadPlugin(pkg)
+    suspend fun reloadPluginAwait(pkg: String) {
+        coordinator.reloadPlugin(pkg)
+        refreshLoadedPluginEntries()
+    }
 
     fun reloadPlugin(pkg: String) {
         scope.launch {
@@ -146,7 +193,9 @@ class PluginManager(
     }
 
     fun shutdown() {
+        loadedEntriesSyncJob.cancel()
         coordinator.shutdown()
+        _loadedPluginEntries.value = emptyList()
     }
 
     // --- Scanning ---
@@ -272,4 +321,30 @@ class PluginManager(
     suspend fun enqueueUpdateJob(pkg: String) = coordinator.enqueueUpdateJob(pkg)
 
     suspend fun checkAndResumeSetup(pkg: String) = coordinator.checkAndResumeSetup(pkg)
+}
+
+private fun resolveEntriesFromLoader(activeIds: Set<String>): List<PluginEntry> {
+    if (activeIds.isEmpty()) return emptyList()
+    val resolved = mutableListOf<PluginEntry>()
+    val resolvedIds = mutableSetOf<String>()
+    for (entry in PluginLoader.getPlugins()) {
+        val id = try {
+            entry.getManifest().getOrThrow().plugin.id
+        } catch (t: Throwable) {
+            Logger.e(t) { "Failed to read plugin manifest while resolving loadedPluginEntries" }
+            continue
+        }
+        if (id in activeIds && resolvedIds.add(id)) {
+            resolved.add(entry)
+        }
+    }
+    for (id in activeIds) {
+        if (id !in resolvedIds) {
+            val fallback = PluginLoader.getPluginById(id)
+            if (fallback != null && resolvedIds.add(id)) {
+                resolved.add(fallback)
+            }
+        }
+    }
+    return resolved
 }

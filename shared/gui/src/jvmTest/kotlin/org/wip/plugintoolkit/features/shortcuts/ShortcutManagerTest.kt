@@ -64,6 +64,9 @@ class ShortcutManagerTest {
         assertTrue(manager.allActions.none { it.id == "flow.board.pan" })
         assertTrue(manager.allActions.none { it.id == "flow.board.box_select" })
         assertTrue(manager.allActions.none { it.id == "global.skip_confirmation" })
+        assertTrue(manager.allActions.none { it.id == "flow.point.move" })
+        assertTrue(manager.allActions.none { it.id == "flow.point.ramification" })
+        assertTrue(manager.allActions.none { it.id == "flow.point.branch" })
     }
 
     @Test

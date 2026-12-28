@@ -56,7 +56,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.stringResource
-import org.koin.core.context.GlobalContext
 import org.wip.plugintoolkit.core.notification.NotificationService
 import org.wip.plugintoolkit.core.theme.ToolkitTheme
 import org.wip.plugintoolkit.core.utils.PlatformPathUtils
@@ -99,7 +98,9 @@ private const val PRIORITY_STEP = 1
 @Composable
 fun ConfigureScratchDisksControl(
     settings: AppSettings,
-    onUpdate: (AppSettings) -> Unit
+    onUpdate: (AppSettings) -> Unit,
+    notificationService: NotificationService? = null,
+    scratchDiskManager: ScratchDiskManager? = null
 ) {
     var showDialog by remember { mutableStateOf(false) }
     val count = settings.general.scratchDisks.size
@@ -127,9 +128,9 @@ fun ConfigureScratchDisksControl(
                 showDialog = false
                 val updatedGeneral = settings.general.copy(scratchDisks = updatedDisks)
                 onUpdate(settings.copy(general = updatedGeneral))
-                val notificationService = GlobalContext.getOrNull()?.get<NotificationService>()
                 notificationService?.toast(savedToastMessage)
-            }
+            },
+            scratchDiskManager = scratchDiskManager ?: remember { ScratchDiskManager() }
         )
     }
 }
@@ -142,9 +143,7 @@ fun ScratchDisksDialog(
     settings: AppSettings,
     onDismiss: () -> Unit,
     onSave: (List<ScratchDiskConfig>) -> Unit,
-    scratchDiskManager: ScratchDiskManager = remember {
-        GlobalContext.getOrNull()?.getOrNull<ScratchDiskManager>() ?: ScratchDiskManager()
-    }
+    scratchDiskManager: ScratchDiskManager = remember { ScratchDiskManager() }
 ) {
     var diskList by remember(settings.general.scratchDisks) {
         mutableStateOf(settings.general.scratchDisks.distinctBy { it.path }.toMutableList())

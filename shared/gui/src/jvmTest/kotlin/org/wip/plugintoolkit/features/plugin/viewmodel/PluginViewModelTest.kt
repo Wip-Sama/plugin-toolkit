@@ -39,15 +39,8 @@ class PluginViewModelTest {
     private val jobManager = mockk<JobManager>(relaxed = true)
     private val notificationService = mockk<NotificationService>(relaxed = true)
     private val pluginManager = mockk<PluginManager>(relaxed = true)
-    private val loadedIdsFlow = MutableStateFlow<Set<String>>(emptySet())
+    private val loadedEntriesFlow = MutableStateFlow<List<PluginEntry>>(emptyList())
     private val installedFlow = MutableStateFlow<List<InstalledPlugin>>(emptyList())
-
-    private var catalogEntries: List<PluginEntry> = emptyList()
-    private val fakeCatalog = object : LoadedPluginCatalog {
-        override fun getLoadedPlugins(): List<PluginEntry> = catalogEntries
-        override fun getPluginById(pluginId: String): PluginEntry? =
-            catalogEntries.find { it.getManifest().getOrNull()?.plugin?.id == pluginId }
-    }
 
     private fun fakeEntry(id: String, capName: String = "run"): PluginEntry {
         val manifest = PluginManifest(
@@ -72,7 +65,7 @@ class PluginViewModelTest {
     @BeforeTest
     fun setUp() {
         Dispatchers.setMain(testDispatcher)
-        every { pluginManager.loadedPlugins } returns loadedIdsFlow
+        every { pluginManager.loadedPluginEntries } returns loadedEntriesFlow
         every { pluginManager.installedPlugins } returns installedFlow
     }
 
@@ -82,16 +75,14 @@ class PluginViewModelTest {
     }
 
     @Test
-    fun testLoadedPluginsSyncReactivelyFromCatalogAndClearsSelectionOnUnload() = runTest(testDispatcher) {
+    fun testLoadedPluginsSyncReactivelyFromPluginManagerAndClearsSelectionOnUnload() = runTest(testDispatcher) {
         val entry = fakeEntry("org.test.alpha")
-        catalogEntries = listOf(entry)
-        loadedIdsFlow.value = setOf("org.test.alpha")
+        loadedEntriesFlow.value = listOf(entry)
 
         val viewModel = PluginViewModel(
             jobManager = jobManager,
             notificationService = notificationService,
-            pluginManager = pluginManager,
-            loadedPluginCatalog = fakeCatalog
+            pluginManager = pluginManager
         )
 
         assertEquals(1, viewModel.loadedPlugins.size)
@@ -101,8 +92,7 @@ class PluginViewModelTest {
         assertNotNull(viewModel.selectedCapability)
 
         // Simulate unloading plugin through PluginManager
-        catalogEntries = emptyList()
-        loadedIdsFlow.value = emptySet()
+        loadedEntriesFlow.value = emptyList()
         advanceUntilIdle()
 
         assertTrue(viewModel.loadedPlugins.isEmpty())
@@ -126,16 +116,14 @@ class PluginViewModelTest {
             )
         )
         coEvery { pluginManager.loadPlugin("org.test.installed") } answers {
-            catalogEntries = listOf(entry)
-            loadedIdsFlow.value = setOf("org.test.installed")
+            loadedEntriesFlow.value = listOf(entry)
             Result.success(Unit)
         }
 
         val viewModel = PluginViewModel(
             jobManager = jobManager,
             notificationService = notificationService,
-            pluginManager = pluginManager,
-            loadedPluginCatalog = fakeCatalog
+            pluginManager = pluginManager
         )
         viewModel.jarPath = "/plugins/installed.jar"
         viewModel.loadPlugin()
@@ -153,8 +141,7 @@ class PluginViewModelTest {
         val viewModel = PluginViewModel(
             jobManager = jobManager,
             notificationService = notificationService,
-            pluginManager = pluginManager,
-            loadedPluginCatalog = fakeCatalog
+            pluginManager = pluginManager
         )
         viewModel.jarPath = "/tmp/new.jar"
         viewModel.loadPlugin()
@@ -166,18 +153,15 @@ class PluginViewModelTest {
     @Test
     fun testUnloadPluginDelegatesToPluginManagerAndClearsSelection() = runTest(testDispatcher) {
         val entry = fakeEntry("org.test.unload")
-        catalogEntries = listOf(entry)
-        loadedIdsFlow.value = setOf("org.test.unload")
+        loadedEntriesFlow.value = listOf(entry)
         coEvery { pluginManager.unloadPlugin("org.test.unload") } answers {
-            catalogEntries = emptyList()
-            loadedIdsFlow.value = emptySet()
+            loadedEntriesFlow.value = emptyList()
         }
 
         val viewModel = PluginViewModel(
             jobManager = jobManager,
             notificationService = notificationService,
-            pluginManager = pluginManager,
-            loadedPluginCatalog = fakeCatalog
+            pluginManager = pluginManager
         )
         viewModel.selectPlugin(entry)
         viewModel.unloadPlugin()

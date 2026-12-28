@@ -14,15 +14,14 @@ import org.wip.plugintoolkit.features.flows.viewmodel.FlowEditorViewModel
 import org.wip.plugintoolkit.features.flows.viewmodel.FlowViewModel
 import org.wip.plugintoolkit.features.flows.viewmodel.InMemoryFlowClipboardService
 import org.wip.plugintoolkit.features.job.logic.JobManager
+import org.wip.plugintoolkit.features.job.logic.ScratchDiskManager
 import org.wip.plugintoolkit.features.job.viewmodel.JobViewModel
 import org.wip.plugintoolkit.features.navigation.GuiNavigationBus
 import org.wip.plugintoolkit.features.navigation.viewmodel.AppViewModel
 import org.wip.plugintoolkit.features.plugin.logic.PluginRegistry
 import org.wip.plugintoolkit.features.plugin.sdui.PlatformUiHostBridge
 import org.wip.plugintoolkit.features.plugin.sdui.PluginUiHostBridge
-import org.wip.plugintoolkit.features.plugin.viewmodel.DefaultLoadedPluginCatalog
 import org.wip.plugintoolkit.features.plugin.viewmodel.InteractiveToolsViewModel
-import org.wip.plugintoolkit.features.plugin.viewmodel.LoadedPluginCatalog
 import org.wip.plugintoolkit.features.plugin.viewmodel.PluginManagerViewModel
 import org.wip.plugintoolkit.features.plugin.viewmodel.PluginSessionTrustStore
 import org.wip.plugintoolkit.features.plugin.viewmodel.PluginSettingsViewModel
@@ -81,7 +80,6 @@ val guiModule: Module = module {
     single<ShortcutDispatcher> { get<StandardShortcutRegistry>() }
     single { ActiveFlowEditorTracker() }
     single<FlowClipboardService> { InMemoryFlowClipboardService() }
-    single<LoadedPluginCatalog> { DefaultLoadedPluginCatalog }
     single { PluginSessionTrustStore() }
     single {
         AppUpdateStore(
@@ -95,14 +93,23 @@ val guiModule: Module = module {
         val settingsViewModel: SettingsViewModel = get()
         val notificationViewModel: NotificationViewModel = get()
         val appConfig: SystemConfig = get()
+        val dialogService: DialogService = get()
+        val notificationService: NotificationService = get()
+        val scratchDiskManager: ScratchDiskManager = get()
 
         SettingsRegistry.build {
             appearanceDefinitions()
-            systemDefinitions(settingsViewModel, appConfig)
+            systemDefinitions(
+                viewModel = settingsViewModel,
+                appConfig = appConfig,
+                dialogService = dialogService,
+                notificationService = notificationService,
+                scratchDiskManager = scratchDiskManager
+            )
             loggingDefinitions(settingsViewModel)
             jobDefinitions()
             notificationDefinitions(notificationViewModel)
-            pluginDefinitions()
+            pluginDefinitions(dialogService)
         }
     }
 
@@ -110,8 +117,7 @@ val guiModule: Module = module {
         PluginViewModel(
             jobManager = get(),
             notificationService = get(),
-            pluginManager = get(),
-            loadedPluginCatalog = get()
+            pluginManager = get()
         )
     }
     viewModel {
@@ -180,8 +186,7 @@ val guiModule: Module = module {
             pluginManager = get(),
             uiSessionManager = getOrNull(),
             notificationService = getOrNull(),
-            hostBridge = get(),
-            loadedPluginCatalog = get()
+            hostBridge = get()
         )
     }
     viewModel { AppViewModel() }

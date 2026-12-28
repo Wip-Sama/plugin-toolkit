@@ -3,15 +3,11 @@ package org.wip.plugintoolkit.features.shortcuts.logic
 import org.wip.plugintoolkit.core.model.localized
 import org.wip.plugintoolkit.features.shortcuts.model.ShortcutAction
 import org.wip.plugintoolkit.features.shortcuts.model.ShortcutActionId
-import org.wip.plugintoolkit.features.shortcuts.model.ShortcutGesture
 import org.wip.plugintoolkit.features.shortcuts.model.ShortcutKey
-import org.wip.plugintoolkit.features.shortcuts.model.ShortcutPointerButton
 import org.wip.plugintoolkit.features.shortcuts.model.ShortcutPriorities
 import org.wip.plugintoolkit.features.shortcuts.model.ShortcutSituation
 import org.wip.plugintoolkit.features.shortcuts.model.ShortcutTrigger
 import plugintoolkit.composeapp.generated.resources.Res
-import plugintoolkit.composeapp.generated.resources.shortcut_action_flow_branch_wire
-import plugintoolkit.composeapp.generated.resources.shortcut_action_flow_branch_wire_desc
 import plugintoolkit.composeapp.generated.resources.shortcut_action_flow_copy
 import plugintoolkit.composeapp.generated.resources.shortcut_action_flow_copy_desc
 import plugintoolkit.composeapp.generated.resources.shortcut_action_flow_delete_selected
@@ -22,14 +18,10 @@ import plugintoolkit.composeapp.generated.resources.shortcut_action_flow_export_
 import plugintoolkit.composeapp.generated.resources.shortcut_action_flow_export_image_desc
 import plugintoolkit.composeapp.generated.resources.shortcut_action_flow_eyedropper
 import plugintoolkit.composeapp.generated.resources.shortcut_action_flow_eyedropper_desc
-import plugintoolkit.composeapp.generated.resources.shortcut_action_flow_move_point
-import plugintoolkit.composeapp.generated.resources.shortcut_action_flow_move_point_desc
 import plugintoolkit.composeapp.generated.resources.shortcut_action_flow_paint_tool
 import plugintoolkit.composeapp.generated.resources.shortcut_action_flow_paint_tool_desc
 import plugintoolkit.composeapp.generated.resources.shortcut_action_flow_paste
 import plugintoolkit.composeapp.generated.resources.shortcut_action_flow_paste_desc
-import plugintoolkit.composeapp.generated.resources.shortcut_action_flow_ramification
-import plugintoolkit.composeapp.generated.resources.shortcut_action_flow_ramification_desc
 import plugintoolkit.composeapp.generated.resources.shortcut_action_flow_redo
 import plugintoolkit.composeapp.generated.resources.shortcut_action_flow_redo_desc
 import plugintoolkit.composeapp.generated.resources.shortcut_action_flow_structured_mode
@@ -154,67 +146,9 @@ object DefaultShortcutCatalog {
         )
     )
 
-    val actions: List<ShortcutAction> = keyboardActions + legacyFlowPointCompatibilityActions()
+    val actions: List<ShortcutAction> = keyboardActions
 
     private val actionMap: Map<String, ShortcutAction> = actions.associateBy { it.id }
 
     fun findAction(id: String): ShortcutAction? = actionMap[id]
-
-    /**
-     * Compatibility shim retained solely for out-of-boundary
-     * `FlowEditorQoLTest.testPointShortcutCatalogMappings` until a `features/flows/` slice removes it.
-     */
-    @Suppress("DEPRECATION")
-    private fun legacyFlowPointCompatibilityActions(): List<ShortcutAction> = listOf(
-        ShortcutAction(
-            id = ShortcutActionId.FLOW_MOVE_POINT,
-            title = Res.string.shortcut_action_flow_move_point.localized,
-            description = Res.string.shortcut_action_flow_move_point_desc.localized,
-            situation = ShortcutSituation.FlowConnectionPoint,
-            defaultTriggers = listOf(
-                ShortcutTrigger(
-                    pointerButton = ShortcutPointerButton.Left,
-                    gesture = ShortcutGesture.Drag
-                )
-            ),
-            relativePriority = ShortcutPriorities.Relative.HIGH
-        ),
-        ShortcutAction(
-            id = ShortcutActionId.FLOW_CREATE_RAMIFICATION,
-            title = Res.string.shortcut_action_flow_ramification.localized,
-            description = Res.string.shortcut_action_flow_ramification_desc.localized,
-            situation = ShortcutSituation.FlowConnectionPoint,
-            defaultTriggers = listOf(
-                ShortcutTrigger(
-                    isAlt = true,
-                    pointerButton = ShortcutPointerButton.Left,
-                    gesture = ShortcutGesture.Drag
-                )
-            ),
-            relativePriority = ShortcutPriorities.Relative.HIGH
-        ),
-        ShortcutAction(
-            id = ShortcutActionId.FLOW_BRANCH_WIRE,
-            title = Res.string.shortcut_action_flow_branch_wire.localized,
-            description = Res.string.shortcut_action_flow_branch_wire_desc.localized,
-            situation = ShortcutSituation.FlowWire,
-            defaultTriggers = listOf(
-                ShortcutTrigger(
-                    pointerButton = ShortcutPointerButton.Left,
-                    gesture = ShortcutGesture.DoubleClick
-                ),
-                ShortcutTrigger(
-                    isAlt = true,
-                    pointerButton = ShortcutPointerButton.Left,
-                    gesture = ShortcutGesture.Click
-                ),
-                ShortcutTrigger(
-                    isShift = true,
-                    pointerButton = ShortcutPointerButton.Left,
-                    gesture = ShortcutGesture.Drag
-                )
-            ),
-            relativePriority = ShortcutPriorities.Relative.NORMAL
-        )
-    )
 }

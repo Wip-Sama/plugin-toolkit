@@ -9,7 +9,6 @@ import javax.sound.sampled.FloatControl
 /**
  * JVM desktop audio player backed by `javax.sound.sampled.Clip`.
  */
-@Suppress("EXPECT_ACTUAL_CLASSIFIERS_ARE_IN_BETA_WARNING")
 actual class PlatformMediaAudioPlayer {
     private var clip: Clip? = null
     private var totalMicros: Long = 0L

@@ -26,7 +26,7 @@ import org.wip.plugintoolkit.api.SemanticType
 import org.wip.plugintoolkit.core.notification.NotificationService
 import org.wip.plugintoolkit.core.notification.NotificationType
 import org.wip.plugintoolkit.core.model.localized
-import org.wip.plugintoolkit.core.model.resolveNonComposable
+import org.wip.plugintoolkit.core.model.resolveSuspend
 import plugintoolkit.composeapp.generated.resources.Res
 import plugintoolkit.composeapp.generated.resources.flow_defaults_cleared
 import plugintoolkit.composeapp.generated.resources.flow_defaults_saved
@@ -690,14 +690,14 @@ class FlowViewModel(
             .onSuccess {
                 viewModelScope.launch(Dispatchers.Main) {
                     notificationService?.toast(
-                        Res.string.flow_defaults_saved.localized.resolveNonComposable(flow.name)
+                        Res.string.flow_defaults_saved.localized.resolveSuspend(flow.name)
                     )
                 }
             }
             .onFailure {
                 viewModelScope.launch(Dispatchers.Main) {
                     notificationService?.toast(
-                        Res.string.flow_error_read_only_save.localized.resolveNonComposable(flow.name)
+                        Res.string.flow_error_read_only_save.localized.resolveSuspend(flow.name)
                     )
                 }
             }
@@ -708,14 +708,14 @@ class FlowViewModel(
             .onSuccess {
                 viewModelScope.launch(Dispatchers.Main) {
                     notificationService?.toast(
-                        Res.string.flow_defaults_cleared.localized.resolveNonComposable(flow.name)
+                        Res.string.flow_defaults_cleared.localized.resolveSuspend(flow.name)
                     )
                 }
             }
             .onFailure {
                 viewModelScope.launch(Dispatchers.Main) {
                     notificationService?.toast(
-                        Res.string.flow_error_read_only_save.localized.resolveNonComposable(flow.name)
+                        Res.string.flow_error_read_only_save.localized.resolveSuspend(flow.name)
                     )
                 }
             }

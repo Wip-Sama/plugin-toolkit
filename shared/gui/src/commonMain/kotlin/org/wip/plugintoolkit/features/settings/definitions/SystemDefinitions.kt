@@ -19,9 +19,11 @@ import androidx.compose.material.icons.filled.RoundedCorner
 import org.jetbrains.compose.resources.stringResource
 import org.wip.plugintoolkit.core.SystemConfig
 import org.wip.plugintoolkit.core.model.localized
+import org.wip.plugintoolkit.core.notification.NotificationService
 import org.wip.plugintoolkit.core.ui.DialogService
 import org.wip.plugintoolkit.core.utils.MemoryUtils
 import org.wip.plugintoolkit.core.utils.StartupManager
+import org.wip.plugintoolkit.features.job.logic.ScratchDiskManager
 import org.wip.plugintoolkit.features.settings.model.AppSettings
 import org.wip.plugintoolkit.features.settings.model.AutoUpdateSettings
 import org.wip.plugintoolkit.features.settings.model.CacheManagementMode
@@ -32,6 +34,7 @@ import org.wip.plugintoolkit.features.settings.model.GeneralSettings
 import org.wip.plugintoolkit.features.settings.model.OrthogonalStepMode
 import org.wip.plugintoolkit.features.settings.model.WindowStartMode
 import org.wip.plugintoolkit.features.settings.ui.ConfigureScratchDisksControl
+import org.wip.plugintoolkit.features.settings.ui.MaxMemoryControl
 import org.wip.plugintoolkit.features.settings.ui.SettingNavKey
 import org.wip.plugintoolkit.features.settings.utils.SettingText
 import org.wip.plugintoolkit.features.settings.utils.SettingsRegistryBuilder
@@ -45,9 +48,10 @@ import plugintoolkit.composeapp.generated.resources.*
 fun SettingsRegistryBuilder.systemDefinitions(
     viewModel: SettingsViewModel,
     appConfig: SystemConfig,
-    dialogService: DialogService? = null
+    dialogService: DialogService? = null,
+    notificationService: NotificationService? = null,
+    scratchDiskManager: ScratchDiskManager? = null
 ) {
-    val effectiveDialogService = dialogService ?: org.koin.core.context.GlobalContext.getOrNull()?.get<DialogService>()
     nav(SettingNavKey.SystemSettings) {
         // ── System ───────────────────────────────────────────────────
         section(Res.string.section_system) {
@@ -115,7 +119,7 @@ fun SettingsRegistryBuilder.systemDefinitions(
                     subtitle = SettingText.Resource(Res.string.setting_single_instance_lock_subtitle),
                     onBeforeChange = { targetValue, proceed ->
                         if (!targetValue) {
-                            effectiveDialogService?.showConfirmation(
+                            dialogService?.showConfirmation(
                                 title = Res.string.setting_single_instance_lock_warning_title.localized,
                                 message = Res.string.setting_single_instance_lock_warning_message.localized,
                                 onConfirm = proceed
@@ -133,13 +137,12 @@ fun SettingsRegistryBuilder.systemDefinitions(
                     subtitle = SettingText.Resource(Res.string.setting_max_memory_subtitle),
                     control = { settings, onUpdate ->
                         val maxMemoryRestartWarning = stringResource(Res.string.setting_max_memory_restart_warning)
-                        org.wip.plugintoolkit.features.settings.ui.MaxMemoryControl(
+                        MaxMemoryControl(
                             currentMaxMemoryMb = settings.general.maxMemoryMb,
                             onMaxMemoryChanged = { newMb ->
                                 val coerced = newMb.coerceAtLeast(GeneralSettings.MIN_MAX_MEMORY_MB)
                                 if (coerced != settings.general.maxMemoryMb) {
                                     onUpdate(settings.copy(general = settings.general.copy(maxMemoryMb = coerced)))
-                                    val notificationService = org.koin.core.context.GlobalContext.getOrNull()?.get<org.wip.plugintoolkit.core.notification.NotificationService>()
                                     notificationService?.toast(maxMemoryRestartWarning)
                                 }
                             }
@@ -153,7 +156,12 @@ fun SettingsRegistryBuilder.systemDefinitions(
                     icon = Icons.Default.Storage,
                     subtitle = SettingText.Resource(Res.string.setting_scratch_disks_subtitle),
                     control = { settings, onUpdate ->
-                        ConfigureScratchDisksControl(settings, onUpdate)
+                        ConfigureScratchDisksControl(
+                            settings = settings,
+                            onUpdate = onUpdate,
+                            notificationService = notificationService,
+                            scratchDiskManager = scratchDiskManager
+                        )
                     }
                 )
             }

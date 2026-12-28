@@ -45,7 +45,7 @@ class InteractiveToolsViewModelTest {
     private val uiSessionManager = mockk<PluginUiSessionManager>(relaxed = true)
     private val notificationService = mockk<NotificationService>(relaxed = true)
     private val navigationRequestsFlow = MutableSharedFlow<ToolNavigationRequest>(extraBufferCapacity = 4)
-    private val loadedPluginsFlow = MutableStateFlow<Set<String>>(emptySet())
+    private val loadedEntriesFlow = MutableStateFlow<List<PluginEntry>>(emptyList())
 
     private val standardCap = Capability(
         name = "headlessTask",
@@ -89,19 +89,11 @@ class InteractiveToolsViewModelTest {
         override fun setDebug(isDebug: Boolean) {}
     }
 
-    private var catalogEntries: List<PluginEntry> = listOf(pluginEntry)
-    private val fakeCatalog = object : LoadedPluginCatalog {
-        override fun getLoadedPlugins(): List<PluginEntry> = catalogEntries
-        override fun getPluginById(pluginId: String): PluginEntry? =
-            catalogEntries.find { it.getManifest().getOrNull()?.plugin?.id == pluginId }
-    }
-
     @BeforeTest
     fun setup() {
         Dispatchers.setMain(testDispatcher)
-        catalogEntries = listOf(pluginEntry)
-        loadedPluginsFlow.value = setOf("org.test.interactive")
-        every { pluginManager.loadedPlugins } returns loadedPluginsFlow
+        loadedEntriesFlow.value = listOf(pluginEntry)
+        every { pluginManager.loadedPluginEntries } returns loadedEntriesFlow
         every { mockSessionHandle.isActive } returns true
         every { pluginManager.createPluginContext(any(), any(), any(), any(), any(), any(), any()) } returns mockPluginContext
         every { uiSessionManager.navigationRequests } returns navigationRequestsFlow
@@ -120,8 +112,7 @@ class InteractiveToolsViewModelTest {
         val viewModel = InteractiveToolsViewModel(
             pluginManager = pluginManager,
             uiSessionManager = uiSessionManager,
-            notificationService = notificationService,
-            loadedPluginCatalog = fakeCatalog
+            notificationService = notificationService
         )
 
         val tools = viewModel.interactiveTools.value
@@ -136,13 +127,11 @@ class InteractiveToolsViewModelTest {
         val viewModel = InteractiveToolsViewModel(
             pluginManager = pluginManager,
             uiSessionManager = uiSessionManager,
-            notificationService = notificationService,
-            loadedPluginCatalog = fakeCatalog
+            notificationService = notificationService
         )
         assertEquals(1, viewModel.interactiveTools.value.size)
 
-        catalogEntries = emptyList()
-        loadedPluginsFlow.value = emptySet()
+        loadedEntriesFlow.value = emptyList()
         advanceUntilIdle()
 
         assertTrue(viewModel.interactiveTools.value.isEmpty())
@@ -153,8 +142,7 @@ class InteractiveToolsViewModelTest {
         val viewModel = InteractiveToolsViewModel(
             pluginManager = pluginManager,
             uiSessionManager = uiSessionManager,
-            notificationService = notificationService,
-            loadedPluginCatalog = fakeCatalog
+            notificationService = notificationService
         )
 
         val tool = viewModel.interactiveTools.value.first()
@@ -179,8 +167,7 @@ class InteractiveToolsViewModelTest {
         val viewModel = InteractiveToolsViewModel(
             pluginManager = pluginManager,
             uiSessionManager = uiSessionManager,
-            notificationService = notificationService,
-            loadedPluginCatalog = fakeCatalog
+            notificationService = notificationService
         )
 
         val params = mapOf("chapterId" to JsonPrimitive("ch_042"))
@@ -211,8 +198,7 @@ class InteractiveToolsViewModelTest {
         val viewModel = InteractiveToolsViewModel(
             pluginManager = pluginManager,
             uiSessionManager = uiSessionManager,
-            notificationService = notificationService,
-            loadedPluginCatalog = fakeCatalog
+            notificationService = notificationService
         )
 
         val tool = viewModel.interactiveTools.value.first()
@@ -228,8 +214,7 @@ class InteractiveToolsViewModelTest {
         val viewModel = InteractiveToolsViewModel(
             pluginManager = pluginManager,
             uiSessionManager = uiSessionManager,
-            notificationService = notificationService,
-            loadedPluginCatalog = fakeCatalog
+            notificationService = notificationService
         )
 
         val tool = viewModel.interactiveTools.value.first()
@@ -245,8 +230,7 @@ class InteractiveToolsViewModelTest {
         val viewModel = InteractiveToolsViewModel(
             pluginManager = pluginManager,
             uiSessionManager = uiSessionManager,
-            notificationService = notificationService,
-            loadedPluginCatalog = fakeCatalog
+            notificationService = notificationService
         )
 
         viewModel.updateSearchQuery("drawing")

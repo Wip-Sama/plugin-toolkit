@@ -9,7 +9,6 @@ import org.wip.plugintoolkit.features.settings.model.AppearanceSettings
 /**
  * Headless platform exporter for generating high-definition raster images of flows.
  */
-@Suppress("EXPECT_ACTUAL_CLASSIFIERS_ARE_IN_BETA_WARNING")
 expect object FlowImageExporter {
     /**
      * Renders a flow or selected elements to a PNG byte array at the requested resolution.

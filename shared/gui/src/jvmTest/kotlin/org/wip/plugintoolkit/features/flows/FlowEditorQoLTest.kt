@@ -36,8 +36,8 @@ import org.wip.plugintoolkit.features.flows.model.FlowLabel
 import org.wip.plugintoolkit.features.flows.model.InputPort
 import org.wip.plugintoolkit.features.shortcuts.logic.DefaultShortcutCatalog
 import org.wip.plugintoolkit.features.shortcuts.model.ShortcutActionId
-import org.wip.plugintoolkit.features.shortcuts.model.ShortcutGesture
-import org.wip.plugintoolkit.features.shortcuts.model.ShortcutPointerButton
+import org.wip.plugintoolkit.features.shortcuts.model.ShortcutKey
+import org.wip.plugintoolkit.features.shortcuts.model.ShortcutSituation
 import org.wip.plugintoolkit.features.flows.model.Node
 import org.wip.plugintoolkit.features.flows.model.Offset as ModelOffset
 import org.wip.plugintoolkit.features.flows.model.OutputPort
@@ -1847,31 +1847,45 @@ class FlowEditorQoLTest {
     @Test
     fun testPointShortcutCatalogMappings() {
         val actions = DefaultShortcutCatalog.actions
+        assertEquals(DefaultShortcutCatalog.keyboardActions, actions)
 
-        val movePointAction = actions.find { it.id == ShortcutActionId.FLOW_MOVE_POINT }
-        assertNotNull(movePointAction)
+        // Legacy flow-point pointer actions have been removed from the keyboard shortcut catalog
+        assertNull(DefaultShortcutCatalog.findAction("flow.point.move"))
+        assertNull(DefaultShortcutCatalog.findAction("flow.point.ramification"))
+        assertNull(DefaultShortcutCatalog.findAction("flow.point.branch"))
+
+        // Current flow shortcut catalog actions are keyboard-only
         assertTrue(
-            movePointAction.defaultTriggers.any {
-                it.pointerButton == ShortcutPointerButton.Left && it.gesture == ShortcutGesture.Drag &&
-                        !it.isAlt && !it.isShift && !it.isCtrl
+            actions.all { action ->
+                action.defaultTriggers.all { trigger -> trigger.isKeyboardOnly }
             }
         )
 
-        val ramificationAction = actions.find { it.id == ShortcutActionId.FLOW_CREATE_RAMIFICATION }
-        assertNotNull(ramificationAction)
-        assertTrue(
-            ramificationAction.defaultTriggers.any {
-                it.pointerButton == ShortcutPointerButton.Left && it.gesture == ShortcutGesture.Drag && it.isAlt
-            }
-        )
+        val structuredModeAction = DefaultShortcutCatalog.findAction(ShortcutActionId.FLOW_STRUCTURED_MODE)
+        assertNotNull(structuredModeAction)
+        assertEquals(ShortcutSituation.FlowBoard, structuredModeAction.situation)
+        assertTrue(structuredModeAction.defaultTriggers.any { it.key == ShortcutKey.M })
 
-        val branchWireAction = actions.find { it.id == ShortcutActionId.FLOW_BRANCH_WIRE }
-        assertNotNull(branchWireAction)
-        assertTrue(
-            branchWireAction.defaultTriggers.any {
-                it.pointerButton == ShortcutPointerButton.Left && it.gesture == ShortcutGesture.Drag && it.isShift
-            }
-        )
+        val paintToolAction = DefaultShortcutCatalog.findAction(ShortcutActionId.FLOW_PAINT_TOOL)
+        assertNotNull(paintToolAction)
+        assertEquals(ShortcutSituation.FlowBoard, paintToolAction.situation)
+        assertTrue(paintToolAction.defaultTriggers.any { it.key == ShortcutKey.P })
+        assertTrue(paintToolAction.defaultTriggers.any { it.key == ShortcutKey.B })
+
+        val undoAction = DefaultShortcutCatalog.findAction(ShortcutActionId.FLOW_UNDO)
+        assertNotNull(undoAction)
+        assertTrue(undoAction.defaultTriggers.any { it.key == ShortcutKey.Z && !it.isShift })
+
+        val redoAction = DefaultShortcutCatalog.findAction(ShortcutActionId.FLOW_REDO)
+        assertNotNull(redoAction)
+        assertTrue(redoAction.defaultTriggers.any { it.key == ShortcutKey.Y })
+        assertTrue(redoAction.defaultTriggers.any { it.key == ShortcutKey.Z && it.isShift })
+
+        val deleteSelectedAction = DefaultShortcutCatalog.findAction(ShortcutActionId.FLOW_DELETE_SELECTED)
+        assertNotNull(deleteSelectedAction)
+        assertEquals(ShortcutSituation.FlowSelection, deleteSelectedAction.situation)
+        assertTrue(deleteSelectedAction.defaultTriggers.any { it.key == ShortcutKey.Delete })
+        assertTrue(deleteSelectedAction.defaultTriggers.any { it.key == ShortcutKey.Backspace })
     }
 
     @Test

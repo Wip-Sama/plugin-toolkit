@@ -37,8 +37,7 @@ class InteractiveToolsViewModel(
     private val pluginManager: PluginManager,
     private val uiSessionManager: PluginUiSessionManager?,
     private val notificationService: NotificationService? = null,
-    private val hostBridge: PluginUiHostBridge = PlatformUiHostBridge,
-    private val loadedPluginCatalog: LoadedPluginCatalog = DefaultLoadedPluginCatalog
+    private val hostBridge: PluginUiHostBridge = PlatformUiHostBridge
 ) : ViewModel() {
 
     private val _interactiveTools = MutableStateFlow<List<InteractiveToolItem>>(emptyList())
@@ -57,9 +56,9 @@ class InteractiveToolsViewModel(
         if (uiSessionManager != null && uiSessionManager.hostBridge == null) {
             uiSessionManager.hostBridge = hostBridge
         }
-        refreshInteractiveTools()
-        pluginManager.loadedPlugins
-            .onEach { refreshInteractiveTools() }
+        refreshInteractiveTools(runCatching { pluginManager.loadedPluginEntries.value }.getOrDefault(emptyList()))
+        pluginManager.loadedPluginEntries
+            .onEach { entries -> refreshInteractiveTools(entries) }
             .launchIn(viewModelScope)
         uiSessionManager?.let { manager ->
             viewModelScope.launch {
@@ -96,8 +95,9 @@ class InteractiveToolsViewModel(
     /**
      * Refreshes the list of available interactive tools across all loaded plugins.
      */
-    fun refreshInteractiveTools() {
-        val plugins = loadedPluginCatalog.getLoadedPlugins()
+    fun refreshInteractiveTools(
+        plugins: List<PluginEntry> = runCatching { pluginManager.loadedPluginEntries.value }.getOrDefault(emptyList())
+    ) {
         val tools = mutableListOf<InteractiveToolItem>()
         for (plugin in plugins) {
             val manifest = plugin.getManifest().getOrNull() ?: continue

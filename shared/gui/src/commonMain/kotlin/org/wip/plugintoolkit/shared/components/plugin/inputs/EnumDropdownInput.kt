@@ -39,7 +39,8 @@ fun EnumDropdownInput(
     compact: Boolean = false,
     hasUnsavedChanges: Boolean = false,
     pluginId: String = "",
-    onNavigateToPluginSetting: ((pluginId: String, settingKey: String) -> Unit)? = null
+    onNavigateToPluginSetting: ((pluginId: String, settingKey: String) -> Unit)? = null,
+    pluginManager: PluginManager? = null
 ) {
     Column(
         modifier = Modifier
@@ -99,8 +100,10 @@ fun EnumDropdownInput(
             optionRequirements[option]?.firstOrNull() ?: optionLockRequirements[option]?.firstOrNull()
         } ?: ""
 
-        val effectivePluginId = if (pluginId.isNotBlank()) pluginId else remember {
-            org.koin.core.context.GlobalContext.getOrNull()?.get<PluginManager>()?.loadedPlugins?.value?.firstOrNull() ?: ""
+        val effectivePluginId = pluginId.ifBlank {
+            remember(pluginManager) {
+                pluginManager?.loadedPlugins?.value?.firstOrNull().orEmpty()
+            }
         }
 
         if (options.isNotEmpty()) {

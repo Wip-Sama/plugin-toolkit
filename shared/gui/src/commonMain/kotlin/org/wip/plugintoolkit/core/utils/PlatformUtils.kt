@@ -2,7 +2,6 @@ package org.wip.plugintoolkit.core.utils
 
 import androidx.compose.ui.graphics.Color
 
-@Suppress("EXPECT_ACTUAL_CLASSIFIERS_ARE_IN_BETA_WARNING")
 expect object PlatformUtils {
     val isWindows: Boolean
     val isLinux: Boolean
