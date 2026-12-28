@@ -191,9 +191,13 @@ fun PluginRepoSidebar(
                     contentPadding = PaddingValues(end = ToolkitTheme.dimensions.sduiScrollbarEndPadding),
                     verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.small)
                 ) {
-                items(repositories) { repo ->
+                items(
+                    items = repositories,
+                    key = { it.url },
+                    contentType = { "repo_item" }
+                ) { repo ->
                     val isSelected = selectedRepo?.url == repo.url
-                    var showMenu by remember { mutableStateOf(false) }
+                    var showMenu by remember(repo.url) { mutableStateOf(false) }
 
                     Surface(
                         modifier = Modifier

@@ -17,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -49,6 +50,12 @@ internal fun CircleColorPicker(
     var internalColor by remember { mutableStateOf(selectedColor) }
     var brightness by remember { mutableStateOf(0f) }
     var alpha by remember { mutableStateOf(selectedColor.alpha) }
+    val radialColors = remember(lightCenter) {
+        listOf(
+            if (lightCenter) Color.White else Color.Black,
+            Color.Transparent
+        )
+    }
 
     LaunchedEffect(selectedColor, radius) {
         internalColor = selectedColor
@@ -105,30 +112,32 @@ internal fun CircleColorPicker(
                         }
                     )
                 }
-        ) {
-            Canvas(modifier = Modifier.matchParentSize()) {
-                val circleCenter = Offset(size.width / 2f, size.height / 2f)
-                val currentRadius = size.width / 2f
-
-                drawCircle(
-                    brush = Brush.sweepGradient(gradientColors, center = circleCenter),
-                    radius = currentRadius,
-                    center = circleCenter
-                )
-                drawCircle(
-                    brush = ShaderBrush(
+                .drawWithCache {
+                    val circleCenter = Offset(size.width / 2f, size.height / 2f)
+                    val currentRadius = size.width / 2f
+                    val sweepBrush = Brush.sweepGradient(gradientColors, center = circleCenter)
+                    val radialBrush = ShaderBrush(
                         RadialGradientShader(
-                            circleCenter,
-                            colors = listOf(
-                                if (lightCenter) Color.White else Color.Black,
-                                Color.Transparent
-                            ),
+                            center = circleCenter,
+                            colors = radialColors,
                             radius = currentRadius
                         )
-                    ),
-                    radius = currentRadius,
-                    center = circleCenter
-                )
+                    )
+                    onDrawBehind {
+                        drawCircle(
+                            brush = sweepBrush,
+                            radius = currentRadius,
+                            center = circleCenter
+                        )
+                        drawCircle(
+                            brush = radialBrush,
+                            radius = currentRadius,
+                            center = circleCenter
+                        )
+                    }
+                }
+        ) {
+            Canvas(modifier = Modifier.matchParentSize()) {
                 drawColorSelector(internalColor, pickerLocation)
             }
         }

@@ -43,6 +43,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
+import org.wip.plugintoolkit.core.model.resolve
 import org.wip.plugintoolkit.core.utils.PlatformVerticalScrollbar
 import org.wip.plugintoolkit.shared.components.AdaptiveAppBarOverflowButton
 import org.wip.plugintoolkit.shared.components.AdaptiveBackNavigationButton
@@ -80,6 +81,7 @@ import kotlinx.serialization.modules.polymorphic
 import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
+import org.koin.compose.viewmodel.koinViewModel
 import org.wip.plugintoolkit.core.model.localized
 import org.wip.plugintoolkit.core.notification.NotificationService
 import org.wip.plugintoolkit.core.theme.ToolkitTheme
@@ -181,8 +183,8 @@ val SettingNavConfig = SavedStateConfiguration {
 @Composable
 fun SettingsScreen(
     modifier: Modifier = Modifier,
-    viewModel: SettingsViewModel = koinInject(),
-    searchViewModel: SettingsSearchViewModel = koinInject(),
+    viewModel: SettingsViewModel = koinViewModel(),
+    searchViewModel: SettingsSearchViewModel = koinViewModel(),
     notificationService: NotificationService = koinInject(),
     shortcutManager: ShortcutManager = koinInject(),
     dialogService: DialogService = koinInject()
@@ -221,9 +223,13 @@ fun SettingsScreen(
         runCatching { searchFocusRequester.requestFocus() }
     }
 
-    // Resolve all settings strings to avoid @Composable issues in ViewModel logic
+    // Resolve all settings and shortcut strings in composition to avoid runBlocking in ViewModel logic
     val resolvedStrings = allDefinitions.flatMap {
         listOfNotNull(it.title, it.subtitle, it.sectionTitle)
+    }.distinct().associateWith { it.resolve() }
+
+    val resolvedShortcutStrings = searchViewModel.shortcutActions.flatMap {
+        listOf(it.title, it.description)
     }.distinct().associateWith { it.resolve() }
 
     val applicationSection = SidebarSectionData(
@@ -416,8 +422,12 @@ fun SettingsScreen(
                         LocalSettingsResolvedStrings provides resolvedStrings
                     ) {
                         val currentSettingKey = currentKey as? SettingNavKey ?: SettingNavKey.BroadSearch
-                        val hasLocalMatches =
-                            searchViewModel.hasLocalMatches(currentSettingKey, allDefinitions, resolvedStrings)
+                        val hasLocalMatches = searchViewModel.hasLocalMatches(
+                            currentKey = currentSettingKey,
+                            definitions = allDefinitions,
+                            resolvedStrings = resolvedStrings,
+                            resolvedShortcutStrings = resolvedShortcutStrings
+                        )
 
                         if (!hasLocalMatches && currentKey != SettingNavKey.BroadSearch) {
                             Column(
@@ -506,6 +516,7 @@ fun SettingsScreen(
                                             allDefinitions = allDefinitions,
                                             searchViewModel = searchViewModel,
                                             resolvedStrings = resolvedStrings,
+                                            resolvedShortcutStrings = resolvedShortcutStrings,
                                             onNavigate = { targetKey ->
                                                 if (backStack.lastOrNull() != targetKey) {
                                                     backStack.add(targetKey)
@@ -535,9 +546,14 @@ fun BroadSearchResultsView(
     allDefinitions: List<SettingDefinition>,
     searchViewModel: SettingsSearchViewModel,
     resolvedStrings: Map<SettingText, String>,
+    resolvedShortcutStrings: Map<org.wip.plugintoolkit.core.model.LocalizedString, String> = emptyMap(),
     onNavigate: (SettingNavKey) -> Unit
 ) {
-    val grouped = searchViewModel.getBroadSearchResults(allDefinitions, resolvedStrings)
+    val grouped = searchViewModel.getBroadSearchResults(
+        definitions = allDefinitions,
+        resolvedStrings = resolvedStrings,
+        resolvedShortcutStrings = resolvedShortcutStrings
+    )
 
     if (grouped.isEmpty()) {
         PlaceholderView(stringResource(Res.string.settings_no_global_results, searchQuery))

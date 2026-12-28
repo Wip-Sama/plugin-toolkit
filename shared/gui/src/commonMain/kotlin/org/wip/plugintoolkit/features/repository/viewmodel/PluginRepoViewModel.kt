@@ -16,7 +16,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
-import org.koin.mp.KoinPlatform
 import io.ktor.http.encodeURLPathPart
 import org.wip.plugintoolkit.core.SystemConfig
 import org.wip.plugintoolkit.core.notification.NotificationService
@@ -58,7 +57,11 @@ class PluginRepoViewModel(
     private val dialogService: org.wip.plugintoolkit.core.ui.DialogService,
     private val settingsRepository: org.wip.plugintoolkit.features.settings.logic.SettingsRepository,
     private val jobManager: JobManager,
-    private val appConfig: SystemConfig
+    private val appConfig: SystemConfig,
+    private val json: Json = Json {
+        ignoreUnknownKeys = true
+        coerceInputValues = true
+    }
 ) : ViewModel() {
 
     private val ResStrings = plugintoolkit.composeapp.generated.resources.Res.string
@@ -477,7 +480,7 @@ class PluginRepoViewModel(
                 if (flow.fileName.endsWith(".json")) {
                     try {
                         val flowContent = bytes.decodeToString()
-                        val parsedFlow = KoinPlatform.getKoin().get<Json>()
+                        val parsedFlow = json
                             .decodeFromString<Flow>(flowContent)
 
                         val subflows =
@@ -520,7 +523,7 @@ class PluginRepoViewModel(
         if (flow.fileName.endsWith(".json")) {
             try {
                 val flowContent = bytes.decodeToString()
-                val parsedFlow = KoinPlatform.getKoin().get<Json>()
+                val parsedFlow = json
                     .decodeFromString<Flow>(flowContent)
 
                 val subflows =

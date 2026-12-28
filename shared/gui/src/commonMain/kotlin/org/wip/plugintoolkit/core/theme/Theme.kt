@@ -493,6 +493,11 @@ private val DarkColorScheme = ColorEngine.createStandardScheme(Color(0xFF6750A4)
 private val LightColorScheme = ColorEngine.createStandardScheme(Color(0xFF6750A4), isDark = false, isAmoled = false)
 private val AmoledColorScheme = ColorEngine.createStandardScheme(Color(0xFF6750A4), isDark = true, isAmoled = true)
 
+private val DefaultSpacing = Spacing()
+private val DefaultDimensions = Dimensions()
+private val DefaultOpacity = Opacity()
+private val DefaultToolkitShapes = ToolkitShapes()
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun AppTheme(
@@ -525,17 +530,17 @@ fun AppTheme(
 
     val isAmoled = appearance.theme == AppTheme.Amoled
 
-    val colorScheme = ColorEngine.createSchemeForStyle(
-        seedColor = seedColor,
-        isDark = darkTheme,
-        isAmoled = isAmoled,
-        paletteStyle = appearance.paletteStyle
-    )
+    val colorScheme = remember(seedColor, darkTheme, isAmoled, appearance.paletteStyle) {
+        ColorEngine.createSchemeForStyle(
+            seedColor = seedColor,
+            isDark = darkTheme,
+            isAmoled = isAmoled,
+            paletteStyle = appearance.paletteStyle
+        )
+    }
 
-    CompositionLocalProvider(
-        LocalSpacing provides Spacing(),
-        LocalDimensions provides Dimensions(),
-        LocalCustomColors provides CustomColors(
+    val customColors = remember(darkTheme, colorScheme.primary, colorScheme.onPrimary) {
+        CustomColors(
             validated = colorScheme.primary,
             onValidated = colorScheme.onPrimary,
             success = if (darkTheme) Color(0xFF81C784) else Color(0xFF2E7D32),
@@ -544,16 +549,22 @@ fun AppTheme(
             onWarning = if (darkTheme) Color(0xFF4E2600) else Color.Black,
             info = if (darkTheme) Color(0xFF64B5F6) else Color(0xFF0277BD),
             onInfo = if (darkTheme) Color(0xFF003258) else Color.White
-        ),
-        LocalOpacity provides Opacity(),
-        LocalShapes provides ToolkitShapes(),
+        )
+    }
+
+    CompositionLocalProvider(
+        LocalSpacing provides DefaultSpacing,
+        LocalDimensions provides DefaultDimensions,
+        LocalCustomColors provides customColors,
+        LocalOpacity provides DefaultOpacity,
+        LocalShapes provides DefaultToolkitShapes,
         LocalTypography provides DesktopTypography,
         LocalCompactPanelsByDefault provides appearance.compactPanelsByDefault
     ) {
         MaterialExpressiveTheme(
             colorScheme = colorScheme,
             motionScheme = motionScheme,
-            shapes = LocalShapes.current.material,
+            shapes = DefaultToolkitShapes.material,
             typography = DesktopTypography,
             content = content
         )

@@ -101,6 +101,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
+import org.koin.compose.viewmodel.koinViewModel
 import org.wip.plugintoolkit.core.theme.ToolkitTheme
 import org.wip.plugintoolkit.features.plugin.sdui.PluginCustomUiCard
 import org.wip.plugintoolkit.features.plugin.viewmodel.InteractiveToolItem
@@ -131,7 +132,7 @@ import kotlin.time.Duration.Companion.milliseconds
 fun InteractiveToolsScreen(
     initialPluginId: String? = null,
     initialCapabilityName: String? = null,
-    viewModel: InteractiveToolsViewModel = koinInject()
+    viewModel: InteractiveToolsViewModel = koinViewModel()
 ) {
     val tools by viewModel.interactiveTools.collectAsState()
     val selectedTool by viewModel.selectedTool.collectAsState()

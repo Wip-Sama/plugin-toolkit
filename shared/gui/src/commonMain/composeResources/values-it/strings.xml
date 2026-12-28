@@ -3,6 +3,9 @@
     <string name="app_name">PluginToolkit</string>
     <string name="section_runner">Runner</string>
     <string name="nav_main">Dashboard</string>
+    <string name="nav_flows">Flussi</string>
+    <string name="nav_section_management">Gestione</string>
+    <string name="nav_flow_manager">Gestione Flussi</string>
     <string name="nav_board">Lavagna</string>
     <string name="section_flows">Flussi</string>
     <string name="section_direct_execution">Esecuzione Diretta</string>
@@ -1049,6 +1052,7 @@
     <string name="scratch_disk_saved_toast">Impostazioni dischi di scratch salvate</string>
     <string name="scratch_disk_priority_up">Aumenta Priorità (Sposta Su)</string>
     <string name="scratch_disk_priority_down">Diminuisci Priorità (Sposta Giù)</string>
+    <string name="scratch_disk_status_checking">Verifica in corso...</string>
     <string name="scratch_disk_status_ready">Pronto</string>
     <string name="scratch_disk_status_unavailable">Non disponibile / Sola lettura</string>
 

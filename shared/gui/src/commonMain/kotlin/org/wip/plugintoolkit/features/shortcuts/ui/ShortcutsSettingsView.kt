@@ -63,7 +63,6 @@ import androidx.compose.ui.unit.Dp
 import kotlin.math.roundToInt
 import org.jetbrains.compose.resources.stringResource
 import org.wip.plugintoolkit.core.model.resolve
-import org.wip.plugintoolkit.core.model.resolveNonComposable
 import org.wip.plugintoolkit.core.theme.ToolkitTheme
 import org.wip.plugintoolkit.core.ui.DialogService
 import org.wip.plugintoolkit.core.utils.FileUtils
@@ -164,21 +163,25 @@ fun ShortcutsSettingsView(
         }
     }
 
+    val resolvedActionStrings = shortcutManager.allActions.flatMap {
+        listOf(it.title, it.description)
+    }.distinct().associateWith { it.resolve() }
+
     // Filter actions according to search query and prune canvas pointer actions from discrete keyboard shortcuts
-    val filteredActions = remember(searchQuery, settings.shortcuts) {
+    val filteredActions = remember(searchQuery, settings.shortcuts, resolvedActionStrings) {
         if (searchQuery.isBlank()) {
             shortcutManager.allActions.filter { it.id !in canvasPointerActionIds }
         } else {
             val query = searchQuery.trim()
             shortcutManager.allActions.filter { action ->
-                val title = action.title.resolveNonComposable()
-                val desc = action.description.resolveNonComposable()
+                val title = resolvedActionStrings[action.title].orEmpty()
+                val desc = resolvedActionStrings[action.description].orEmpty()
                 val effectiveTriggers = shortcutManager.getEffectiveTriggers(action.id)
 
                 title.contains(query, ignoreCase = true) ||
-                        desc.contains(query, ignoreCase = true) ||
-                        action.situation.displayLabel.contains(query, ignoreCase = true) ||
-                        effectiveTriggers.any { it.format().contains(query, ignoreCase = true) }
+                    desc.contains(query, ignoreCase = true) ||
+                    action.situation.displayLabel.contains(query, ignoreCase = true) ||
+                    effectiveTriggers.any { it.format().contains(query, ignoreCase = true) }
             }
         }
     }

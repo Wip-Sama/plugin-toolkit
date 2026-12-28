@@ -53,6 +53,7 @@ fun PluginCustomUiCard(
     }
 
     val treeState by handle.uiNodeTree.collectAsState()
+    val immutableRoot = remember(treeState) { treeState.root.defensivelyCopyCollections() }
 
     CompositionLocalProvider(
         LocalPluginAssetContext provides assetContext,
@@ -65,7 +66,7 @@ fun PluginCustomUiCard(
         ) {
             // Render the SDUI node tree root filling the entire available section
             SafeUiNodeRenderer(
-                node = treeState.root,
+                node = immutableRoot,
                 onEvent = onEvent,
                 modifier = Modifier.fillMaxSize()
             )

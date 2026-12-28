@@ -1,3 +1,4 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.security.MessageDigest
 import javax.inject.Inject
 import org.gradle.api.DefaultTask
@@ -22,8 +23,15 @@ plugins {
     alias(libs.plugins.kover)
 }
 
+val jvmToolchainVersion = 21
+
 kotlin {
-    jvm()
+    jvmToolchain(jvmToolchainVersion)
+    jvm {
+        compilerOptions {
+            jvmTarget.set(JvmTarget.JVM_21)
+        }
+    }
 
     sourceSets {
         commonMain.dependencies {
@@ -40,12 +48,11 @@ kotlin {
             implementation(libs.compose.material3.adaptive.navigation)
             implementation(compose.materialIconsExtended)
             implementation(libs.compose.ui)
-            implementation(libs.compose.ui.tooling)
             implementation(libs.compose.ui.tooling.preview)
             implementation(libs.compose.components.resources)
             implementation(libs.androidx.lifecycle.viewmodel.compose)
             implementation(libs.androidx.lifecycle.runtime.compose)
-            implementation(libs.navigation3.ui)
+            api(libs.navigation3.ui)
             implementation(libs.lifecycle.nav3)
             implementation(project.dependencies.platform(libs.koin.bom))
             implementation(libs.koin.core)

@@ -1,7 +1,6 @@
 package org.wip.plugintoolkit.features.plugin.viewmodel
 
 import co.touchlab.kermit.Logger
-import org.wip.plugintoolkit.core.model.resolveNonComposable
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -64,8 +63,9 @@ class PluginManagerViewModel(
     private val repoManager: RepoManager,
     jobManager: JobManager,
     private val flowViewModel: FlowViewModel,
-    appConfig: SystemConfig,
-    private val notificationService: NotificationService
+    private val appConfig: SystemConfig,
+    private val notificationService: NotificationService,
+    private val sessionTrustStore: PluginSessionTrustStore = PluginSessionTrustStore()
 ) : ViewModel() {
 
     private val _navigationEvent = MutableSharedFlow<Screen>()
@@ -192,8 +192,6 @@ class PluginManagerViewModel(
 
     // Persistence flags handled via InstalledPlugin now
 
-    private val sessionAllowedUnsignedPlugins = mutableSetOf<String>()
-
     init {
         PlatformUtils.mkdirs(defaultPluginFolder)
 
@@ -211,8 +209,8 @@ class PluginManagerViewModel(
                         if (plugin.requiredAction == "CONFIGURE_SETTINGS" && !plugin.configurationPrompted) {
                             pluginManager.updatePlugin(plugin.pkg) { it.copy(configurationPrompted = true) }
                             dialogService.showConfirmation(
-                                title = Res.string.plugin_config_required.localized.resolveNonComposable(),
-                                message = "Plugin ${plugin.name} requires configuration. Would you like to configure it now?",
+                                title = Res.string.plugin_config_required.localized,
+                                message = "Plugin ${plugin.name} requires configuration. Would you like to configure it now?".let { org.wip.plugintoolkit.core.model.LocalizedString.Raw(it) },
                                 onConfirm = { openSettings(plugin.pkg) }
                             )
                         } else if (plugin.requiredAction == "CONFIRM_SIGNATURE" && !plugin.signaturePrompted) {
@@ -220,12 +218,14 @@ class PluginManagerViewModel(
                             if (strictChecking) {
                                 pluginManager.updatePlugin(plugin.pkg) { it.copy(signaturePrompted = true) }
                                 dialogService.showConfirmation(
-                                    title = Res.string.plugin_invalid_signature.localized.resolveNonComposable(),
-                                    message = "Plugin ${plugin.name} has an invalid or missing signature. Strict signature checking is currently enabled. Would you like to open Settings to adjust signature checking?",
+                                    title = Res.string.plugin_invalid_signature.localized,
+                                    message = org.wip.plugintoolkit.core.model.LocalizedString.Raw(
+                                        "Plugin ${plugin.name} has an invalid or missing signature. Strict signature checking is currently enabled. Would you like to open Settings to adjust signature checking?"
+                                    ),
                                     onConfirm = { openSettings(plugin.pkg) }
                                 )
                             } else {
-                                if (sessionAllowedUnsignedPlugins.contains(plugin.pkg)) {
+                                if (sessionTrustStore.isAllowed(plugin.pkg)) {
                                     pluginManager.updatePlugin(plugin.pkg) { p ->
                                         p.copy(
                                             requiredAction = null,
@@ -238,10 +238,12 @@ class PluginManagerViewModel(
                                 } else {
                                     pluginManager.updatePlugin(plugin.pkg) { it.copy(signaturePrompted = true) }
                                     dialogService.showConfirmation(
-                                        title = Res.string.plugin_invalid_signature.localized.resolveNonComposable(),
-                                        message = "Plugin ${plugin.name} has an invalid or missing signature. Do you want to allow loading it for this session?",
+                                        title = Res.string.plugin_invalid_signature.localized,
+                                        message = org.wip.plugintoolkit.core.model.LocalizedString.Raw(
+                                            "Plugin ${plugin.name} has an invalid or missing signature. Do you want to allow loading it for this session?"
+                                        ),
                                         onConfirm = {
-                                            sessionAllowedUnsignedPlugins.add(plugin.pkg)
+                                            sessionTrustStore.allow(plugin.pkg)
                                             viewModelScope.launch {
                                                 pluginManager.updatePlugin(plugin.pkg) { p ->
                                                     p.copy(
@@ -285,13 +287,35 @@ class PluginManagerViewModel(
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
+    val availableUpdates: StateFlow<Map<String, ExtensionPlugin>> = combine(
+        installedPlugins,
+        repoManager.plugins,
+        repoManager.repositories,
+        settingsRepository.settings
+    ) { installedList, _, _, _ ->
+        buildMap {
+            for (plugin in installedList) {
+                pluginManager.getUpdate(plugin.pkg)?.let { put(plugin.pkg, it) }
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    val pluginActions: StateFlow<Map<String, List<org.wip.plugintoolkit.api.PluginAction>>> = combine(
+        installedPlugins,
+        pluginManager.loadedPlugins
+    ) { installedList, _ ->
+        installedList.associate { plugin ->
+            plugin.pkg to getActions(plugin.pkg)
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
     val sortedPlugins: StateFlow<List<InstalledPlugin>> = combine(
         installedPlugins,
-        pluginManager.loadedPlugins,
+        availableUpdates,
         alternateRepoUpdates
-    ) { plugins, _, altUpdates ->
+    ) { plugins, updates, altUpdates ->
         plugins.sortedWith(
-            compareByDescending<InstalledPlugin> { pluginManager.getUpdate(it.pkg) != null || altUpdates.containsKey(it.pkg) }
+            compareByDescending<InstalledPlugin> { updates.containsKey(it.pkg) || altUpdates.containsKey(it.pkg) }
                 .thenBy { it.name }
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -516,8 +540,10 @@ class PluginManagerViewModel(
 
         if (manifest != null && manifest.hasSetupHandler && !manifest.hasUpdateHandler) {
             dialogService.showConfirmation(
-                title = Res.string.plugin_update_warning.localized.resolveNonComposable(),
-                message = "This plugin requires setup but does not support migrations. Updating will wipe all current configuration and data for this plugin. Continue?",
+                title = Res.string.plugin_update_warning.localized,
+                message = org.wip.plugintoolkit.core.model.LocalizedString.Raw(
+                    "This plugin requires setup but does not support migrations. Updating will wipe all current configuration and data for this plugin. Continue?"
+                ),
                 onConfirm = {
                     viewModelScope.launch {
                         proceedWithUpdate()

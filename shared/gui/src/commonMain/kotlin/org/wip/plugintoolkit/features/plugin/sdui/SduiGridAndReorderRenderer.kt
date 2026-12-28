@@ -41,6 +41,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -648,7 +649,9 @@ internal fun RenderScrollableColumnNode(
                     }
                 }
             }
-            val canScroll = lazyListState.canScrollForward || lazyListState.canScrollBackward
+            val canScroll by remember(lazyListState) {
+                derivedStateOf { lazyListState.canScrollForward || lazyListState.canScrollBackward }
+            }
             val scrollbarReserve = if (canScroll) {
                 ToolkitTheme.dimensions.sduiScrollbarEndPadding
             } else {
@@ -663,7 +666,11 @@ internal fun RenderScrollableColumnNode(
                         verticalArrangement = Arrangement.spacedBy(spacingDp),
                         horizontalAlignment = horizontalAlignment
                     ) {
-                        items(node.children, key = { it.id }) { child ->
+                        items(
+                            items = node.children,
+                            key = { it.id },
+                            contentType = { it::class }
+                        ) { child ->
                             SafeUiNodeRenderer(node = child, onEvent = onEvent)
                         }
                     }
@@ -689,11 +696,12 @@ private fun GridRowsLayout(
     modifier: Modifier = Modifier,
     renderItem: @Composable (UiNode, Modifier) -> Unit
 ) {
+    val chunkedRows = remember(items, columnCount) { items.chunked(columnCount) }
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(vSpacing)
     ) {
-        items.chunked(columnCount).forEach { rowItems ->
+        chunkedRows.forEach { rowItems ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(hSpacing),
@@ -773,7 +781,9 @@ internal fun RenderGridNode(
                     }
                 }
             }
-            val canScroll = lazyGridState.canScrollForward || lazyGridState.canScrollBackward
+            val canScroll by remember(lazyGridState) {
+                derivedStateOf { lazyGridState.canScrollForward || lazyGridState.canScrollBackward }
+            }
             val scrollbarReserve = if (canScroll) {
                 ToolkitTheme.dimensions.sduiScrollbarEndPadding
             } else {
@@ -789,7 +799,11 @@ internal fun RenderGridNode(
                         verticalArrangement = Arrangement.spacedBy(vSpacing),
                         horizontalArrangement = Arrangement.spacedBy(hSpacing)
                     ) {
-                        items(node.children, key = { it.id }) { child ->
+                        items(
+                            items = node.children,
+                            key = { it.id },
+                            contentType = { it::class }
+                        ) { child ->
                             SafeUiNodeRenderer(node = child, onEvent = onEvent)
                         }
                     }

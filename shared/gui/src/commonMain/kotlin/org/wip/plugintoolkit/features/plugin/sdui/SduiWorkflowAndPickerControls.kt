@@ -92,6 +92,8 @@ import plugintoolkit.composeapp.generated.resources.sdui_pagination_of
 import plugintoolkit.composeapp.generated.resources.sdui_pagination_page_size
 import plugintoolkit.composeapp.generated.resources.sdui_pagination_prev
 
+private val SDUI_HEX_COLOR_REGEX = Regex("^#([0-9A-Fa-f]{6}|[0-9A-Fa-f]{8}|[0-9A-Fa-f]{3})$")
+
 /**
  * Renders a hierarchical [TreeViewNode] backed by [ToolkitTreeView].
  */
@@ -291,7 +293,7 @@ internal fun RenderColorPickerNode(
                     value = hexValue,
                     onValueChange = { updated ->
                         hexValue = updated
-                        if (updated.trim().matches(Regex("^#([0-9A-Fa-f]{6}|[0-9A-Fa-f]{8}|[0-9A-Fa-f]{3})$"))) {
+                        if (updated.trim().matches(SDUI_HEX_COLOR_REGEX)) {
                             onEvent(UiEvent.ColorChanged(nodeId = node.id, colorHex = updated.trim()))
                         }
                     },

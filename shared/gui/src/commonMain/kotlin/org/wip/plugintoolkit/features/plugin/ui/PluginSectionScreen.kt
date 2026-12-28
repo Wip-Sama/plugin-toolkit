@@ -29,7 +29,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.modules.polymorphic
 import org.jetbrains.compose.resources.stringResource
-import org.koin.compose.koinInject
+import org.koin.compose.viewmodel.koinViewModel
 import org.wip.plugintoolkit.core.theme.LocalCompactPanelsByDefault
 import org.wip.plugintoolkit.core.theme.ToolkitTheme
 import org.wip.plugintoolkit.features.plugin.viewmodel.PluginViewModel
@@ -72,7 +72,7 @@ val PluginNavConfig = SavedStateConfiguration {
 fun PluginSectionScreen(
     initialPluginId: String? = null,
     initialScrollToSetting: String? = null,
-    viewModel: PluginViewModel = koinInject()
+    viewModel: PluginViewModel = koinViewModel()
 ) {
     val startDestination = if (initialPluginId != null) {
         PluginNavKey.PluginDetail(initialPluginId, initialScrollToSetting)

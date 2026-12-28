@@ -121,12 +121,19 @@ fun RemotePluginInstallDialog(
                 Spacer(modifier = Modifier.height(ToolkitTheme.spacing.medium))
 
                 // List
+                val distinctFilteredPlugins = remember(filteredPlugins) {
+                    filteredPlugins.distinctBy { it.pkg }
+                }
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(ToolkitTheme.spacing.medium),
                     verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.small)
                 ) {
-                    items(filteredPlugins) { plugin ->
+                    items(
+                        items = distinctFilteredPlugins,
+                        key = { it.pkg },
+                        contentType = { "remote_plugin" }
+                    ) { plugin ->
                         val isInstalled = installedPackageNames.contains(plugin.pkg)
                         val progress = activeJobs[plugin.pkg]
 

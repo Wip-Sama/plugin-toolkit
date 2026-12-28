@@ -8,60 +8,78 @@ import androidx.compose.material.icons.filled.Inventory
 import androidx.compose.material.icons.filled.PendingActions
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.lifecycle.ViewModel
 import org.wip.plugintoolkit.core.model.localized
-import org.wip.plugintoolkit.core.update.UpdateService
 import org.wip.plugintoolkit.features.navigation.model.Screen
-import org.wip.plugintoolkit.features.settings.logic.SettingsRepository
 import org.wip.plugintoolkit.shared.components.sidebar.SidebarElement
 import org.wip.plugintoolkit.shared.components.sidebar.SidebarSectionData
 import plugintoolkit.composeapp.generated.resources.Res
+import plugintoolkit.composeapp.generated.resources.nav_flow_manager
+import plugintoolkit.composeapp.generated.resources.nav_flows
 import plugintoolkit.composeapp.generated.resources.nav_jobs
 import plugintoolkit.composeapp.generated.resources.nav_main
+import plugintoolkit.composeapp.generated.resources.nav_section_management
+import plugintoolkit.composeapp.generated.resources.plugin_capabilities
+import plugintoolkit.composeapp.generated.resources.section_plugins_repositories
+import plugintoolkit.composeapp.generated.resources.section_runner
 import plugintoolkit.composeapp.generated.resources.settings
 import plugintoolkit.composeapp.generated.resources.tab_interactive_tools
 import plugintoolkit.composeapp.generated.resources.tab_plugin_manager
-import androidx.compose.material.icons.filled.TouchApp
 
-class AppViewModel(
-    settingsRepository: SettingsRepository,
-    private val updateService: UpdateService
-) : ViewModel() {
-
-    init {
-        val settings = settingsRepository.loadSettings()
-        if (settings.autoUpdate.enabled && settings.autoUpdate.checkOnStartup) {
-            // We'll let the SettingsViewModel handle the actual state for now, 
-            // but we can trigger it here or through a shared state.
-            // Actually, it's better if SettingsViewModel is the one holding the state.
-        }
-    }
+/**
+ * Provides the localized top-level sidebar navigation structure for the desktop shell.
+ */
+class AppViewModel : ViewModel() {
 
     val sections = listOf(
         SidebarSectionData(
-            title = null, elements = listOf(
+            title = null,
+            elements = listOf(
                 SidebarElement(
-                    id = Screen.Main, icon = Icons.Default.Home, title = Res.string.nav_main.localized
+                    id = Screen.Main,
+                    icon = Icons.Default.Home,
+                    title = Res.string.nav_main.localized
                 )
             )
-        ), SidebarSectionData(
-            title = "Runner".localized, elements = listOf(
+        ),
+        SidebarSectionData(
+            title = Res.string.section_runner.localized,
+            elements = listOf(
                 SidebarElement(
-                    id = Screen.Plugins, icon = Icons.Default.PlayCircle, title = "Capabilities".localized
-                ), SidebarElement(
-                    id = Screen.FlowRunner(), icon = Icons.Default.PlayCircle, title = "Flows".localized
-                ), SidebarElement(
-                    id = Screen.InteractiveTools(), icon = Icons.Default.TouchApp, title = Res.string.tab_interactive_tools.localized
+                    id = Screen.Plugins,
+                    icon = Icons.Default.PlayCircle,
+                    title = Res.string.plugin_capabilities.localized
+                ),
+                SidebarElement(
+                    id = Screen.FlowRunner(),
+                    icon = Icons.Default.PlayCircle,
+                    title = Res.string.nav_flows.localized
+                ),
+                SidebarElement(
+                    id = Screen.InteractiveTools(),
+                    icon = Icons.Default.TouchApp,
+                    title = Res.string.tab_interactive_tools.localized
                 )
             )
-        ), SidebarSectionData(
-            title = "Management".localized, elements = listOf(
+        ),
+        SidebarSectionData(
+            title = Res.string.nav_section_management.localized,
+            elements = listOf(
                 SidebarElement(
-                    id = Screen.PluginManager(), icon = Icons.Default.Inventory, title = Res.string.tab_plugin_manager.localized
-                ), SidebarElement(
-                    id = Screen.FlowManager, icon = Icons.Default.Dashboard, title = "Flow Manager".localized
-                ), SidebarElement(
-                    id = Screen.PluginRepo, icon = Icons.Default.CloudDownload, title = "Repositories".localized
+                    id = Screen.PluginManager(),
+                    icon = Icons.Default.Inventory,
+                    title = Res.string.tab_plugin_manager.localized
+                ),
+                SidebarElement(
+                    id = Screen.FlowManager,
+                    icon = Icons.Default.Dashboard,
+                    title = Res.string.nav_flow_manager.localized
+                ),
+                SidebarElement(
+                    id = Screen.PluginRepo,
+                    icon = Icons.Default.CloudDownload,
+                    title = Res.string.section_plugins_repositories.localized
                 )
             )
         )
@@ -69,11 +87,17 @@ class AppViewModel(
 
     val bottomSections = listOf(
         SidebarSectionData(
-            title = null, elements = listOf(
+            title = null,
+            elements = listOf(
                 SidebarElement(
-                    id = Screen.JobDashboard, icon = Icons.Default.PendingActions, title = Res.string.nav_jobs.localized
-                ), SidebarElement(
-                    id = Screen.Settings, icon = Icons.Default.Settings, title = Res.string.settings.localized
+                    id = Screen.JobDashboard,
+                    icon = Icons.Default.PendingActions,
+                    title = Res.string.nav_jobs.localized
+                ),
+                SidebarElement(
+                    id = Screen.Settings,
+                    icon = Icons.Default.Settings,
+                    title = Res.string.settings.localized
                 )
             )
         )

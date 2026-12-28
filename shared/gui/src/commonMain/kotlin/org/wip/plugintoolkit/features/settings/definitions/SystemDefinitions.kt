@@ -19,7 +19,6 @@ import androidx.compose.material.icons.filled.RoundedCorner
 import org.jetbrains.compose.resources.stringResource
 import org.wip.plugintoolkit.core.SystemConfig
 import org.wip.plugintoolkit.core.model.localized
-import org.wip.plugintoolkit.core.model.resolveNonComposable
 import org.wip.plugintoolkit.core.ui.DialogService
 import org.wip.plugintoolkit.core.utils.MemoryUtils
 import org.wip.plugintoolkit.core.utils.StartupManager
@@ -117,8 +116,8 @@ fun SettingsRegistryBuilder.systemDefinitions(
                     onBeforeChange = { targetValue, proceed ->
                         if (!targetValue) {
                             effectiveDialogService?.showConfirmation(
-                                title = Res.string.setting_single_instance_lock_warning_title.localized.resolveNonComposable(),
-                                message = Res.string.setting_single_instance_lock_warning_message.localized.resolveNonComposable(),
+                                title = Res.string.setting_single_instance_lock_warning_title.localized,
+                                message = Res.string.setting_single_instance_lock_warning_message.localized,
                                 onConfirm = proceed
                             ) ?: proceed()
                         } else {
@@ -133,6 +132,7 @@ fun SettingsRegistryBuilder.systemDefinitions(
                     icon = Icons.Default.Memory,
                     subtitle = SettingText.Resource(Res.string.setting_max_memory_subtitle),
                     control = { settings, onUpdate ->
+                        val maxMemoryRestartWarning = stringResource(Res.string.setting_max_memory_restart_warning)
                         org.wip.plugintoolkit.features.settings.ui.MaxMemoryControl(
                             currentMaxMemoryMb = settings.general.maxMemoryMb,
                             onMaxMemoryChanged = { newMb ->
@@ -140,7 +140,7 @@ fun SettingsRegistryBuilder.systemDefinitions(
                                 if (coerced != settings.general.maxMemoryMb) {
                                     onUpdate(settings.copy(general = settings.general.copy(maxMemoryMb = coerced)))
                                     val notificationService = org.koin.core.context.GlobalContext.getOrNull()?.get<org.wip.plugintoolkit.core.notification.NotificationService>()
-                                    notificationService?.toast(Res.string.setting_max_memory_restart_warning.localized.resolveNonComposable())
+                                    notificationService?.toast(maxMemoryRestartWarning)
                                 }
                             }
                         )

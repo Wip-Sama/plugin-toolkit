@@ -325,6 +325,7 @@ class SinglePluginHostViewModelTest {
 
         viewModel.updateParameter("quality", "95")
         viewModel.saveCurrentParametersAsDefault()
+        advanceUntilIdle()
 
         verify { pluginManager.savePluginSettings("org.test.plugin", any<PluginSettingsStore>()) }
         verify { notificationService.toast(any<String>()) }

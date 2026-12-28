@@ -3,6 +3,9 @@
     <string name="app_name">PluginToolkit</string>
     <string name="section_runner">Runner</string>
     <string name="nav_main">Dashboard</string>
+    <string name="nav_flows">Flows</string>
+    <string name="nav_section_management">Management</string>
+    <string name="nav_flow_manager">Flow Manager</string>
     <string name="nav_board">Board</string>
     <string name="section_flows">Flows</string>
     <string name="section_direct_execution">Direct Execution</string>
@@ -1053,6 +1056,7 @@
     <string name="scratch_disk_saved_toast">Scratch disk settings saved</string>
     <string name="scratch_disk_priority_up">Increase Priority (Move Up)</string>
     <string name="scratch_disk_priority_down">Decrease Priority (Move Down)</string>
+    <string name="scratch_disk_status_checking">Checking...</string>
     <string name="scratch_disk_status_ready">Ready</string>
     <string name="scratch_disk_status_unavailable">Unavailable / Read-Only</string>
 

@@ -1,6 +1,6 @@
 package org.wip.plugintoolkit.features.plugin.viewmodel
 
-import org.wip.plugintoolkit.core.model.resolveNonComposable
+import org.wip.plugintoolkit.core.model.resolveSuspend
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -145,7 +145,12 @@ class PluginViewModel(
 
     fun loadPlugin() {
         if (jarPath.isBlank()) {
-            notificationService.notify(title = Res.string.common_error.localized.resolveNonComposable(), message = "Plugin path is empty")
+            viewModelScope.launch {
+                notificationService.notify(
+                    title = Res.string.common_error.localized.resolveSuspend(),
+                    message = "Plugin path is empty"
+                )
+            }
             return
         }
         viewModelScope.launch {
@@ -157,15 +162,21 @@ class PluginViewModel(
                     plugin.initialize(pluginManager.createPluginContext(pkg))
                     loadedPlugins = PluginLoader.getPlugins()
                     selectPlugin(plugin)
-                    notificationService.notify(title = Res.string.common_success.localized.resolveNonComposable(), message = "Plugin loaded successfully")
+                    notificationService.notify(
+                        title = Res.string.common_success.localized.resolveSuspend(),
+                        message = "Plugin loaded successfully"
+                    )
                 } catch (t: Throwable) {
                     val errorMsg = "Fatal error after loading plugin: ${t.message}"
                     Logger.e(t) { errorMsg }
-                    notificationService.notify(title = Res.string.common_error.localized.resolveNonComposable(), message = errorMsg)
+                    notificationService.notify(
+                        title = Res.string.common_error.localized.resolveSuspend(),
+                        message = errorMsg
+                    )
                 }
             } else {
                 notificationService.notify(
-                    title = Res.string.common_error.localized.resolveNonComposable(),
+                    title = Res.string.common_error.localized.resolveSuspend(),
                     message = "Failed to load plugin: ${result.exceptionOrNull()?.message}"
                 )
             }
@@ -281,8 +292,10 @@ class PluginViewModel(
         }
         capabilityExecutionService.saveCapabilityDefaults(pkg, capability, parameterValues.toMap())
 
-        notificationService.toast(
-            message = Res.string.capability_defaults_saved.localized.resolveNonComposable(capability.name)
-        )
+        viewModelScope.launch {
+            notificationService.toast(
+                message = Res.string.capability_defaults_saved.localized.resolveSuspend(capability.name)
+            )
+        }
     }
 }

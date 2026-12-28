@@ -6,6 +6,8 @@ import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
@@ -31,11 +33,12 @@ actual fun WindowDraggableArea(
 ) {
     val window = LocalWindowScope.current?.window
     val controller = LocalWindowController.current
-    val doubleClickHandler = onDoubleClick ?: { controller?.onMaximizeToggle?.invoke() }
+    val currentController by rememberUpdatedState(controller)
+    val currentOnDoubleClick by rememberUpdatedState(onDoubleClick)
 
     if (window != null) {
         Box(
-            modifier = modifier.pointerInput(window, controller, doubleClickHandler) {
+            modifier = modifier.pointerInput(window) {
                 var lastClickTime = 0L
                 var lastClickPos = Offset.Zero
 
@@ -49,7 +52,12 @@ actual fun WindowDraggableArea(
 
                     if (isDoubleClick) {
                         lastClickTime = 0L
-                        doubleClickHandler.invoke()
+                        val customDoubleClick = currentOnDoubleClick
+                        if (customDoubleClick != null) {
+                            customDoubleClick.invoke()
+                        } else {
+                            currentController?.onMaximizeToggle?.invoke()
+                        }
                         waitForUpOrCancellation()
                         return@awaitEachGesture
                     }
@@ -77,8 +85,8 @@ actual fun WindowDraggableArea(
                                 isDragging = true
 
                                 // Restore from maximized: unmaximize and position under cursor
-                                if (controller?.isMaximized == true) {
-                                    controller.onMaximizeToggle()
+                                if (currentController?.isMaximized == true) {
+                                    currentController?.onMaximizeToggle?.invoke()
                                     val curX = curScreenMouse.x
                                     val curY = curScreenMouse.y
                                     val restoredWidth = window.width.takeIf { it > 0 } ?: 1280
@@ -113,8 +121,8 @@ actual fun WindowDraggableArea(
                             val delta = change.position - change.previousPosition
                             if (!isDragging && delta.getDistance() > 1f) {
                                 isDragging = true
-                                if (controller?.isMaximized == true) {
-                                    controller.onMaximizeToggle()
+                                if (currentController?.isMaximized == true) {
+                                    currentController?.onMaximizeToggle?.invoke()
                                 }
                                 if (PlatformUtils.isWindows) {
                                     val moved = NativeDrag.startWindowMoveFor(window)

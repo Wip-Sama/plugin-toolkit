@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.navigation3.runtime.rememberNavBackStack
 import org.koin.compose.koinInject
+import org.koin.compose.viewmodel.koinViewModel
 import org.wip.plugintoolkit.core.model.localized
 import org.wip.plugintoolkit.core.notification.NotificationService
 import org.wip.plugintoolkit.core.theme.AppTheme
@@ -48,12 +49,12 @@ import plugintoolkit.composeapp.generated.resources.*
 
 @Composable
 fun App(
-    viewModel: SettingsViewModel = koinInject(),
-    pluginViewModel: PluginViewModel = koinInject(),
-    appViewModel: AppViewModel = koinInject(),
+    viewModel: SettingsViewModel = koinViewModel(),
+    pluginViewModel: PluginViewModel = koinViewModel(),
+    appViewModel: AppViewModel = koinViewModel(),
     notificationService: NotificationService = koinInject(),
     dialogService: DialogService = koinInject(),
-    flowViewModel: FlowViewModel = koinInject(),
+    flowViewModel: FlowViewModel = koinViewModel(),
     activeFlowEditorTracker: ActiveFlowEditorTracker = koinInject(),
     shortcutManager: ShortcutManager = koinInject(),
     guiNavigationBus: GuiNavigationBus = koinInject()
@@ -130,7 +131,7 @@ private fun AppContentImpl(
                     }
                 }
 
-                val pluginManagerViewModel: org.wip.plugintoolkit.features.plugin.viewmodel.PluginManagerViewModel = koinInject()
+                val pluginManagerViewModel: org.wip.plugintoolkit.features.plugin.viewmodel.PluginManagerViewModel = koinViewModel()
                 androidx.compose.runtime.LaunchedEffect(pluginManagerViewModel) {
                     pluginManagerViewModel.navigationEvent.collect { targetScreen ->
                         backStack.clear()
@@ -149,7 +150,9 @@ private fun AppContentImpl(
                 val sections = remember(baseSections, currentScreen) {
                     val isEditingFlow = currentScreen is Screen.FlowEditor
                     val newSections = baseSections.toMutableList()
-                    val mgtIndex = newSections.indexOfFirst { it.title == "Management".localized }
+                    val mgtIndex = newSections.indexOfFirst { section ->
+                        section.elements.any { it.id == Screen.FlowManager }
+                    }
                     if (mgtIndex != -1) {
                         val mgtSection = newSections[mgtIndex]
                         val newElements = mgtSection.elements.toMutableList()

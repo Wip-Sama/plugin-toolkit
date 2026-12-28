@@ -3,7 +3,6 @@ package org.wip.plugintoolkit.shared.components.plugin
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -23,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
@@ -589,7 +589,7 @@ internal fun calculateToggledLogHeight(
 @Composable
 internal fun JobResultConsoleSection(
     logs: List<String>,
-    scrollState: ScrollState,
+    listState: LazyListState,
     logHeight: Dp,
     onLogHeightChange: (Dp) -> Unit,
     minLogHeight: Dp,
@@ -694,7 +694,7 @@ internal fun JobResultConsoleSection(
             ) {
                 TerminalView(
                     logs = logs,
-                    scrollState = scrollState,
+                    listState = listState,
                     onOpenUrl = { url -> uriHandler.openUri(url) },
                     onOpenFolder = { path -> PlatformUtils.openFolder(path) }
                 )

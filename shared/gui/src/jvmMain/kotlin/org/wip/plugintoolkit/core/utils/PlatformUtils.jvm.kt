@@ -26,18 +26,27 @@ import java.awt.Desktop
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 actual object PlatformUtils {
     actual val isWindows: Boolean = FileUtils.isWindows
     actual val isLinux: Boolean = FileUtils.isLinux
     actual val isMac: Boolean = FileUtils.isMac
 
-    actual fun getSystemAccentColor(): Color? {
-        return when {
+    actual suspend fun getSystemAccentColor(): Color? = withContext(Dispatchers.IO) {
+        when {
             isWindows -> getWindowsAccentColor()
             isLinux -> getLinuxAccentColor()
             else -> null
         }
+    }
+
+    private val cachedRobot: java.awt.Robot? by lazy {
+        runCatching { java.awt.Robot() }
+            .onFailure { Logger.w(it) { "Failed to initialize cached AWT Robot" } }
+            .getOrNull()
     }
 
     private fun getWindowsAccentColor(): Color? {
@@ -465,85 +474,91 @@ actual object PlatformUtils {
         }
     }
 
-    actual fun installUpdate(path: String) {
-        val verifiedUpdateDir = resolveVerifiedUpdateDir()
-        if (verifiedUpdateDir == null) {
-            Logger.e { "Refusing to launch installer: verified update directory could not be resolved" }
-            return
-        }
-
-        val canonicalInstaller = validateInstallerPath(
-            path = path,
-            verifiedUpdateDir = verifiedUpdateDir
-        ) ?: return
-
-        val currentInstallDir = getCurrentInstallDir()
-        Logger.i {
-            "Launching verified installer: ${canonicalInstaller.absolutePath} " +
-                "(Target Dir: ${currentInstallDir ?: "Default"})"
-        }
-
-        try {
-            when {
-                isWindows -> {
-                    val command = buildWindowsInstallerCommand(canonicalInstaller, currentInstallDir) ?: return
-                    Logger.i { "Executing ShellExecute: ${command.executable} ${command.parameters}" }
-
-                    val result = Shell32.INSTANCE.ShellExecute(
-                        null,
-                        "open",
-                        command.executable,
-                        command.parameters.ifEmpty { null },
-                        null,
-                        WinUser.SW_SHOWNORMAL
-                    )
-
-                    val resultCode = Pointer.nativeValue(result.toPointer())
-                    if (resultCode <= SHELL_EXECUTE_SUCCESS_THRESHOLD) {
-                        throw Exception("ShellExecute failed with code $resultCode")
-                    }
-                }
-
-                isLinux -> {
-                    val lowerName = canonicalInstaller.name.lowercase()
-                    when {
-                        lowerName.endsWith(".deb") -> {
-                            val command = buildLinuxDebInstallCommand(canonicalInstaller) ?: return
-                            Logger.i { "Executing Linux .deb installer: ${command.joinToString(" ")}" }
-                            ProcessBuilder(command).start()
-                        }
-
-                        lowerName.endsWith(".appimage") -> {
-                            Desktop.getDesktop().open(canonicalInstaller)
-                        }
-
-                        else -> {
-                            Logger.e { "Refusing unsupported Linux installer file: ${canonicalInstaller.name}" }
-                            return
-                        }
-                    }
-                }
-
-                isMac -> {
-                    if (canonicalInstaller.name.endsWith(".dmg", ignoreCase = true)) {
-                        Desktop.getDesktop().open(canonicalInstaller)
-                    } else {
-                        Logger.e { "Refusing unsupported macOS installer file: ${canonicalInstaller.name}" }
-                        return
-                    }
-                }
-
-                else -> {
-                    Logger.e { "Refusing installer launch on unsupported operating system" }
-                    return
-                }
+    actual suspend fun installUpdate(path: String) {
+        val launched = withContext(Dispatchers.IO) {
+            val verifiedUpdateDir = resolveVerifiedUpdateDir()
+            if (verifiedUpdateDir == null) {
+                Logger.e { "Refusing to launch installer: verified update directory could not be resolved" }
+                return@withContext false
             }
 
-            Thread.sleep(INSTALL_EXIT_DELAY_MS)
+            val canonicalInstaller = validateInstallerPath(
+                path = path,
+                verifiedUpdateDir = verifiedUpdateDir
+            ) ?: return@withContext false
+
+            val currentInstallDir = getCurrentInstallDir()
+            Logger.i {
+                "Launching verified installer: ${canonicalInstaller.absolutePath} " +
+                    "(Target Dir: ${currentInstallDir ?: "Default"})"
+            }
+
+            try {
+                when {
+                    isWindows -> {
+                        val command = buildWindowsInstallerCommand(canonicalInstaller, currentInstallDir) ?: return@withContext false
+                        Logger.i { "Executing ShellExecute: ${command.executable} ${command.parameters}" }
+
+                        val result = Shell32.INSTANCE.ShellExecute(
+                            null,
+                            "open",
+                            command.executable,
+                            command.parameters.ifEmpty { null },
+                            null,
+                            WinUser.SW_SHOWNORMAL
+                        )
+
+                        val resultCode = Pointer.nativeValue(result.toPointer())
+                        if (resultCode <= SHELL_EXECUTE_SUCCESS_THRESHOLD) {
+                            throw Exception("ShellExecute failed with code $resultCode")
+                        }
+                    }
+
+                    isLinux -> {
+                        val lowerName = canonicalInstaller.name.lowercase()
+                        when {
+                            lowerName.endsWith(".deb") -> {
+                                val command = buildLinuxDebInstallCommand(canonicalInstaller) ?: return@withContext false
+                                Logger.i { "Executing Linux .deb installer: ${command.joinToString(" ")}" }
+                                ProcessBuilder(command).start()
+                            }
+
+                            lowerName.endsWith(".appimage") -> {
+                                Desktop.getDesktop().open(canonicalInstaller)
+                            }
+
+                            else -> {
+                                Logger.e { "Refusing unsupported Linux installer file: ${canonicalInstaller.name}" }
+                                return@withContext false
+                            }
+                        }
+                    }
+
+                    isMac -> {
+                        if (canonicalInstaller.name.endsWith(".dmg", ignoreCase = true)) {
+                            Desktop.getDesktop().open(canonicalInstaller)
+                        } else {
+                            Logger.e { "Refusing unsupported macOS installer file: ${canonicalInstaller.name}" }
+                            return@withContext false
+                        }
+                    }
+
+                    else -> {
+                        Logger.e { "Refusing installer launch on unsupported operating system" }
+                        return@withContext false
+                    }
+                }
+                true
+            } catch (e: Exception) {
+                Logger.e(e) { "Failed to launch installer at ${canonicalInstaller.absolutePath}" }
+                false
+            }
+        }
+
+        if (launched) {
+            delay(INSTALL_EXIT_DELAY_MS)
             Logger.i { "Application exiting for update installation" }
             System.exit(0)
-        } catch (e: Exception) {
-            Logger.e(e) { "Failed to launch installer at ${canonicalInstaller.absolutePath}" }
         }
     }
 
@@ -555,7 +570,9 @@ actual object PlatformUtils {
             )
             if (file != null) {
                 val pathStr = file.toKotlinxIoPath().toString()
-                java.io.File(pathStr).writeBytes(bytes)
+                withContext(Dispatchers.IO) {
+                    java.io.File(pathStr).writeBytes(bytes)
+                }
                 pathStr
             } else {
                 null
@@ -661,7 +678,7 @@ actual object PlatformUtils {
     actual fun sampleScreenColorAtCursor(): Color? {
         return try {
             val mousePoint = java.awt.MouseInfo.getPointerInfo()?.location ?: return null
-            val robot = java.awt.Robot()
+            val robot = cachedRobot ?: return null
             val awtColor = robot.getPixelColor(mousePoint.x, mousePoint.y)
             Color(awtColor.red, awtColor.green, awtColor.blue, awtColor.alpha)
         } catch (e: Throwable) {

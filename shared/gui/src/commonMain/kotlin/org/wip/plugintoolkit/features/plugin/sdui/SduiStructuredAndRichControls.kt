@@ -113,9 +113,17 @@ internal fun RenderTableNode(
     onEvent: (UiEvent) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val badgeColors = node.rows.mapNotNull { it.badgeColor }.distinct()
-    val resolvedColorMap: Map<org.wip.plugintoolkit.api.sdui.SemanticColor, Color> = badgeColors.associateWith {
-        it.toComposeColor()
+    val colorScheme = MaterialTheme.colorScheme
+    val toolkitColors = ToolkitTheme.colors
+    val resolvedColorMap = remember(node.rows, colorScheme, toolkitColors) {
+        buildMap {
+            for (row in node.rows) {
+                val badgeColor = row.badgeColor ?: continue
+                if (badgeColor !in this) {
+                    put(badgeColor, badgeColor.toContainerPair(colorScheme, toolkitColors).first)
+                }
+            }
+        }
     }
 
     val columns = remember(node.columns) {
@@ -129,13 +137,15 @@ internal fun RenderTableNode(
             )
         }
     }
-    val rows = node.rows.map { row ->
-        ToolkitTableRow(
-            key = row.key,
-            cells = row.cells,
-            badgeColumnKey = row.badgeColumnKey,
-            badgeColor = row.badgeColor?.let { resolvedColorMap[it] }
-        )
+    val rows = remember(node.rows, resolvedColorMap) {
+        node.rows.map { row ->
+            ToolkitTableRow(
+                key = row.key,
+                cells = row.cells,
+                badgeColumnKey = row.badgeColumnKey,
+                badgeColor = row.badgeColor?.let { resolvedColorMap[it] }
+            )
+        }
     }
 
     val rowAction = node.action

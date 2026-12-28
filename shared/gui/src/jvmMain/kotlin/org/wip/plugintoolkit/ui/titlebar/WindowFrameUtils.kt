@@ -14,6 +14,9 @@ import com.sun.jna.ptr.IntByReference
 import org.wip.plugintoolkit.core.utils.PlatformUtils
 import java.awt.Frame
 import java.awt.Window
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import javax.swing.SwingUtilities
 
 /**
  * Native DWM margins structure for DwmExtendFrameIntoClientArea.
@@ -95,6 +98,34 @@ object WindowFrameUtils {
 
     // Win32 ShowWindow constants
     private const val SW_RESTORE = 9
+
+    internal const val ACCENT_CACHE_TTL_MS = 30_000L
+
+    internal data class CachedAccentColor(
+        val colorRef: Int,
+        val timestampMs: Long
+    )
+
+    private val cachedAccentBorder = AtomicReference<CachedAccentColor?>(null)
+    private val accentRefreshInFlight = AtomicBoolean(false)
+
+    /**
+     * Invalidates the cached Windows DWM accent border color so the next focus update
+     * triggers a fresh off-EDT registry lookup.
+     */
+    fun invalidateAccentColorCache() {
+        cachedAccentBorder.set(null)
+    }
+
+    /**
+     * Evaluates whether [cached] can be served immediately and whether a background refresh
+     * should be started.
+     */
+    internal fun shouldRefreshAccentCache(
+        cached: CachedAccentColor?,
+        nowMs: Long,
+        ttlMs: Long = ACCENT_CACHE_TTL_MS
+    ): Boolean = cached == null || (nowMs - cached.timestampMs) >= ttlMs
 
     /**
      * Enables the native Windows drop shadow and rounded corners for an undecorated window.
@@ -188,18 +219,60 @@ object WindowFrameUtils {
      * Synchronizes the Windows 11 DWM 1px rounded border color with window focus state for
      * custom-chrome windows (where `WM_NCCALCSIZE` + cleared `WS_SYSMENU` suppresses DWM's
      * automatic active accent border).
+     *
+     * Serves a cached border color immediately so the AWT EDT never blocks on registry I/O,
+     * refreshing the cache asynchronously on a daemon thread when cold or expired.
      */
     fun updateCustomChromeBorderFocus(window: Window, isFocused: Boolean) {
         if (!PlatformUtils.isWindows || !window.isDisplayable) return
         val dwm = DwmapiLib.INSTANCE ?: return
         try {
             val hwnd = getHwnd(window) ?: return
-            val borderColorRef = if (isFocused) readWindowsAccentBorderColorRef() else DWMWA_COLOR_DEFAULT
-            val borderVal = IntByReference(borderColorRef)
-            dwm.DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, borderVal.pointer, 4)
+            if (!isFocused) {
+                applyBorderColorAttribute(dwm, hwnd, DWMWA_COLOR_DEFAULT)
+                return
+            }
+
+            val cached = cachedAccentBorder.get()
+            val nowMs = System.currentTimeMillis()
+            if (cached != null) {
+                applyBorderColorAttribute(dwm, hwnd, cached.colorRef)
+            }
+            if (shouldRefreshAccentCache(cached, nowMs)) {
+                scheduleAccentColorRefresh(window)
+            }
         } catch (e: Throwable) {
             Logger.w(e) { "DWM: Failed to update custom chrome focus border (isFocused=$isFocused)" }
         }
+    }
+
+    private fun applyBorderColorAttribute(dwm: DwmapiLib, hwnd: WinDef.HWND, borderColorRef: Int) {
+        val borderVal = IntByReference(borderColorRef)
+        dwm.DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, borderVal.pointer, 4)
+    }
+
+    private fun scheduleAccentColorRefresh(window: Window) {
+        if (!accentRefreshInFlight.compareAndSet(false, true)) return
+        val thread = Thread({
+            try {
+                val colorRef = readWindowsAccentBorderColorRef()
+                cachedAccentBorder.set(CachedAccentColor(colorRef, System.currentTimeMillis()))
+                SwingUtilities.invokeLater {
+                    if (!window.isDisplayable || !window.isFocused) return@invokeLater
+                    val dwm = DwmapiLib.INSTANCE ?: return@invokeLater
+                    val hwnd = getHwnd(window) ?: return@invokeLater
+                    try {
+                        applyBorderColorAttribute(dwm, hwnd, colorRef)
+                    } catch (e: Throwable) {
+                        Logger.w(e) { "DWM: Failed to apply refreshed custom chrome accent border" }
+                    }
+                }
+            } finally {
+                accentRefreshInFlight.set(false)
+            }
+        }, "DwmAccentRefresh")
+        thread.isDaemon = true
+        thread.start()
     }
 
     private fun readWindowsAccentBorderColorRef(): Int {

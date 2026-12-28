@@ -69,7 +69,7 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
 import org.jetbrains.compose.resources.stringResource
-import org.koin.compose.koinInject
+import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.parameter.parametersOf
 import org.wip.plugintoolkit.api.DataType
 import org.wip.plugintoolkit.api.ParameterMetadata
@@ -115,7 +115,7 @@ fun PluginSettingsContent(
     pkg: String,
     scrollToSetting: String? = null,
     onDismiss: (() -> Unit)? = null,
-    viewModel: PluginSettingsViewModel = koinInject(parameters = { parametersOf(pkg) }),
+    viewModel: PluginSettingsViewModel = koinViewModel(key = pkg, parameters = { parametersOf(pkg) }),
     modifier: Modifier = Modifier
 ) {
     val store by viewModel.store.collectAsState()

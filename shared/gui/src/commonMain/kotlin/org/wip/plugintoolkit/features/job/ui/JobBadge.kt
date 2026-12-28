@@ -18,14 +18,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-// import org.koin.compose.viewmodel.koinViewModel
+import org.koin.compose.viewmodel.koinViewModel
 import org.wip.plugintoolkit.features.job.viewmodel.JobViewModel
 import org.wip.plugintoolkit.core.theme.ToolkitTheme
 
 @Composable
 fun JobBadge(
     isExpanded: Boolean,
-    viewModel: JobViewModel = org.koin.compose.koinInject()
+    viewModel: JobViewModel = koinViewModel()
 ) {
     val runningJobs by viewModel.runningJobs.collectAsState()
     val queuedJobs by viewModel.queuedJobs.collectAsState()

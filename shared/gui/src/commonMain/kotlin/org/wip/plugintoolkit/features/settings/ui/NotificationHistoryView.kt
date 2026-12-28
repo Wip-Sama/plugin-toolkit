@@ -38,7 +38,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import org.jetbrains.compose.resources.stringResource
-import org.koin.compose.koinInject
+import org.koin.compose.viewmodel.koinViewModel
 import org.wip.plugintoolkit.core.notification.NotificationRecord
 import org.wip.plugintoolkit.core.notification.NotificationType
 import org.wip.plugintoolkit.features.settings.viewmodel.NotificationViewModel
@@ -52,7 +52,7 @@ import org.wip.plugintoolkit.core.theme.ToolkitTheme
 import plugintoolkit.composeapp.generated.resources.*
 
 @Composable
-fun NotificationHistoryView(viewModel: NotificationViewModel = koinInject()) {
+fun NotificationHistoryView(viewModel: NotificationViewModel = koinViewModel()) {
     val history by viewModel.history.collectAsState()
 
     Column(modifier = Modifier.fillMaxSize()) {

@@ -152,4 +152,32 @@ class SettingsSearchTest {
         val broadMatches = broadResults.values.flatten()
         assertTrue(broadMatches.any { it.id == "sys.memory" }, "Broad search should find 'sys.memory' across tabs")
     }
+
+    @Test
+    fun testShortcutSearchUsesProvidedResolvedStringsWithoutBlocking() {
+        val registry = SettingsRegistry(emptyList())
+        val viewModel = SettingsSearchViewModel(registry)
+        val panAction = viewModel.shortcutActions.first { it.id == "flow.board.pan" }
+        val resolvedShortcuts = mapOf(
+            panAction.title to "Custom Localized Pan Label",
+            panAction.description to "Move viewport smoothly"
+        )
+
+        viewModel.searchQuery = "Localized Pan"
+        val results = viewModel.getBroadSearchResults(
+            definitions = emptyList(),
+            resolvedStrings = emptyMap(),
+            resolvedShortcutStrings = resolvedShortcuts
+        )
+        val items = results.values.flatten()
+        assertTrue(items.any { it.id == "shortcut.flow.board.pan" })
+        assertTrue(
+            viewModel.hasLocalMatches(
+                currentKey = SettingNavKey.Shortcuts,
+                definitions = emptyList(),
+                resolvedStrings = emptyMap(),
+                resolvedShortcutStrings = resolvedShortcuts
+            )
+        )
+    }
 }

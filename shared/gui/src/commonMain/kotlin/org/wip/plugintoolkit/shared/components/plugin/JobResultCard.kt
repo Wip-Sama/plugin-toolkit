@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.DividerDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
@@ -56,25 +56,28 @@ fun JobResultCard(
     val minLogHeight = ToolkitTheme.dimensions.logTerminalMinHeight
     val maxLogHeight = ToolkitTheme.dimensions.logTerminalMaxHeight
     var logHeight by remember { mutableStateOf(defaultLogHeight) }
-    val scrollState = rememberScrollState()
+    val listState = rememberLazyListState()
     var autoScroll by remember { mutableStateOf(true) }
     val coroutineScope = rememberCoroutineScope()
 
-    val isAtBottom by remember {
+    val isAtBottom by remember(listState) {
         derivedStateOf {
-            scrollState.value >= (scrollState.maxValue - 20)
+            val layoutInfo = listState.layoutInfo
+            val totalItems = layoutInfo.totalItemsCount
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()
+            totalItems == 0 || lastVisible == null || lastVisible.index >= totalItems - 1
         }
     }
 
-    LaunchedEffect(scrollState.isScrollInProgress) {
-        if (scrollState.isScrollInProgress && !isAtBottom && autoScroll) {
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress && !isAtBottom && autoScroll) {
             autoScroll = false
         }
     }
 
-    LaunchedEffect(logs.size, logs.lastOrNull()) {
+    LaunchedEffect(logs.size) {
         if (autoScroll && logs.isNotEmpty()) {
-            scrollState.scrollTo(scrollState.maxValue)
+            listState.scrollToItem(logs.lastIndex)
         }
     }
 
@@ -140,7 +143,7 @@ fun JobResultCard(
                     if (logs.isNotEmpty()) {
                         JobResultConsoleSection(
                             logs = logs,
-                            scrollState = scrollState,
+                            listState = listState,
                             logHeight = logHeight,
                             onLogHeightChange = { logHeight = it },
                             minLogHeight = minLogHeight,
@@ -161,8 +164,10 @@ fun JobResultCard(
                     autoScroll = autoScroll,
                     onAutoScrollChange = { autoScroll = it },
                     onScrollToBottom = {
-                        coroutineScope.launch {
-                            scrollState.scrollTo(scrollState.maxValue)
+                        if (logs.isNotEmpty()) {
+                            coroutineScope.launch {
+                                listState.scrollToItem(logs.lastIndex)
+                            }
                         }
                     },
                     onPause = onPause,

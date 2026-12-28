@@ -6,7 +6,7 @@ expect object PlatformUtils {
     val isWindows: Boolean
     val isLinux: Boolean
     val isMac: Boolean
-    fun getSystemAccentColor(): Color?
+    suspend fun getSystemAccentColor(): Color?
     suspend fun pickFolder(): String?
     suspend fun pickFolder(title: String): String?
     suspend fun pickFile(): String?
@@ -24,7 +24,7 @@ expect object PlatformUtils {
     fun writeFile(path: String, content: String)
     fun readFileFromZip(zipPath: String, fileName: String): String?
     fun readBytesFromZip(zipPath: String, fileName: String): ByteArray?
-    fun installUpdate(path: String)
+    suspend fun installUpdate(path: String)
     suspend fun saveFile(baseName: String, extension: String, bytes: ByteArray): String?
     suspend fun pickFile(title: String, allowedExtensions: List<String>): String?
     suspend fun pickFiles(title: String, allowedExtensions: List<String> = emptyList()): List<String>

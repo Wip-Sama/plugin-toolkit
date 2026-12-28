@@ -17,7 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboard
 import kotlinx.coroutines.launch
-import org.koin.compose.koinInject
+import org.koin.compose.viewmodel.koinViewModel
 import org.wip.plugintoolkit.core.theme.ToolkitTheme
 import org.wip.plugintoolkit.features.repository.model.ExtensionRepo
 import org.wip.plugintoolkit.features.repository.ui.components.AddRepoDialog
@@ -34,7 +34,7 @@ import org.wip.plugintoolkit.shared.components.ToolkitAdaptiveListDetailWorkspac
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
 fun PluginRepoView(
-    viewModel: PluginRepoViewModel = koinInject()
+    viewModel: PluginRepoViewModel = koinViewModel()
 ) {
     val repositories by viewModel.repositories.collectAsState()
     val conflicts by viewModel.conflicts.collectAsState()

@@ -17,7 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlin.time.Clock
-import org.wip.plugintoolkit.core.model.resolveNonComposable
+import org.wip.plugintoolkit.core.model.resolveSuspend
 import org.wip.plugintoolkit.features.settings.logic.SettingsRepository
 import org.wip.plugintoolkit.features.settings.model.AppSettings
 import org.wip.plugintoolkit.features.shortcuts.model.EatenEventInfo
@@ -462,10 +462,10 @@ class ShortcutManager(
      * Formats the entire shortcut string strictly into:
      * `[ trigger1 ] / [ trigger2 ] (situation) behavior`
      */
-    fun formatAction(actionId: String): String {
+    suspend fun formatAction(actionId: String): String {
         val action = actionsMap[actionId] ?: return "[ Unknown ]"
         val triggerFormatted = formatEffectiveTriggers(actionId)
-        val titleStr = action.title.resolveNonComposable()
+        val titleStr = action.title.resolveSuspend()
         return "$triggerFormatted (${action.situation.displayLabel}) $titleStr"
     }
 

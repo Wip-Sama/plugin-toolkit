@@ -329,4 +329,58 @@ class PluginManagerViewModelTest {
             "Plugin used inside active flow must be marked as locked in lockedPlugins"
         )
     }
+
+    @Test
+    fun testAvailableUpdatesAndActionsReactToRepositoryAndLoadedPluginChanges() = runTest(testDispatcher) {
+        val loadedPluginsFlow = MutableStateFlow<Set<String>>(emptySet())
+        val installed = InstalledPlugin(
+            pkg = "org.wip.sample",
+            name = "Sample",
+            version = "1.0.0",
+            installPath = "/plugins/org.wip.sample"
+        )
+        val newer = ExtensionPlugin(
+            name = "Sample",
+            pkg = "org.wip.sample",
+            version = "2.0.0",
+            fileName = "sample-2.0.0.jar"
+        )
+        val customAction = org.wip.plugintoolkit.api.PluginAction(
+            name = "Refresh Cache",
+            description = "Clears cache",
+            functionName = "refreshCache"
+        )
+        val manifest = org.wip.plugintoolkit.api.PluginManifest(
+            manifestVersion = "1.0",
+            plugin = PluginInfo(id = "org.wip.sample", name = "Sample", version = "1.0.0", description = "test"),
+            requirements = org.wip.plugintoolkit.api.Requirements(minMemoryMb = 128, minExecutionTimeMs = 1000),
+            capabilities = emptyList(),
+            actions = listOf(customAction)
+        )
+
+        var currentUpdate: ExtensionPlugin? = null
+        every { pluginManager.loadedPlugins } returns loadedPluginsFlow
+        every { pluginManager.getUpdate("org.wip.sample") } answers { currentUpdate }
+        every { pluginManager.getManifest("org.wip.sample") } answers {
+            if ("org.wip.sample" in loadedPluginsFlow.value) manifest else null
+        }
+
+        installedPluginsFlow.value = listOf(installed)
+        val viewModel = createViewModel()
+        advanceUntilIdle()
+
+        assertTrue(viewModel.availableUpdates.value.isEmpty())
+        assertTrue(viewModel.pluginActions.value["org.wip.sample"].orEmpty().isEmpty())
+
+        // Repository refreshes without changing installed plugin.version
+        currentUpdate = newer
+        repoPluginsFlow.value = mapOf("https://repo.example" to listOf(newer))
+        advanceUntilIdle()
+        assertEquals(newer, viewModel.availableUpdates.value["org.wip.sample"])
+
+        // Plugin finishes loading without changing installed plugin.version
+        loadedPluginsFlow.value = setOf("org.wip.sample")
+        advanceUntilIdle()
+        assertEquals(listOf(customAction), viewModel.pluginActions.value["org.wip.sample"])
+    }
 }

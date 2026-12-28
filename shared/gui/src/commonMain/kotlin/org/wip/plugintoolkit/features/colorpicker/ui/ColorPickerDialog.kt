@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -292,8 +293,11 @@ fun ColorPickerDialog(
     val savedColorsScrollState = rememberScrollState()
     var swatchMenuIndex by remember { mutableStateOf<Int?>(null) }
 
-    val isCurrentColorSaved = remember(color, savedColors.toList()) {
-        savedColors.any { it.toArgb() == color.toArgb() }
+    val isCurrentColorSaved by remember(color) {
+        derivedStateOf {
+            val targetArgb = color.toArgb()
+            savedColors.any { it.toArgb() == targetArgb }
+        }
     }
 
     Dialog(onDismissRequest = onDismissRequest) {
