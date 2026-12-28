@@ -31,4 +31,8 @@ set_target_properties(${LIB_NAME} PROPERTIES PREFIX "")
 
 target_link_libraries(${LIB_NAME} user32 dwmapi)
 
+if(MINGW)
+    target_link_options(${LIB_NAME} PRIVATE -static -static-libgcc -static-libstdc++ -s)
+endif()
+
 message(STATUS "Will build: ${LIB_NAME}.dll")

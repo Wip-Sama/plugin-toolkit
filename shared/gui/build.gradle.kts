@@ -1,3 +1,18 @@
+import java.security.MessageDigest
+import javax.inject.Inject
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputDirectory
+import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.OutputFile
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
+import org.gradle.process.ExecOperations
+
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
     alias(libs.plugins.compose.multiplatform)
@@ -78,55 +93,104 @@ composeCompiler {
 }
 
 // ── Native DLL build ───────────────────────────────────────────────────────────
-// Builds toolkit-win-drag.dll from src/native/ via CMake and installs it into
-// src/jvmMain/resources/windows/ for bundling in the JAR classpath.
+// Builds toolkit-win-drag.dll from src/native/ via CMake (ExecOperations) and
+// installs it into src/jvmMain/resources/windows/ for bundling in the JAR classpath.
 //
 // Run manually when the C++ source changes:
 //   ./gradlew :shared:gui:buildNativeDll
 //
+// After rebuilding, update NativeDrag.EXPECTED_DLL_SHA256 with the logged SHA-256 hash.
 // The pre-built DLL committed to resources is used for normal builds.
-tasks.register("buildNativeDll") {
-    group = "build"
-    description = "Compiles toolkit-win-drag.dll via CMake (Windows only, requires CMake in PATH)"
-    onlyIf { org.gradle.internal.os.OperatingSystem.current().isWindows }
+abstract class BuildNativeDllTask @Inject constructor(
+    private val execOperations: ExecOperations
+) : DefaultTask() {
 
-    val nativeSrcDir = layout.projectDirectory.dir("src/native").asFile
-    val cmakeBuildDir = layout.buildDirectory.dir("native-cmake").get().asFile
-    val resourceOutputDir = layout.projectDirectory.dir("src/jvmMain/resources/windows").asFile
-    // Use the JDK Gradle is running on for JNI headers (handle jre subdir → JDK root)
-    val rawJavaHome: String = System.getProperty("java.home") ?: System.getenv("JAVA_HOME") ?: ""
-    val javaHome: String = File(rawJavaHome).let { f ->
-        if (f.name == "jre") f.parentFile.absolutePath else f.absolutePath
-    }
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val nativeSrcDir: DirectoryProperty
 
-    doLast {
-        /** Runs a process and throws if it exits non-zero. */
-        fun runCmd(vararg args: String) {
-            val exitCode = ProcessBuilder(*args)
-                .inheritIO()
-                .start()
-                .waitFor()
-            if (exitCode != 0) error("Command failed (exit $exitCode): ${args.joinToString(" ")}")
+    @get:Internal
+    abstract val cmakeBuildDir: DirectoryProperty
+
+    @get:OutputFile
+    abstract val outputDll: RegularFileProperty
+
+    @get:Input
+    abstract val javaHomePath: Property<String>
+
+    @get:Input
+    abstract val windowsHost: Property<Boolean>
+
+    @TaskAction
+    fun buildDll() {
+        val srcDir = nativeSrcDir.get().asFile
+        val buildDir = cmakeBuildDir.get().asFile
+        val targetDll = outputDll.get().asFile
+        val resolvedJavaHome = javaHomePath.get()
+
+        buildDir.mkdirs()
+        targetDll.parentFile.mkdirs()
+
+        logger.lifecycle("NativeDll: Configuring (JAVA_HOME=${resolvedJavaHome.ifBlank { "<auto>" }})")
+        val configureArgs = buildList {
+            add("cmake")
+            add("-S")
+            add(srcDir.absolutePath)
+            add("-B")
+            add(buildDir.absolutePath)
+            add("-DCMAKE_BUILD_TYPE=Release")
+            if (resolvedJavaHome.isNotBlank()) {
+                add("-DJAVA_HOME=$resolvedJavaHome")
+            }
+        }
+        execOperations.exec {
+            commandLine(configureArgs)
         }
 
-        cmakeBuildDir.mkdirs()
-        resourceOutputDir.mkdirs()
-
-        logger.lifecycle("NativeDll: Configuring (JAVA_HOME=$javaHome)")
-        runCmd(
-            "cmake",
-            "-S", nativeSrcDir.absolutePath,
-            "-B", cmakeBuildDir.absolutePath,
-            "-DCMAKE_BUILD_TYPE=Release",
-            "-DJAVA_HOME=$javaHome"
-        )
-
         logger.lifecycle("NativeDll: Building...")
-        runCmd("cmake", "--build", cmakeBuildDir.absolutePath, "--config", "Release")
+        execOperations.exec {
+            commandLine(
+                "cmake",
+                "--build", buildDir.absolutePath,
+                "--config", "Release"
+            )
+        }
 
-        val dll = cmakeBuildDir.walk().firstOrNull { it.name == "toolkit-win-drag.dll" }
-            ?: error("toolkit-win-drag.dll not found under $cmakeBuildDir after build")
-        dll.copyTo(File(resourceOutputDir, "toolkit-win-drag.dll"), overwrite = true)
-        logger.lifecycle("NativeDll: Installed → ${File(resourceOutputDir, "toolkit-win-drag.dll")}")
+        val builtDll = buildDir.walk().firstOrNull { it.isFile && it.name == "toolkit-win-drag.dll" }
+            ?: error("toolkit-win-drag.dll not found under $buildDir after build")
+        builtDll.copyTo(targetDll, overwrite = true)
+
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(targetDll.readBytes())
+            .joinToString("") { byte -> "%02x".format(byte) }
+        logger.lifecycle("NativeDll: Installed → $targetDll")
+        logger.lifecycle("NativeDll: SHA-256 = $digest (update NativeDrag.EXPECTED_DLL_SHA256 if changed)")
     }
+}
+
+val isWindowsHostProvider = providers.systemProperty("os.name")
+    .map { it.lowercase().contains("win") }
+    .orElse(false)
+val resolvedJavaHomeProvider = providers.systemProperty("java.home")
+    .orElse(providers.environmentVariable("JAVA_HOME"))
+    .orElse("")
+    .map { raw ->
+        if (raw.isBlank()) {
+            ""
+        } else {
+            val file = File(raw)
+            if (file.name.equals("jre", ignoreCase = true)) file.parentFile.absolutePath else file.absolutePath
+        }
+    }
+
+tasks.register<BuildNativeDllTask>("buildNativeDll") {
+    group = "build"
+    description = "Compiles toolkit-win-drag.dll via CMake using Gradle ExecOperations (Windows only, requires CMake in PATH)"
+    windowsHost.set(isWindowsHostProvider)
+    onlyIf { (it as BuildNativeDllTask).windowsHost.get() }
+
+    nativeSrcDir.set(layout.projectDirectory.dir("src/native"))
+    cmakeBuildDir.set(layout.buildDirectory.dir("native-cmake"))
+    outputDll.set(layout.projectDirectory.file("src/jvmMain/resources/windows/toolkit-win-drag.dll"))
+    javaHomePath.set(resolvedJavaHomeProvider)
 }

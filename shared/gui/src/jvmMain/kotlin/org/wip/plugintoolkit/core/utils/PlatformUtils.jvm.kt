@@ -2,6 +2,7 @@ package org.wip.plugintoolkit.core.utils
 
 import androidx.compose.ui.graphics.Color
 import co.touchlab.kermit.Logger
+import com.sun.jna.Pointer
 import com.sun.jna.platform.win32.Advapi32Util.registryGetIntValue
 import com.sun.jna.platform.win32.Advapi32Util.registryValueExists
 import com.sun.jna.platform.win32.Shell32
@@ -17,9 +18,14 @@ import io.github.vinceglb.filekit.toKotlinxIoPath
 import org.freedesktop.dbus.connections.impl.DBusConnectionBuilder.forSessionBus
 import org.freedesktop.dbus.interfaces.DBusInterface
 import org.freedesktop.dbus.types.Variant
+import org.wip.plugintoolkit.core.SystemConfigDetector
+import plugintoolkit.composeapp.generated.resources.Res
+import plugintoolkit.composeapp.generated.resources.dialog_select_folder
+import plugintoolkit.composeapp.generated.resources.dialog_select_plugin
 import java.awt.Desktop
 import java.io.File
-import plugintoolkit.composeapp.generated.resources.*
+import java.nio.file.Files
+import java.nio.file.LinkOption
 
 actual object PlatformUtils {
     actual val isWindows: Boolean = FileUtils.isWindows
@@ -118,6 +124,333 @@ actual object PlatformUtils {
     actual fun readFileFromZip(zipPath: String, fileName: String): String? = FileUtils.readFileFromZip(zipPath, fileName)
     actual fun readBytesFromZip(zipPath: String, fileName: String): ByteArray? = FileUtils.readBytesFromZip(zipPath, fileName)
 
+    private val WINDOWS_INSTALLER_EXTENSIONS = setOf(".msi", ".exe")
+    private val LINUX_INSTALLER_EXTENSIONS = setOf(".deb", ".appimage")
+    private val MAC_INSTALLER_EXTENSIONS = setOf(".dmg")
+    private val DEB_AR_MAGIC = "!<arch>\n".encodeToByteArray()
+    private val LINUX_PKEXEC_CANDIDATES = listOf("/usr/bin/pkexec", "/bin/pkexec")
+    private val LINUX_DPKG_CANDIDATES = listOf("/usr/bin/dpkg", "/bin/dpkg")
+    private const val MSIEXEC_RELATIVE_PATH = "System32\\msiexec.exe"
+    private const val INSTALL_EXIT_DELAY_MS = 1500L
+    private const val SHELL_EXECUTE_SUCCESS_THRESHOLD = 32L
+
+    internal data class WindowsInstallerCommand(
+        val executable: String,
+        val parameters: String
+    )
+
+    private fun hasUnsafeControlChars(value: String): Boolean {
+        return value.any { ch -> ch == '\u0000' || ch == '\r' || ch == '\n' || ch.isISOControl() }
+    }
+
+    /**
+     * Quotes a single argument following Windows `CommandLineToArgvW` escaping rules
+     * so spaces, quotes, and trailing backslashes cannot break argument boundaries.
+     */
+    internal fun quoteWindowsArgument(arg: String): String {
+        require(!hasUnsafeControlChars(arg)) { "Windows command argument contains unsafe control characters" }
+        val sb = StringBuilder(arg.length + 2)
+        sb.append('"')
+        var pendingBackslashes = 0
+        for (ch in arg) {
+            when (ch) {
+                '\\' -> pendingBackslashes++
+                '"' -> {
+                    repeat(pendingBackslashes * 2 + 1) { sb.append('\\') }
+                    sb.append('"')
+                    pendingBackslashes = 0
+                }
+                else -> {
+                    if (pendingBackslashes > 0) {
+                        repeat(pendingBackslashes) { sb.append('\\') }
+                        pendingBackslashes = 0
+                    }
+                    sb.append(ch)
+                }
+            }
+        }
+        if (pendingBackslashes > 0) {
+            repeat(pendingBackslashes * 2) { sb.append('\\') }
+        }
+        sb.append('"')
+        return sb.toString()
+    }
+
+    /**
+     * Formats an `msiexec.exe` property assignment (`NAME="value"`) after rejecting
+     * quotes and control characters that could inject additional installer arguments.
+     */
+    internal fun formatWindowsMsiProperty(propertyName: String, rawValue: String): String? {
+        if (propertyName.isEmpty() || !propertyName.all { it in 'A'..'Z' || it in '0'..'9' || it == '_' }) {
+            return null
+        }
+        if (rawValue.isBlank() || hasUnsafeControlChars(rawValue) || '"' in rawValue) {
+            return null
+        }
+        val normalized = rawValue.replace('/', '\\')
+        var trimmedTrailing = normalized
+        while (trimmedTrailing.length > 3 && trimmedTrailing.endsWith('\\')) {
+            trimmedTrailing = trimmedTrailing.dropLast(1)
+        }
+        return "$propertyName=${quoteWindowsArgument(trimmedTrailing)}"
+    }
+
+    internal fun hasValidDebArchiveHeader(file: File): Boolean {
+        return try {
+            file.inputStream().use { input ->
+                val header = ByteArray(DEB_AR_MAGIC.size)
+                var offset = 0
+                while (offset < header.size) {
+                    val read = input.read(header, offset, header.size - offset)
+                    if (read < 0) return false
+                    offset += read
+                }
+                header.contentEquals(DEB_AR_MAGIC)
+            }
+        } catch (e: Exception) {
+            Logger.w(e) { "Failed to inspect .deb archive header for ${file.path}" }
+            false
+        }
+    }
+
+    /**
+     * Validates that [path] points to a canonical, non-symlink, non-empty regular installer file
+     * strictly contained within [verifiedUpdateDir] with a platform-allowed installer extension.
+     */
+    internal fun validateInstallerPath(
+        path: String,
+        verifiedUpdateDir: File,
+        isWindowsPlatform: Boolean = isWindows,
+        isLinuxPlatform: Boolean = isLinux,
+        isMacPlatform: Boolean = isMac
+    ): File? {
+        val trimmedPath = path.trim()
+        if (trimmedPath.isEmpty() || hasUnsafeControlChars(trimmedPath)) {
+            Logger.e { "Refusing to launch installer: path is blank or contains control characters" }
+            return null
+        }
+
+        val canonicalUpdateDir = try {
+            val updateDirPath = verifiedUpdateDir.toPath()
+            if (!Files.isDirectory(updateDirPath)) {
+                Logger.e { "Refusing to launch installer: verified update directory does not exist ($verifiedUpdateDir)" }
+                return null
+            }
+            updateDirPath.toRealPath()
+        } catch (e: Exception) {
+            Logger.e(e) { "Refusing to launch installer: failed to resolve verified update directory ($verifiedUpdateDir)" }
+            return null
+        }
+
+        val candidatePath = try {
+            File(trimmedPath).toPath()
+        } catch (e: Exception) {
+            Logger.e(e) { "Refusing to launch installer: malformed path '$trimmedPath'" }
+            return null
+        }
+
+        if (Files.isSymbolicLink(candidatePath)) {
+            Logger.e { "Refusing to launch installer: symbolic links are not permitted ($trimmedPath)" }
+            return null
+        }
+        if (!Files.isRegularFile(candidatePath, LinkOption.NOFOLLOW_LINKS)) {
+            Logger.e { "Refusing to launch installer: file not found or not a regular file ($trimmedPath)" }
+            return null
+        }
+
+        val canonicalFile = try {
+            candidatePath.toRealPath()
+        } catch (e: Exception) {
+            Logger.e(e) { "Refusing to launch installer: failed to canonicalize '$trimmedPath'" }
+            return null
+        }
+
+        if (canonicalFile.parent != canonicalUpdateDir) {
+            Logger.e {
+                "Refusing to launch installer not directly inside verified update directory: " +
+                    "file='$canonicalFile', updateDir='$canonicalUpdateDir'"
+            }
+            return null
+        }
+
+        val fileName = canonicalFile.fileName?.toString()
+        if (fileName.isNullOrBlank() ||
+            fileName.startsWith("-") ||
+            fileName.contains("..") ||
+            hasUnsafeControlChars(fileName) ||
+            '"' in fileName ||
+            '\'' in fileName ||
+            ':' in fileName ||
+            '/' in fileName ||
+            '\\' in fileName
+        ) {
+            Logger.e { "Refusing to launch installer with unsafe filename '$fileName'" }
+            return null
+        }
+
+        val lowerName = fileName.lowercase()
+        val allowedExtensions = when {
+            isWindowsPlatform -> WINDOWS_INSTALLER_EXTENSIONS
+            isLinuxPlatform -> LINUX_INSTALLER_EXTENSIONS
+            isMacPlatform -> MAC_INSTALLER_EXTENSIONS
+            else -> emptySet()
+        }
+        if (allowedExtensions.none { lowerName.endsWith(it) }) {
+            Logger.e { "Refusing to launch installer with disallowed extension: '$fileName'" }
+            return null
+        }
+
+        val fileSize = try {
+            Files.size(canonicalFile)
+        } catch (e: Exception) {
+            Logger.e(e) { "Refusing to launch installer: failed to read file size for '$canonicalFile'" }
+            return null
+        }
+        if (fileSize <= 0L) {
+            Logger.e { "Refusing to launch installer: installer file is empty ($canonicalFile)" }
+            return null
+        }
+
+        val resolvedFile = canonicalFile.toFile()
+        if (isLinuxPlatform && lowerName.endsWith(".deb") && !hasValidDebArchiveHeader(resolvedFile)) {
+            Logger.e { "Refusing to launch malformed .deb package (invalid ar archive header): $resolvedFile" }
+            return null
+        }
+
+        return resolvedFile
+    }
+
+    /**
+     * Builds the Windows ShellExecute executable and properly quoted argument string
+     * for a validated canonical `.msi` or `.exe` installer.
+     */
+    internal fun buildWindowsInstallerCommand(
+        canonicalInstaller: File,
+        currentInstallDir: String?,
+        systemRoot: String? = System.getenv("SystemRoot")
+    ): WindowsInstallerCommand? {
+        val rawInstallerPath = canonicalInstaller.path
+        if (hasUnsafeControlChars(rawInstallerPath) || '"' in rawInstallerPath) {
+            Logger.e { "Refusing Windows installer launch: canonical path contains unsafe characters" }
+            return null
+        }
+
+        val normalizedPath = rawInstallerPath.replace('/', '\\')
+        val validatedInstallDir = currentInstallDir?.trim()?.takeIf { it.isNotEmpty() }?.let { dir ->
+            runCatching {
+                val dirFile = File(dir).canonicalFile
+                if (dirFile.isDirectory) dirFile.path else null
+            }.getOrNull()
+        }
+        val installDirProperty = validatedInstallDir?.let { dir ->
+            formatWindowsMsiProperty("INSTALLDIR", dir).also { formatted ->
+                if (formatted == null) {
+                    Logger.w { "Ignoring unsafe current install directory for installer arguments" }
+                }
+            }
+        }
+
+        return when {
+            normalizedPath.endsWith(".msi", ignoreCase = true) -> {
+                val msiexecCandidate = systemRoot?.trim()?.takeIf { it.isNotEmpty() }?.let { root ->
+                    File(root, MSIEXEC_RELATIVE_PATH)
+                }
+                if (msiexecCandidate == null || !msiexecCandidate.isFile) {
+                    Logger.e {
+                        "Refusing Windows .msi launch: System32\\msiexec.exe could not be resolved from SystemRoot"
+                    }
+                    return null
+                }
+                val executable = msiexecCandidate.canonicalPath
+                val baseParams = "/i ${quoteWindowsArgument(normalizedPath)}"
+                val params = if (installDirProperty != null) "$baseParams $installDirProperty" else baseParams
+                WindowsInstallerCommand(executable = executable, parameters = params)
+            }
+
+            normalizedPath.endsWith(".exe", ignoreCase = true) -> {
+                WindowsInstallerCommand(
+                    executable = normalizedPath,
+                    parameters = installDirProperty ?: ""
+                )
+            }
+
+            else -> {
+                Logger.e { "Unsupported Windows installer extension for '$normalizedPath'" }
+                null
+            }
+        }
+    }
+
+    private fun resolveFirstExecutable(candidates: List<String>): File? {
+        return candidates.asSequence()
+            .map { File(it) }
+            .firstOrNull { it.isFile && it.canExecute() }
+    }
+
+    /**
+     * Builds a hardened argv list for installing a validated canonical `.deb` package
+     * via absolute-path `pkexec` + `dpkg -i -- <canonicalPath>`. Fails closed if binaries
+     * are missing or the `.deb` file is malformed.
+     */
+    internal fun buildLinuxDebInstallCommand(
+        canonicalInstaller: File,
+        pkexecBinary: File? = resolveFirstExecutable(LINUX_PKEXEC_CANDIDATES),
+        dpkgBinary: File? = resolveFirstExecutable(LINUX_DPKG_CANDIDATES)
+    ): List<String>? {
+        val candidatePath = canonicalInstaller.toPath()
+        if (Files.isSymbolicLink(candidatePath) ||
+            !Files.isRegularFile(candidatePath, LinkOption.NOFOLLOW_LINKS)
+        ) {
+            Logger.e { "Refusing Linux .deb install: installer must be a non-symlink regular file" }
+            return null
+        }
+
+        val resolvedPath = try {
+            candidatePath.toRealPath()
+        } catch (e: Exception) {
+            Logger.e(e) { "Refusing Linux .deb install: failed to canonicalize path" }
+            return null
+        }
+        val canonicalPath = resolvedPath.toString()
+        val name = resolvedPath.fileName?.toString().orEmpty()
+        if (!name.endsWith(".deb", ignoreCase = true) ||
+            name.startsWith("-") ||
+            hasUnsafeControlChars(canonicalPath) ||
+            !hasValidDebArchiveHeader(resolvedPath.toFile())
+        ) {
+            Logger.e { "Refusing Linux .deb install: invalid or malformed .deb package '$canonicalPath'" }
+            return null
+        }
+
+        if (pkexecBinary == null || !pkexecBinary.isFile || !pkexecBinary.canExecute()) {
+            Logger.e { "Refusing Linux .deb install: pkexec binary not found or not executable" }
+            return null
+        }
+        if (dpkgBinary == null || !dpkgBinary.isFile || !dpkgBinary.canExecute()) {
+            Logger.e { "Refusing Linux .deb install: dpkg binary not found or not executable" }
+            return null
+        }
+
+        return listOf(
+            pkexecBinary.absolutePath,
+            dpkgBinary.absolutePath,
+            "-i",
+            "--",
+            canonicalPath
+        )
+    }
+
+    private fun resolveVerifiedUpdateDir(): File? {
+        val dirPath = runCatching { PlatformPathUtils.getAppDataDir() }.getOrNull()
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: runCatching { SystemConfigDetector.detect().getAppDataDir() }.getOrNull()
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            ?: return null
+        return File(dirPath)
+    }
+
     private fun getCurrentInstallDir(): String? {
         return try {
             val exePath = ProcessHandle.current().info().command().orElse(null) ?: return null
@@ -126,70 +459,91 @@ actual object PlatformUtils {
             if (name.contains("java") || name.contains("idea") || name.contains("kotlinc")) {
                 return null
             }
-            file.parentFile.absolutePath
+            file.parentFile?.canonicalPath
         } catch (e: Exception) {
             null
         }
     }
 
     actual fun installUpdate(path: String) {
-        val file = File(path)
-        if (!file.exists()) {
-            Logger.e { "Installer file not found at $path" }
+        val verifiedUpdateDir = resolveVerifiedUpdateDir()
+        if (verifiedUpdateDir == null) {
+            Logger.e { "Refusing to launch installer: verified update directory could not be resolved" }
             return
         }
 
+        val canonicalInstaller = validateInstallerPath(
+            path = path,
+            verifiedUpdateDir = verifiedUpdateDir
+        ) ?: return
+
         val currentInstallDir = getCurrentInstallDir()
-        Logger.i { "Launching installer: $path (Target Dir: ${currentInstallDir ?: "Default"})" }
+        Logger.i {
+            "Launching verified installer: ${canonicalInstaller.absolutePath} " +
+                "(Target Dir: ${currentInstallDir ?: "Default"})"
+        }
 
         try {
-            if (isWindows) {
-                val normalizedPath = path.replace("/", "\\")
-                val params = when {
-                    normalizedPath.endsWith(".msi") -> {
-                        val base = "/i \"$normalizedPath\""
-                        if (currentInstallDir != null) "$base INSTALLDIR=\"$currentInstallDir\"" else base
+            when {
+                isWindows -> {
+                    val command = buildWindowsInstallerCommand(canonicalInstaller, currentInstallDir) ?: return
+                    Logger.i { "Executing ShellExecute: ${command.executable} ${command.parameters}" }
+
+                    val result = Shell32.INSTANCE.ShellExecute(
+                        null,
+                        "open",
+                        command.executable,
+                        command.parameters.ifEmpty { null },
+                        null,
+                        WinUser.SW_SHOWNORMAL
+                    )
+
+                    val resultCode = Pointer.nativeValue(result.toPointer())
+                    if (resultCode <= SHELL_EXECUTE_SUCCESS_THRESHOLD) {
+                        throw Exception("ShellExecute failed with code $resultCode")
                     }
+                }
 
-                    normalizedPath.endsWith(".exe") -> {
-                        if (currentInstallDir != null) "INSTALLDIR=\"$currentInstallDir\"" else ""
+                isLinux -> {
+                    val lowerName = canonicalInstaller.name.lowercase()
+                    when {
+                        lowerName.endsWith(".deb") -> {
+                            val command = buildLinuxDebInstallCommand(canonicalInstaller) ?: return
+                            Logger.i { "Executing Linux .deb installer: ${command.joinToString(" ")}" }
+                            ProcessBuilder(command).start()
+                        }
+
+                        lowerName.endsWith(".appimage") -> {
+                            Desktop.getDesktop().open(canonicalInstaller)
+                        }
+
+                        else -> {
+                            Logger.e { "Refusing unsupported Linux installer file: ${canonicalInstaller.name}" }
+                            return
+                        }
                     }
-
-                    else -> ""
                 }
 
-                val executable = if (normalizedPath.endsWith(".msi")) "msiexec.exe" else normalizedPath
-
-                Logger.i { "Executing ShellExecute: $executable $params" }
-
-                val result = Shell32.INSTANCE.ShellExecute(
-                    null,
-                    "open",
-                    executable,
-                    params,
-                    null,
-                    WinUser.SW_SHOWNORMAL
-                )
-
-                val resultCode = com.sun.jna.Pointer.nativeValue(result.toPointer())
-                if (resultCode <= 32) {
-                    throw Exception("ShellExecute failed with code $resultCode")
+                isMac -> {
+                    if (canonicalInstaller.name.endsWith(".dmg", ignoreCase = true)) {
+                        Desktop.getDesktop().open(canonicalInstaller)
+                    } else {
+                        Logger.e { "Refusing unsupported macOS installer file: ${canonicalInstaller.name}" }
+                        return
+                    }
                 }
-            } else if (isLinux) {
-                if (path.endsWith(".deb")) {
-                    ProcessBuilder("pkexec", "dpkg", "-i", path).start()
-                } else {
-                    Desktop.getDesktop().open(file)
+
+                else -> {
+                    Logger.e { "Refusing installer launch on unsupported operating system" }
+                    return
                 }
-            } else {
-                Desktop.getDesktop().open(file)
             }
 
-            Thread.sleep(1500)
+            Thread.sleep(INSTALL_EXIT_DELAY_MS)
             Logger.i { "Application exiting for update installation" }
             System.exit(0)
         } catch (e: Exception) {
-            Logger.e(e) { "Failed to launch installer at $path" }
+            Logger.e(e) { "Failed to launch installer at ${canonicalInstaller.absolutePath}" }
         }
     }
 

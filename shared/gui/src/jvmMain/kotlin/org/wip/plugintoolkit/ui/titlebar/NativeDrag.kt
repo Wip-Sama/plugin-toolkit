@@ -4,6 +4,11 @@ import co.touchlab.kermit.Logger
 import org.wip.plugintoolkit.core.utils.PlatformUtils
 import java.awt.Window
 import java.io.File
+import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -14,8 +19,9 @@ import java.util.concurrent.ConcurrentHashMap
  * the OS modal move loop (TrackMoveSize) without requiring WS_CAPTION style or
  * any WndProc subclassing.
  *
- * The DLL is bundled as a classpath resource at /windows/toolkit-win-drag.dll
- * and extracted to a stable temp directory on first use.
+ * The DLL is bundled as a classpath resource at /windows/toolkit-win-drag.dll,
+ * verified against its build-time SHA-256 hash, and extracted into a private
+ * temporary directory on first use.
  *
  * On non-Windows platforms all methods are no-ops that return false/Unit.
  */
@@ -23,6 +29,14 @@ object NativeDrag {
 
     private const val DLL_RESOURCE_PATH = "/windows/toolkit-win-drag.dll"
     private const val DLL_FILE_NAME = "toolkit-win-drag.dll"
+    private const val TEMP_DIR_PREFIX = "plugintoolkit-native-"
+
+    /**
+     * Build-time SHA-256 digest of `src/jvmMain/resources/windows/toolkit-win-drag.dll`.
+     * Recompute via `./gradlew :shared:gui:buildNativeDll` whenever `toolkit_drag.cpp` changes.
+     */
+    internal const val EXPECTED_DLL_SHA256 =
+        "e2cbe3d55785efa732ea0caad13e37b88a26180d5affce6431ede441cda12fdc"
 
     @Volatile private var loadState: LoadState = LoadState.UNLOADED
 
@@ -32,14 +46,16 @@ object NativeDrag {
         data object FAILED : LoadState
     }
 
-    // ── JNI external declarations ──────────────────────────────────────────────
+    // ── JNI external declarations (internal-only) ──────────────────────────────
 
     /**
      * Initializes the window for custom title bar rendering with native Aero Snap support:
      * enables necessary Win32 styles, subclasses WndProc for WM_NCCALCSIZE (removing native title bar),
      * enables WM_NCHITTEST title bar hit-testing, and activates DWM drop shadow + rounded corners.
      */
-    @JvmStatic external fun initWindow(hwnd: Long, titleBarHeightDp: Int, rightControlsWidthDp: Int): Boolean
+    @JvmStatic
+    @JvmName("initWindow")
+    internal external fun initWindow(hwnd: Long, titleBarHeightDp: Int, rightControlsWidthDp: Int): Boolean
 
     /**
      * Initiates the native OS interactive window move loop (Aero Snap).
@@ -48,25 +64,33 @@ object NativeDrag {
      * @param hwnd  Raw Win32 HWND as a Long (from [WindowFrameUtils.getHwndAsLong]).
      * @return true if the move was initiated, false on error.
      */
-    @JvmStatic external fun startWindowMove(hwnd: Long): Boolean
+    @JvmStatic
+    @JvmName("startWindowMove")
+    internal external fun startWindowMove(hwnd: Long): Boolean
 
     /**
      * Enables the DWM drop shadow for an undecorated window (1px margin trick).
      * @param hwnd  Raw Win32 HWND as a Long.
      */
-    @JvmStatic external fun enableDropShadow(hwnd: Long)
+    @JvmStatic
+    @JvmName("enableDropShadow")
+    internal external fun enableDropShadow(hwnd: Long)
 
     /**
      * Enables Windows 11 rounded corners (DWMWCP_ROUND). No-op on Windows 10.
      * @param hwnd  Raw Win32 HWND as a Long.
      */
-    @JvmStatic external fun enableRoundedCorners(hwnd: Long)
+    @JvmStatic
+    @JvmName("enableRoundedCorners")
+    internal external fun enableRoundedCorners(hwnd: Long)
 
     /**
      * Sets the left offset of the draggable title bar in DP.
      * Any area to the left of this offset returns HTCLIENT (allowing normal Compose interactions).
      */
-    @JvmStatic external fun setLeftOffset(hwnd: Long, leftOffsetDp: Int): Boolean
+    @JvmStatic
+    @JvmName("setLeftOffset")
+    internal external fun setLeftOffset(hwnd: Long, leftOffsetDp: Int): Boolean
 
     /**
      * Sets non-draggable (interactive) exclusion rectangles in DP.
@@ -74,19 +98,25 @@ object NativeDrag {
      *
      * @param rects Flat array of [x, y, width, height, ...] in DP.
      */
-    @JvmStatic external fun setNonDraggableRects(hwnd: Long, rects: IntArray): Boolean
+    @JvmStatic
+    @JvmName("setNonDraggableRects")
+    internal external fun setNonDraggableRects(hwnd: Long, rects: IntArray): Boolean
 
     /**
      * Sets explicit draggable rectangles in DP.
      * When non-empty, ONLY points within these rectangles return HTCAPTION.
      */
-    @JvmStatic external fun setDraggableRects(hwnd: Long, rects: IntArray): Boolean
+    @JvmStatic
+    @JvmName("setDraggableRects")
+    internal external fun setDraggableRects(hwnd: Long, rects: IntArray): Boolean
 
     /**
      * Sets the Maximize/Restore button bounds in physical client pixels for Windows 11 Snap Layouts (`HTMAXBUTTON`).
      * Passing `widthPx <= 0` or `heightPx <= 0` clears the registered maximize button region.
      */
-    @JvmStatic external fun setMaximizeButtonRect(
+    @JvmStatic
+    @JvmName("setMaximizeButtonRect")
+    internal external fun setMaximizeButtonRect(
         hwnd: Long,
         xPx: Int,
         yPx: Int,
@@ -254,22 +284,49 @@ object NativeDrag {
      * Registers a non-draggable (interactive) component bounds in DP.
      */
     fun registerNonDraggableArea(window: Window, key: Any, rect: TitleBarRect) {
-        val windowMap = nonDraggableRectsMap.computeIfAbsent(window) { ConcurrentHashMap() }
-        windowMap[key] = rect
+        nonDraggableRectsMap.compute(window) { _, existing ->
+            (existing ?: ConcurrentHashMap()).apply {
+                this[key] = rect
+            }
+        }
         syncNonDraggableRects(window)
     }
 
     /**
-     * Unregisters a non-draggable area when a component is disposed.
+     * Unregisters a non-draggable area when a component is disposed, removing the outer
+     * [Window] entry automatically once its last area is unregistered to prevent AWT leaks.
      */
     fun unregisterNonDraggableArea(window: Window, key: Any) {
-        val windowMap = nonDraggableRectsMap[window] ?: return
-        if (windowMap.remove(key) != null) {
+        var removed = false
+        nonDraggableRectsMap.computeIfPresent(window) { _, windowMap ->
+            if (windowMap.remove(key) != null) {
+                removed = true
+            }
+            if (windowMap.isEmpty()) null else windowMap
+        }
+        if (removed) {
             syncNonDraggableRects(window)
         }
     }
 
+    /**
+     * Removes all tracked state for [window] so disposed AWT windows (e.g., on titlebar mode
+     * toggle or window close) are never retained in [nonDraggableRectsMap].
+     */
+    fun clearWindow(window: Window) {
+        nonDraggableRectsMap.remove(window)
+        if (window.isDisplayable) {
+            setNonDraggableRectsFor(window, emptyList())
+            clearMaximizeButtonRectFor(window)
+        }
+    }
+
+    internal fun isWindowTracked(window: Window): Boolean = nonDraggableRectsMap.containsKey(window)
+
+    internal fun trackedWindowCount(): Int = nonDraggableRectsMap.size
+
     private fun syncNonDraggableRects(window: Window) {
+        if (!window.isDisplayable) return
         val rects = nonDraggableRectsMap[window]?.values?.toList() ?: emptyList()
         setNonDraggableRectsFor(window, rects)
     }
@@ -296,38 +353,92 @@ object NativeDrag {
         }
     }
 
+    internal fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { byte -> "%02x".format(byte) }
+    }
+
+    /**
+     * Extracts the bundled native DLL into a private [Files.createTempDirectory] directory and
+     * verifies its SHA-256 digest against [expectedSha256] both before writing and on disk
+     * immediately prior to returning. Fails fast and cleans up temporary files on any mismatch
+     * or missing resource stream.
+     */
+    internal fun extractAndVerifyDll(
+        resourceProvider: () -> InputStream?,
+        expectedSha256: String = EXPECTED_DLL_SHA256,
+        tempDirParent: Path? = null
+    ): File? {
+        val stream = resourceProvider() ?: run {
+            Logger.e { "NativeDrag: Resource not found on classpath: $DLL_RESOURCE_PATH" }
+            return null
+        }
+
+        val bytes = stream.use { it.readBytes() }
+        if (bytes.isEmpty()) {
+            Logger.e { "NativeDrag: Resource stream was empty for $DLL_RESOURCE_PATH" }
+            return null
+        }
+
+        val resourceHash = sha256Hex(bytes)
+        if (!resourceHash.equals(expectedSha256, ignoreCase = true)) {
+            Logger.e {
+                "NativeDrag: Refusing to extract $DLL_FILE_NAME due to SHA-256 mismatch " +
+                    "(expected=$expectedSha256, actual=$resourceHash)"
+            }
+            return null
+        }
+
+        val tempDir = if (tempDirParent != null) {
+            Files.createTempDirectory(tempDirParent, TEMP_DIR_PREFIX)
+        } else {
+            Files.createTempDirectory(TEMP_DIR_PREFIX)
+        }
+        val dllPath = tempDir.resolve(DLL_FILE_NAME)
+
+        return try {
+            Files.write(dllPath, bytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+            if (Files.isSymbolicLink(dllPath)) {
+                Logger.e { "NativeDrag: Refusing to load $DLL_FILE_NAME because extracted path is a symlink" }
+                cleanupTempExtraction(dllPath, tempDir)
+                return null
+            }
+            val diskHash = sha256Hex(Files.readAllBytes(dllPath))
+            if (!diskHash.equals(expectedSha256, ignoreCase = true)) {
+                Logger.e {
+                    "NativeDrag: Refusing to load $DLL_FILE_NAME; on-disk SHA-256 verification failed " +
+                        "(expected=$expectedSha256, actual=$diskHash)"
+                }
+                cleanupTempExtraction(dllPath, tempDir)
+                null
+            } else {
+                val dllFile = dllPath.toFile()
+                dllFile.deleteOnExit()
+                tempDir.toFile().deleteOnExit()
+                dllFile
+            }
+        } catch (e: Throwable) {
+            cleanupTempExtraction(dllPath, tempDir)
+            throw e
+        }
+    }
+
+    private fun cleanupTempExtraction(dllPath: Path, tempDir: Path) {
+        runCatching { Files.deleteIfExists(dllPath) }
+        runCatching { Files.deleteIfExists(tempDir) }
+    }
+
     private fun extractAndLoad(): Boolean {
         return try {
-            val stream = NativeDrag::class.java.getResourceAsStream(DLL_RESOURCE_PATH)
-                ?: run {
-                    println("NativeDrag: Resource not found on classpath: $DLL_RESOURCE_PATH")
-                    Logger.w { "NativeDrag: Resource not found on classpath: $DLL_RESOURCE_PATH" }
-                    return false
-                }
+            val verifiedDll = extractAndVerifyDll(
+                resourceProvider = { NativeDrag::class.java.getResourceAsStream(DLL_RESOURCE_PATH) },
+                expectedSha256 = EXPECTED_DLL_SHA256
+            ) ?: return false
 
-            val tempDir = File(System.getProperty("java.io.tmpdir"), "plugintoolkit-native")
-            tempDir.mkdirs()
-            val dllFile = File(tempDir, DLL_FILE_NAME)
-
-            val fileToLoad = try {
-                stream.use { input ->
-                    dllFile.outputStream().use { output -> input.copyTo(output) }
-                }
-                dllFile
-            } catch (ioe: Throwable) {
-                val altFile = File(tempDir, "toolkit-win-drag-${System.currentTimeMillis()}.dll")
-                NativeDrag::class.java.getResourceAsStream(DLL_RESOURCE_PATH)?.use { input ->
-                    altFile.outputStream().use { output -> input.copyTo(output) }
-                }
-                altFile
-            }
-
-            System.load(fileToLoad.absolutePath)
-            Logger.d { "NativeDrag: Loaded $DLL_FILE_NAME from $fileToLoad" }
+            System.load(verifiedDll.absolutePath)
+            Logger.d { "NativeDrag: Verified and loaded $DLL_FILE_NAME from ${verifiedDll.absolutePath}" }
             true
         } catch (e: Throwable) {
-            println("NativeDrag: Failed to extract/load $DLL_FILE_NAME: ${e.message}")
-            e.printStackTrace()
             Logger.w(e) { "NativeDrag: Failed to extract/load $DLL_FILE_NAME" }
             false
         }
