@@ -22,7 +22,7 @@ import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SettingsInputComponent
@@ -145,7 +145,7 @@ fun LandingPage(
             StatCard(
                 title = stringResource(Res.string.landing_queued_jobs),
                 value = queuedJobsCount.toString(),
-                icon = Icons.Default.List,
+                icon = Icons.AutoMirrored.Filled.List,
                 color = MaterialTheme.colorScheme.tertiary,
                 modifier = Modifier.weight(1f)
             )
@@ -175,7 +175,7 @@ fun LandingPage(
                             )
                         }
                     } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.mediumSmall)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.sm)) {
                             allJobs.sortedByDescending { it.enqueuedAt }.take(5).forEach { job ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -187,7 +187,7 @@ fun LandingPage(
                                         modifier = Modifier.size(ToolkitTheme.dimensions.iconSmall),
                                         tint = MaterialTheme.colorScheme.primary
                                     )
-                                    Spacer(modifier = Modifier.width(ToolkitTheme.spacing.mediumSmall))
+                                    Spacer(modifier = Modifier.width(ToolkitTheme.spacing.sm))
                                     Text(job.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
                                     Spacer(modifier = Modifier.weight(1f))
                                     Text(
@@ -335,7 +335,7 @@ fun QuickLinkItem(
             .clickable(onClick = onClick)
             .padding(
                 horizontal = ToolkitTheme.spacing.medium,
-                vertical = ToolkitTheme.spacing.mediumSmall
+                vertical = ToolkitTheme.spacing.sm
             ),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -345,7 +345,7 @@ fun QuickLinkItem(
             modifier = Modifier.size(ToolkitTheme.dimensions.iconMedium),
             tint = MaterialTheme.colorScheme.primary
         )
-        Spacer(modifier = Modifier.width(ToolkitTheme.spacing.mediumSmall))
+        Spacer(modifier = Modifier.width(ToolkitTheme.spacing.sm))
         Text(
             text = title,
             style = MaterialTheme.typography.bodyMedium,

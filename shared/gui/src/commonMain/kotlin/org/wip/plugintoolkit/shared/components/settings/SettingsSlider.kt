@@ -5,10 +5,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.dp
 import org.wip.plugintoolkit.core.theme.ToolkitTheme
 
 @Composable
@@ -19,11 +21,26 @@ fun SettingsSlider(
     steps: Int = 0,
     enabled: Boolean = true
 ) {
+    val clampedValue = value.coerceIn(valueRange.start, valueRange.endInclusive)
+    val sliderState = remember(valueRange, steps) {
+        SliderState(
+            value = clampedValue,
+            steps = steps,
+            trackRange = valueRange
+        )
+    }
+    LaunchedEffect(clampedValue) {
+        if (sliderState.value != clampedValue) {
+            sliderState.value = clampedValue
+        }
+    }
+
     Slider(
-        value = value,
-        onValueChange = onValueChange,
-        valueRange = valueRange,
-        steps = steps,
+        state = sliderState,
+        onValueChange = { next ->
+            sliderState.value = next
+            onValueChange(next)
+        },
         enabled = enabled,
         modifier = Modifier.width(ToolkitTheme.dimensions.widthLarge)
     )
@@ -38,4 +55,3 @@ private fun SettingsSliderPreview() {
         }
     }
 }
-

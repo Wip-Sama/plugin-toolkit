@@ -4,7 +4,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cable
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FolderSpecial
-import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.VerifiedUser
 import org.jetbrains.compose.resources.stringResource
 import org.wip.plugintoolkit.core.ui.DialogService
@@ -54,7 +54,7 @@ fun SettingsRegistryBuilder.pluginDefinitions(dialogService: DialogService? = nu
                 switch(
                     ExtensionSettings::pluginSettingsInPlace,
                     Res.string.setting_plugin_settings_in_place,
-                    Icons.Default.OpenInNew,
+                    Icons.AutoMirrored.Filled.OpenInNew,
                     subtitle = SettingText.Resource(Res.string.setting_plugin_settings_in_place_subtitle),
                     onBeforeChange = { isEnabling, onProceed ->
                         if (isEnabling && effectiveDialogService != null) {

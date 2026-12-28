@@ -20,7 +20,6 @@ import org.wip.plugintoolkit.core.notification.NotificationService
 import org.wip.plugintoolkit.features.job.logic.JobManager
 import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.plugin.logic.CapabilityExecutionService
-import org.wip.plugintoolkit.features.plugin.logic.PluginLoader
 import org.wip.plugintoolkit.features.plugin.logic.PluginManager
 import org.wip.plugintoolkit.features.plugin.utils.SettingsUtils
 import plugintoolkit.composeapp.generated.resources.Res
@@ -33,12 +32,17 @@ class PluginViewModel(
     private val jobManager: JobManager,
     private val notificationService: NotificationService,
     private val pluginManager: PluginManager,
-    private val capabilityExecutionService: CapabilityExecutionService = CapabilityExecutionService(pluginManager, jobManager)
+    private val capabilityExecutionService: CapabilityExecutionService = CapabilityExecutionService(pluginManager, jobManager),
+    private val loadedPluginCatalog: LoadedPluginCatalog = DefaultLoadedPluginCatalog
 ) : ViewModel() {
     var jarPath by mutableStateOf("")
     var selectedPlugin by mutableStateOf<PluginEntry?>(null)
     var selectedCapability by mutableStateOf<Capability?>(null)
-    var loadedPlugins by mutableStateOf(PluginLoader.getPlugins())
+    var loadedPlugins by mutableStateOf(
+        resolveLoadedEntries(
+            runCatching { pluginManager.loadedPlugins.value }.getOrDefault(emptySet())
+        )
+    )
 
     var saveResults by mutableStateOf(true)
     val activeJobs = jobManager.jobs // Flow<List<BackgroundJob>>
@@ -81,18 +85,24 @@ class PluginViewModel(
         }
     }
 
+    private fun resolveLoadedEntries(activeIds: Set<String>): List<PluginEntry> {
+        val entries = loadedPluginCatalog.getLoadedPlugins()
+        if (activeIds.isEmpty()) return emptyList()
+        return entries.filter { entry ->
+            try {
+                activeIds.contains(entry.getManifest().getOrThrow().plugin.id)
+            } catch (t: Throwable) {
+                Logger.e(t) { "Failed to get manifest during VM sync" }
+                false
+            }
+        }
+    }
+
     init {
         // Sync with PluginManager
         pluginManager.loadedPlugins
             .onEach { activeIds ->
-                loadedPlugins = PluginLoader.getPlugins().filter {
-                    try {
-                        activeIds.contains(it.getManifest().getOrThrow().plugin.id)
-                    } catch (t: Throwable) {
-                        Logger.e(t) { "Failed to get manifest during VM sync" }
-                        false
-                    }
-                }
+                loadedPlugins = resolveLoadedEntries(activeIds)
                 val selectedId = try {
                     selectedPlugin?.getManifest()?.getOrThrow()?.plugin?.id
                 } catch (t: Throwable) {
@@ -144,7 +154,8 @@ class PluginViewModel(
     }
 
     fun loadPlugin() {
-        if (jarPath.isBlank()) {
+        val targetPath = jarPath.trim()
+        if (targetPath.isBlank()) {
             viewModelScope.launch {
                 notificationService.notify(
                     title = Res.string.common_error.localized.resolveSuspend(),
@@ -154,39 +165,57 @@ class PluginViewModel(
             return
         }
         viewModelScope.launch {
-            val result = PluginLoader.loadPlugin(jarPath)
-            if (result.isSuccess) {
-                val plugin = result.getOrThrow()
-                try {
-                    val pkg = plugin.getManifest().getOrThrow().plugin.id
-                    plugin.initialize(pluginManager.createPluginContext(pkg))
-                    loadedPlugins = PluginLoader.getPlugins()
-                    selectPlugin(plugin)
-                    notificationService.notify(
-                        title = Res.string.common_success.localized.resolveSuspend(),
-                        message = "Plugin loaded successfully"
-                    )
-                } catch (t: Throwable) {
-                    val errorMsg = "Fatal error after loading plugin: ${t.message}"
-                    Logger.e(t) { errorMsg }
-                    notificationService.notify(
-                        title = Res.string.common_error.localized.resolveSuspend(),
-                        message = errorMsg
-                    )
-                }
+            val installedMatch = pluginManager.installedPlugins.value.find {
+                it.pkg == targetPath ||
+                    it.installPath == targetPath ||
+                    it.jarFileName == targetPath ||
+                    (it.jarFileName != null && "${it.installPath}/${it.jarFileName}" == targetPath)
+            }
+            val result: Result<Unit> = if (installedMatch != null) {
+                pluginManager.loadPlugin(installedMatch.pkg)
             } else {
+                val targetFolder = pluginManager.getManagedFolders().firstOrNull()
+                if (targetFolder != null) {
+                    pluginManager.installLocal(targetPath, targetFolder)
+                } else {
+                    Result.failure(IllegalStateException("No managed plugin folder configured"))
+                }
+            }
+            if (result.isSuccess) {
+                loadedPlugins = resolveLoadedEntries(pluginManager.loadedPlugins.value)
+                val selected = installedMatch?.pkg?.let { loadedPluginCatalog.getPluginById(it) }
+                    ?: loadedPlugins.lastOrNull()
+                if (selected != null) {
+                    selectPlugin(selected)
+                }
+                notificationService.notify(
+                    title = Res.string.common_success.localized.resolveSuspend(),
+                    message = "Plugin loaded successfully"
+                )
+            } else {
+                val errorMsg = "Failed to load plugin: ${result.exceptionOrNull()?.message}"
+                Logger.e(result.exceptionOrNull()) { errorMsg }
                 notificationService.notify(
                     title = Res.string.common_error.localized.resolveSuspend(),
-                    message = "Failed to load plugin: ${result.exceptionOrNull()?.message}"
+                    message = errorMsg
                 )
             }
         }
     }
 
     fun unloadPlugin() {
+        val targetPath = jarPath.trim()
+        val targetPkg = selectedPlugin?.getManifest()?.getOrNull()?.plugin?.id
+            ?: pluginManager.installedPlugins.value.find {
+                it.pkg == targetPath ||
+                    it.installPath == targetPath ||
+                    it.jarFileName == targetPath ||
+                    (it.jarFileName != null && "${it.installPath}/${it.jarFileName}" == targetPath)
+            }?.pkg
+            ?: return
         viewModelScope.launch {
-            PluginLoader.unloadPlugin(jarPath)
-            loadedPlugins = PluginLoader.getPlugins()
+            pluginManager.unloadPlugin(targetPkg)
+            loadedPlugins = resolveLoadedEntries(pluginManager.loadedPlugins.value)
             selectPlugin(null)
         }
     }

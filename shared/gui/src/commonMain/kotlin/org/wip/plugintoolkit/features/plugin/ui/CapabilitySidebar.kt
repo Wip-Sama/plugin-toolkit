@@ -55,7 +55,7 @@ fun CapabilitySidebar(
             !capability.isInteractive &&
             capability.context != org.wip.plugintoolkit.api.CapabilityContext.INTERACTIVE_ONLY &&
             (capability.name.contains(searchQuery, ignoreCase = true) ||
-             (capability.description != null && capability.description.contains(searchQuery, ignoreCase = true)))
+             (capability.description.contains(searchQuery, ignoreCase = true)))
     }
 
     Surface(
@@ -68,7 +68,7 @@ fun CapabilitySidebar(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(ToolkitTheme.spacing.mediumSmall)
+                .padding(ToolkitTheme.spacing.sm)
         ) {
             // Plugin Info Header
             Row(
@@ -81,7 +81,7 @@ fun CapabilitySidebar(
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(ToolkitTheme.dimensions.iconMediumLarge)
                 )
-                Spacer(modifier = Modifier.width(ToolkitTheme.spacing.mediumSmall))
+                Spacer(modifier = Modifier.width(ToolkitTheme.spacing.sm))
                 Column {
                     Text(
                         manifest.plugin.name,
@@ -127,7 +127,7 @@ fun CapabilitySidebar(
                 } else null,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = ToolkitTheme.spacing.mediumSmall),
+                    .padding(bottom = ToolkitTheme.spacing.sm),
                 singleLine = true
             )
 
@@ -156,7 +156,7 @@ fun CapabilitySidebar(
                         shape = ToolkitTheme.shapes.small
                     ) {
                         Row(
-                            modifier = Modifier.padding(ToolkitTheme.spacing.smallMedium),
+                            modifier = Modifier.padding(ToolkitTheme.spacing.sm),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
@@ -165,7 +165,7 @@ fun CapabilitySidebar(
                                 modifier = Modifier.size(ToolkitTheme.dimensions.iconSmall),
                                 tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Spacer(modifier = Modifier.width(ToolkitTheme.spacing.mediumSmall))
+                            Spacer(modifier = Modifier.width(ToolkitTheme.spacing.sm))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     capability.name,

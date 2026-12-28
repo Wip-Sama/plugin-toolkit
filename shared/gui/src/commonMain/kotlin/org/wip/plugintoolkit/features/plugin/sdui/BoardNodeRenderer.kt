@@ -938,7 +938,6 @@ fun BoardNodeRenderer(
                                                                 is BoardTool.Brush -> tool.color to tool.strokeWidth
                                                                 is BoardTool.Highlighter -> tool.color to tool.strokeWidth
                                                                 is BoardTool.Eraser -> SemanticColor.SURFACE to tool.radius
-                                                                else -> SemanticColor.PRIMARY to 4f
                                                             }
                                                             val newStroke = VectorPathData(
                                                                 strokeId = strokeId,

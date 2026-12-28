@@ -78,8 +78,8 @@ private const val TITLE_REVEAL_THRESHOLD = 0.01f
 @Composable
 fun <T> NavigationSidebar(
     title: LocalizedString,
-    bodySections: List<SidebarSectionData<out T>>,
-    bottomSections: List<SidebarSectionData<out T>> = emptyList(),
+    bodySections: List<SidebarSectionData<T>>,
+    bottomSections: List<SidebarSectionData<T>> = emptyList(),
     currentScreen: T,
     onScreenSelected: (T) -> Unit,
     isNavbarCollapsed: Boolean,

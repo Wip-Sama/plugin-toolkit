@@ -128,7 +128,7 @@ fun PluginRepoSidebar(
         topContent = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.smallMedium)
+                verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.sm)
             ) {
                 // Material 3 Segmented Tabs: All, Remote, Local
                 RepoSegmentedButton(
@@ -215,7 +215,7 @@ fun PluginRepoSidebar(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(
-                                    horizontal = ToolkitTheme.spacing.smallMedium,
+                                    horizontal = ToolkitTheme.spacing.sm,
                                     vertical = ToolkitTheme.spacing.small
                                 ),
                             verticalAlignment = Alignment.CenterVertically
@@ -240,7 +240,7 @@ fun PluginRepoSidebar(
                                 }
                             }
 
-                            Spacer(modifier = Modifier.width(ToolkitTheme.spacing.smallMedium))
+                            Spacer(modifier = Modifier.width(ToolkitTheme.spacing.sm))
 
                             Column(
                                 modifier = Modifier.weight(1f)

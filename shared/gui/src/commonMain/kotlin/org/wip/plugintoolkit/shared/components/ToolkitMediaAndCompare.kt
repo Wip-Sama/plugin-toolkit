@@ -34,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -426,9 +427,18 @@ fun ToolkitMediaPlayer(
                         }
                     }
 
+                    val clampedProgress = progress.coerceIn(0f, 1f)
+                    val sliderState = remember { SliderState(value = clampedProgress) }
+                    LaunchedEffect(clampedProgress) {
+                        if (sliderState.value != clampedProgress) {
+                            sliderState.value = clampedProgress
+                        }
+                    }
+
                     Slider(
-                        value = progress,
+                        state = sliderState,
                         onValueChange = { next ->
+                            sliderState.value = next
                             scrubOverride = next.coerceIn(0f, 1f)
                             val nextPos = (durationMs * scrubOverride).toLong()
                             positionMs = nextPos

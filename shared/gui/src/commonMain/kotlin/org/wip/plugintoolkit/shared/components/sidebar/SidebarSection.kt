@@ -64,7 +64,7 @@ private fun SidebarSectionPreview() {
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun <T> SidebarSection(
-    section: SidebarSectionData<out T>,
+    section: SidebarSectionData<T>,
     currentSelection: T,
     onItemSelected: (T) -> Unit,
     isExpanded: Boolean = true,

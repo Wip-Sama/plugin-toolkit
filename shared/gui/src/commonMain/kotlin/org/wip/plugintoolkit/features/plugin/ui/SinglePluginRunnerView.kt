@@ -113,11 +113,16 @@ fun SinglePluginRunnerView(
 
     val providedSettings = remember(pluginId, pluginSettingsState) {
         val store = pluginSettingsState[pluginId]
-        val manifestDefaults = (manifest.settings?.mapValues { (_, meta) ->
-            meta.defaultValue ?: if (meta.type is DataType.Primitive && (meta.type as DataType.Primitive).primitiveType == PrimitiveType.BOOLEAN) {
-                JsonPrimitive(false)
-            } else null
-        }?.filterValues { it != null } ?: emptyMap()) as Map<String, kotlinx.serialization.json.JsonElement>
+        val manifestDefaults = buildMap<String, kotlinx.serialization.json.JsonElement> {
+            manifest.settings?.forEach { (key, meta) ->
+                val value = meta.defaultValue ?: if (meta.type is DataType.Primitive && (meta.type as DataType.Primitive).primitiveType == PrimitiveType.BOOLEAN) {
+                    JsonPrimitive(false)
+                } else null
+                if (value != null) {
+                    put(key, value)
+                }
+            }
+        }
         manifestDefaults + (store?.settings ?: emptyMap()) + (store?.globalParams ?: emptyMap())
     }
 
@@ -295,7 +300,7 @@ fun SinglePluginRunnerView(
                         if (capabilitySearchQuery.isBlank()) available
                         else available.filter { cap ->
                             cap.name.contains(capabilitySearchQuery, ignoreCase = true) ||
-                                (cap.description?.contains(capabilitySearchQuery, ignoreCase = true) == true)
+                                cap.description.contains(capabilitySearchQuery, ignoreCase = true)
                         }
                     }
 

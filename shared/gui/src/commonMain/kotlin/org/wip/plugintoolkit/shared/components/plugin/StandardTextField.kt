@@ -73,7 +73,7 @@ fun StandardTextField(
         placeholder = { Text(placeholder, style = MaterialTheme.typography.bodySmall) },
         singleLine = true,
         keyboardOptions = keyboardOptions,
-        visualTransformation = if (isSecret && !isVisible) androidx.compose.ui.text.input.PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+        isSecret = isSecret && !isVisible,
         trailingIcon = trailingIcon ?: if (isSecret) {
             {
                 IconButton(onClick = { isVisible = !isVisible }) {

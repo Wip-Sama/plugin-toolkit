@@ -27,7 +27,7 @@ import plugintoolkit.composeapp.generated.resources.*
 fun ResponseView(response: PluginResponse) {
     ToolkitCard(modifier = Modifier.fillMaxWidth()) {
         SectionHeader(title = stringResource(Res.string.plugin_execution_result), icon = Icons.Default.CheckCircle)
-        Spacer(modifier = Modifier.height(ToolkitTheme.spacing.mediumSmall))
+        Spacer(modifier = Modifier.height(ToolkitTheme.spacing.sm))
 
         SelectionContainer {
             Text(
@@ -40,7 +40,7 @@ fun ResponseView(response: PluginResponse) {
 
         val metadata = response.metadata
         if (!metadata.isNullOrEmpty()) {
-            Spacer(modifier = Modifier.height(ToolkitTheme.spacing.mediumSmall))
+            Spacer(modifier = Modifier.height(ToolkitTheme.spacing.sm))
             SectionHeader(title = stringResource(Res.string.plugin_metadata), icon = Icons.Default.Info)
             metadata.forEach { (k, v) ->
                 Row(modifier = Modifier.padding(vertical = ToolkitTheme.spacing.extraSmall)) {

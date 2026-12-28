@@ -42,6 +42,7 @@ import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RangeSlider
+import androidx.compose.material3.RangeSliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -684,16 +685,29 @@ internal fun RenderRangeSliderNode(
     modifier: Modifier = Modifier
 ) {
     val minF = node.min.toFloat()
-    val maxF = node.max.toFloat()
-    var sliderPosition by remember(node.id, node.startValue, node.endValue, node.min, node.max) {
-        val clampedStart = node.startValue.toFloat().coerceIn(minF, maxF)
-        val clampedEnd = node.endValue.toFloat().coerceIn(clampedStart, maxF)
-        mutableStateOf(clampedStart..clampedEnd)
+    val maxF = node.max.toFloat().coerceAtLeast(minF + Float.MIN_VALUE)
+    val clampedStart = node.startValue.toFloat().coerceIn(minF, maxF)
+    val clampedEnd = node.endValue.toFloat().coerceIn(clampedStart, maxF)
+    val rangeSliderState = remember(node.id, minF, maxF, node.steps) {
+        RangeSliderState(
+            startValue = clampedStart,
+            endValue = clampedEnd,
+            steps = node.steps.coerceAtLeast(0),
+            trackRange = minF..maxF
+        )
+    }
+    LaunchedEffect(clampedStart, clampedEnd) {
+        if (rangeSliderState.startValue != clampedStart) {
+            rangeSliderState.startValue = clampedStart
+        }
+        if (rangeSliderState.endValue != clampedEnd) {
+            rangeSliderState.endValue = clampedEnd
+        }
     }
 
-    val rangeText = remember(sliderPosition, node.unitSuffix) {
-        val startFormatted = formatRangeValue(sliderPosition.start.toDouble())
-        val endFormatted = formatRangeValue(sliderPosition.endInclusive.toDouble())
+    val rangeText = remember(rangeSliderState.startValue, rangeSliderState.endValue, node.unitSuffix) {
+        val startFormatted = formatRangeValue(rangeSliderState.startValue.toDouble())
+        val endFormatted = formatRangeValue(rangeSliderState.endValue.toDouble())
         val suffix = node.unitSuffix?.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()
         "$startFormatted \u2013 $endFormatted$suffix"
     }
@@ -722,9 +736,11 @@ internal fun RenderRangeSliderNode(
         }
 
         RangeSlider(
-            value = sliderPosition,
+            state = rangeSliderState,
+            enabled = node.modifier.enabled,
             onValueChange = { nextRange ->
-                sliderPosition = nextRange
+                rangeSliderState.startValue = nextRange.start
+                rangeSliderState.endValue = nextRange.endInclusive
                 onEvent(
                     UiEvent.RangeChanged(
                         nodeId = node.id,
@@ -733,9 +749,6 @@ internal fun RenderRangeSliderNode(
                     )
                 )
             },
-            valueRange = minF..maxF,
-            steps = node.steps.coerceAtLeast(0),
-            enabled = node.modifier.enabled,
             modifier = Modifier.fillMaxWidth()
         )
     }

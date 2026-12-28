@@ -367,11 +367,11 @@ private fun JobSidebarNavItem(
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(
-                horizontal = ToolkitTheme.spacing.mediumSmall,
+                horizontal = ToolkitTheme.spacing.sm,
                 vertical = ToolkitTheme.spacing.small
             ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.mediumSmall)
+        horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.sm)
     ) {
         Box(
             modifier = Modifier
@@ -638,7 +638,7 @@ fun HistoryTab(viewModel: JobViewModel) {
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
                 ) {
                     Row(
-                        modifier = Modifier.padding(ToolkitTheme.spacing.mediumSmall),
+                        modifier = Modifier.padding(ToolkitTheme.spacing.sm),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val icon = when (entry.event) {
@@ -664,7 +664,7 @@ fun HistoryTab(viewModel: JobViewModel) {
                             tint = color,
                             modifier = Modifier.size(ToolkitTheme.dimensions.iconMedium)
                         )
-                        Spacer(modifier = Modifier.width(ToolkitTheme.spacing.mediumSmall))
+                        Spacer(modifier = Modifier.width(ToolkitTheme.spacing.sm))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "${entry.jobName}: ${entry.event}",

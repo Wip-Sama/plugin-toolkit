@@ -27,7 +27,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDragHandle
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
-import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.material3.adaptive.layout.AnimatedPane
 import androidx.compose.material3.adaptive.layout.ListDetailPaneScaffold
 import androidx.compose.material3.adaptive.layout.PaneExpansionAnchor
@@ -100,7 +100,7 @@ fun rememberAdaptivePaneScaffoldDirective(
     availableContentWidth: Dp = Dp.Unspecified,
     minTwoPaneWidth: Dp = 760.dp
 ): PaneScaffoldDirective {
-    val windowAdaptiveInfo = currentWindowAdaptiveInfo()
+    val windowAdaptiveInfo = currentWindowAdaptiveInfoV2()
     val horizontalSpacer = ToolkitTheme.dimensions.workspacePaneGap
     val baseDirective = calculatePaneScaffoldDirective(windowAdaptiveInfo)
     return remember(baseDirective, horizontalSpacer, availableContentWidth, minTwoPaneWidth) {
@@ -122,7 +122,7 @@ fun rememberAdaptivePaneScaffoldDirective(
  */
 @Composable
 fun adaptiveOuterHorizontalPadding(): Dp {
-    val windowSizeClass = currentWindowAdaptiveInfo().windowSizeClass
+    val windowSizeClass = currentWindowAdaptiveInfoV2().windowSizeClass
     val isMediumOrWider = windowSizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND)
     return if (isMediumOrWider) ToolkitTheme.spacing.large else ToolkitTheme.spacing.medium
 }
@@ -134,7 +134,7 @@ fun adaptiveOuterHorizontalPadding(): Dp {
  */
 @Composable
 fun adaptiveWorkspacePadding(): PaddingValues {
-    val windowSizeClass = currentWindowAdaptiveInfo().windowSizeClass
+    val windowSizeClass = currentWindowAdaptiveInfoV2().windowSizeClass
     val isMediumOrWider = windowSizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND)
     return if (isMediumOrWider) {
         PaddingValues(

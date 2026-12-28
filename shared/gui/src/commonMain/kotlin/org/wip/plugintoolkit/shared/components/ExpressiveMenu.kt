@@ -70,7 +70,7 @@ fun <T> ExpressiveMenu(
                             role = Role.Tab
                             selected = isSelected
                         }
-                        .padding(horizontal = ToolkitTheme.spacing.mediumSmall),
+                        .padding(horizontal = ToolkitTheme.spacing.sm),
                     contentAlignment = androidx.compose.ui.Alignment.CenterStart
                 ) {
                     Text(

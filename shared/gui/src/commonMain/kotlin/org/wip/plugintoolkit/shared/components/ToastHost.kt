@@ -123,7 +123,7 @@ fun ToastHost(
                     Box(modifier = Modifier.alpha(0f)) {
                         QueueControl(count = toastQueue.size, onClearAll = {})
                     }
-                    Spacer(Modifier.width(ToolkitTheme.spacing.mediumSmall))
+                    Spacer(Modifier.width(ToolkitTheme.spacing.sm))
                 }
             }
 
@@ -151,7 +151,7 @@ fun ToastHost(
                 exit = fadeOut()
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Spacer(Modifier.width(ToolkitTheme.spacing.mediumSmall))
+                    Spacer(Modifier.width(ToolkitTheme.spacing.sm))
                     QueueControl(
                         count = toastQueue.size,
                         onClearAll = {
@@ -235,7 +235,7 @@ private fun ToastItem(
             }
 
             if (toast.durationMillis != Long.MAX_VALUE) {
-                Spacer(Modifier.height(ToolkitTheme.spacing.mediumSmall))
+                Spacer(Modifier.height(ToolkitTheme.spacing.sm))
                 LinearProgressIndicator(
                     progress = { animatedProgress },
                     modifier = Modifier
@@ -274,7 +274,7 @@ private fun QueueControl(
         border = androidx.compose.foundation.BorderStroke(ToolkitTheme.dimensions.borderUnselected, MaterialTheme.colorScheme.outline.copy(alpha = ToolkitTheme.opacity.borderLow))
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = ToolkitTheme.spacing.mediumSmall, vertical = ToolkitTheme.spacing.small),
+            modifier = Modifier.padding(horizontal = ToolkitTheme.spacing.sm, vertical = ToolkitTheme.spacing.small),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Badge(

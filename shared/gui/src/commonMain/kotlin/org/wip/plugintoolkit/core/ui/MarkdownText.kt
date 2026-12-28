@@ -1,20 +1,24 @@
 package org.wip.plugintoolkit.core.ui
 
-import androidx.compose.foundation.text.ClickableText
 import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import co.touchlab.kermit.Logger
 import org.wip.plugintoolkit.core.theme.ToolkitTheme
 import java.net.URI
@@ -65,30 +69,33 @@ fun MarkdownText(
     color: Color = Color.Unspecified
 ) {
     val uriHandler = LocalUriHandler.current
-    val gray = ToolkitTheme.colors.gray
+    val gray = MaterialTheme.colorScheme.outline
     val buttonBg = ToolkitTheme.opacity.buttonBackground
     val info = ToolkitTheme.colors.info
     val codeFont = ToolkitTheme.codeFontFamily
-    val annotatedString = remember(text, gray, buttonBg, info, codeFont) {
-        parseMarkdown(text, gray, buttonBg, info, codeFont)
+    val annotatedString = remember(text, gray, buttonBg, info, codeFont, uriHandler) {
+        parseMarkdown(
+            text = text,
+            gray = gray,
+            buttonBg = buttonBg,
+            info = info,
+            codeFont = codeFont,
+            onLinkClick = { raw ->
+                val safeUri = sanitizeMarkdownUri(raw)
+                if (safeUri != null) {
+                    runCatching { uriHandler.openUri(safeUri) }
+                        .onFailure { err -> Logger.w(err) { "MarkdownText: Failed to open URI '$safeUri'" } }
+                } else {
+                    Logger.w { "MarkdownText: Blocked unsafe URI on click" }
+                }
+            }
+        )
     }
 
-    ClickableText(
+    Text(
         text = annotatedString,
         modifier = modifier,
-        style = style.copy(color = if (color == Color.Unspecified) style.color else color),
-        onClick = { offset ->
-            annotatedString.getStringAnnotations(tag = URL_ANNOTATION_TAG, start = offset, end = offset)
-                .firstOrNull()?.let { annotation ->
-                    val safeUri = sanitizeMarkdownUri(annotation.item)
-                    if (safeUri != null) {
-                        runCatching { uriHandler.openUri(safeUri) }
-                            .onFailure { err -> Logger.w(err) { "MarkdownText: Failed to open URI '$safeUri'" } }
-                    } else {
-                        Logger.w { "MarkdownText: Blocked unsafe URI on click" }
-                    }
-                }
-        }
+        style = style.copy(color = if (color == Color.Unspecified) style.color else color)
     )
 }
 
@@ -98,7 +105,8 @@ internal fun parseMarkdown(
     buttonBg: Float,
     info: Color,
     codeFont: FontFamily,
-    depth: Int = 0
+    depth: Int = 0,
+    onLinkClick: ((String) -> Unit)? = null
 ): AnnotatedString {
     if (depth >= MAX_MARKDOWN_RECURSION_DEPTH) {
         return AnnotatedString(text)
@@ -117,7 +125,7 @@ internal fun parseMarkdown(
                     val end = findClosing(text, i + 2, "**")
                     if (end != -1) {
                         val start = length
-                        append(parseMarkdown(text.substring(i + 2, end), gray, buttonBg, info, codeFont, depth + 1))
+                        append(parseMarkdown(text.substring(i + 2, end), gray, buttonBg, info, codeFont, depth + 1, onLinkClick))
                         addStyle(SpanStyle(fontWeight = FontWeight.Bold), start, length)
                         i = end + 2
                     } else {
@@ -130,7 +138,7 @@ internal fun parseMarkdown(
                     val end = findClosing(text, i + 1, "_")
                     if (end != -1) {
                         val start = length
-                        append(parseMarkdown(text.substring(i + 1, end), gray, buttonBg, info, codeFont, depth + 1))
+                        append(parseMarkdown(text.substring(i + 1, end), gray, buttonBg, info, codeFont, depth + 1, onLinkClick))
                         addStyle(SpanStyle(fontStyle = FontStyle.Italic), start, length)
                         i = end + 1
                     } else {
@@ -143,7 +151,7 @@ internal fun parseMarkdown(
                     val end = findClosing(text, i + 2, "~~")
                     if (end != -1) {
                         val start = length
-                        append(parseMarkdown(text.substring(i + 2, end), gray, buttonBg, info, codeFont, depth + 1))
+                        append(parseMarkdown(text.substring(i + 2, end), gray, buttonBg, info, codeFont, depth + 1, onLinkClick))
                         addStyle(SpanStyle(textDecoration = TextDecoration.LineThrough), start, length)
                         i = end + 2
                     } else {
@@ -179,16 +187,25 @@ internal fun parseMarkdown(
                             val rawUrl = text.substring(linkEnd + 2, urlEnd)
                             val safeUrl = sanitizeMarkdownUri(rawUrl)
                             val start = length
-                            append(parseMarkdown(linkText, gray, buttonBg, info, codeFont, depth + 1))
+                            val linkContent = parseMarkdown(linkText, gray, buttonBg, info, codeFont, depth + 1, onLinkClick)
                             if (safeUrl != null) {
-                                addStyle(
-                                    SpanStyle(
-                                        color = info,
-                                        textDecoration = TextDecoration.Underline
-                                    ), start, length
-                                )
+                                withLink(
+                                    LinkAnnotation.Clickable(
+                                        tag = safeUrl,
+                                        styles = TextLinkStyles(
+                                            style = SpanStyle(
+                                                color = info,
+                                                textDecoration = TextDecoration.Underline
+                                            )
+                                        ),
+                                        linkInteractionListener = { onLinkClick?.invoke(safeUrl) }
+                                    )
+                                ) {
+                                    append(linkContent)
+                                }
                                 addStringAnnotation(URL_ANNOTATION_TAG, safeUrl, start, length)
                             } else {
+                                append(linkContent)
                                 Logger.w { "MarkdownText: Stripped link annotation for disallowed URI scheme" }
                             }
                             i = urlEnd + 1

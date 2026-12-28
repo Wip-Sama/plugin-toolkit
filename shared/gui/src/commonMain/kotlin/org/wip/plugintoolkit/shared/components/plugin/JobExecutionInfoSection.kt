@@ -499,7 +499,7 @@ private fun CapabilityBreakdownCard(
             Spacer(modifier = Modifier.height(ToolkitTheme.spacing.small))
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.smallMedium),
+                horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.sm),
                 verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.extraSmall)
             ) {
                 if (peakMemory != null) {
@@ -681,7 +681,7 @@ internal fun MetricTile(
         modifier = modifier
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = ToolkitTheme.spacing.smallMedium, vertical = ToolkitTheme.spacing.small),
+            modifier = Modifier.padding(horizontal = ToolkitTheme.spacing.sm, vertical = ToolkitTheme.spacing.small),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(

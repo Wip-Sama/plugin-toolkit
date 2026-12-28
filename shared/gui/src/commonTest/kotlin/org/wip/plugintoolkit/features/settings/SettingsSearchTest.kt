@@ -117,14 +117,14 @@ class SettingsSearchTest {
         val registry = SettingsRegistry(emptyList())
         val viewModel = SettingsSearchViewModel(registry)
 
-        // Search for "Pan" - should match FLOW_PAN_CANVAS shortcut
-        viewModel.searchQuery = "Pan"
+        // Search for "Undo" - should match FLOW_UNDO shortcut
+        viewModel.searchQuery = "Undo"
         val results = viewModel.getBroadSearchResults(emptyList(), emptyMap())
         val items = results.values.flatten()
-        assertTrue(items.any { it.id == "shortcut.flow.board.pan" })
+        assertTrue(items.any { it.id == "shortcut.flow.board.undo" })
 
-        // Search for "Drag" - matches gestures
-        viewModel.searchQuery = "Drag"
+        // Search for "Escape" - matches discrete keyboard shortcut
+        viewModel.searchQuery = "Escape"
         val results2 = viewModel.getBroadSearchResults(emptyList(), emptyMap())
         val items2 = results2.values.flatten()
         assertTrue(items2.isNotEmpty())
@@ -157,20 +157,20 @@ class SettingsSearchTest {
     fun testShortcutSearchUsesProvidedResolvedStringsWithoutBlocking() {
         val registry = SettingsRegistry(emptyList())
         val viewModel = SettingsSearchViewModel(registry)
-        val panAction = viewModel.shortcutActions.first { it.id == "flow.board.pan" }
+        val undoAction = viewModel.shortcutActions.first { it.id == "flow.board.undo" }
         val resolvedShortcuts = mapOf(
-            panAction.title to "Custom Localized Pan Label",
-            panAction.description to "Move viewport smoothly"
+            undoAction.title to "Custom Localized Undo Label",
+            undoAction.description to "Revert last canvas change"
         )
 
-        viewModel.searchQuery = "Localized Pan"
+        viewModel.searchQuery = "Localized Undo"
         val results = viewModel.getBroadSearchResults(
             definitions = emptyList(),
             resolvedStrings = emptyMap(),
             resolvedShortcutStrings = resolvedShortcuts
         )
         val items = results.values.flatten()
-        assertTrue(items.any { it.id == "shortcut.flow.board.pan" })
+        assertTrue(items.any { it.id == "shortcut.flow.board.undo" })
         assertTrue(
             viewModel.hasLocalMatches(
                 currentKey = SettingNavKey.Shortcuts,

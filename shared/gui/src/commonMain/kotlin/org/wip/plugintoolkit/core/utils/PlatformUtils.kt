@@ -2,6 +2,7 @@ package org.wip.plugintoolkit.core.utils
 
 import androidx.compose.ui.graphics.Color
 
+@Suppress("EXPECT_ACTUAL_CLASSIFIERS_ARE_IN_BETA_WARNING")
 expect object PlatformUtils {
     val isWindows: Boolean
     val isLinux: Boolean
@@ -33,6 +34,7 @@ expect object PlatformUtils {
     fun zipEntries(entries: Map<String, String>): ByteArray
     fun unzipEntries(bytes: ByteArray): Map<String, String>
     fun clipEntryOf(text: String): androidx.compose.ui.platform.ClipEntry
+    suspend fun readClipboardText(clipboard: androidx.compose.ui.platform.Clipboard): String?
     fun calculateFileChecksum(path: String, algorithm: String = "SHA-256"): String?
     fun openFolder(path: String)
     fun horizontalResizePointerIcon(): androidx.compose.ui.input.pointer.PointerIcon

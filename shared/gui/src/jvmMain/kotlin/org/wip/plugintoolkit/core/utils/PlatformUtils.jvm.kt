@@ -1,6 +1,8 @@
 package org.wip.plugintoolkit.core.utils
 
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.Clipboard
 import co.touchlab.kermit.Logger
 import com.sun.jna.Pointer
 import com.sun.jna.platform.win32.Advapi32Util.registryGetIntValue
@@ -23,6 +25,8 @@ import plugintoolkit.composeapp.generated.resources.Res
 import plugintoolkit.composeapp.generated.resources.dialog_select_folder
 import plugintoolkit.composeapp.generated.resources.dialog_select_plugin
 import java.awt.Desktop
+import java.awt.datatransfer.DataFlavor
+import java.awt.datatransfer.Transferable
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -30,6 +34,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
+@Suppress("EXPECT_ACTUAL_CLASSIFIERS_ARE_IN_BETA_WARNING")
 actual object PlatformUtils {
     actual val isWindows: Boolean = FileUtils.isWindows
     actual val isLinux: Boolean = FileUtils.isLinux
@@ -566,7 +571,7 @@ actual object PlatformUtils {
         return try {
             val file = FileKit.openFileSaver(
                 suggestedName = baseName,
-                extension = extension
+                defaultExtension = extension
             )
             if (file != null) {
                 val pathStr = file.toKotlinxIoPath().toString()
@@ -622,6 +627,15 @@ actual object PlatformUtils {
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
     actual fun clipEntryOf(text: String): androidx.compose.ui.platform.ClipEntry {
         return androidx.compose.ui.platform.ClipEntry(java.awt.datatransfer.StringSelection(text))
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    actual suspend fun readClipboardText(clipboard: Clipboard): String? {
+        val transferable = clipboard.getClipEntry()?.nativeClipEntry as? Transferable ?: return null
+        if (!transferable.isDataFlavorSupported(DataFlavor.stringFlavor)) return null
+        return runCatching {
+            transferable.getTransferData(DataFlavor.stringFlavor) as? String
+        }.getOrNull()
     }
 
     actual fun calculateFileChecksum(path: String, algorithm: String): String? =

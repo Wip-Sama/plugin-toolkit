@@ -38,7 +38,7 @@ fun JobBadge(
                 modifier = Modifier
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.primary)
-                    .padding(horizontal = ToolkitTheme.spacing.badgeHorizontal, vertical = ToolkitTheme.spacing.badgeVertical),
+                    .padding(horizontal = ToolkitTheme.spacing.xs, vertical = ToolkitTheme.spacing.xxs),
                 contentAlignment = Alignment.Center
             ) {
                 Text(

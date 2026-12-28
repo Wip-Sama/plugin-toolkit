@@ -417,7 +417,7 @@ class PluginRepoViewModel(
 
     private fun pickInstallLocation(onDismiss: () -> Unit = {}, onSelected: (String) -> Unit) {
         val defaultPath = settingsRepository.getSettingsDir() + "/" + appConfig.PLUGINS_DIR_NAME
-        val savedFolders = settingsRepository.loadSettings().extensions.pluginFolders
+        val savedFolders = settingsRepository.settings.value.extensions.pluginFolders
         val allFolders = (listOf(defaultPath) + savedFolders).distinct()
 
         if (allFolders.size == 1) {

@@ -150,12 +150,10 @@ fun InteractiveToolsScreen(
         }
     }
 
-    val loadedPlugins = remember(tools) {
-        org.wip.plugintoolkit.features.plugin.logic.PluginLoader.getPlugins()
-    }
     val pluginsWithTools = remember(tools) {
         tools.map { it.plugin }.distinctBy { it.getManifest().getOrNull()?.plugin?.id }
     }
+    val loadedPlugins = pluginsWithTools
 
     var selectedPluginId by remember {
         mutableStateOf(
@@ -358,7 +356,7 @@ fun InteractiveToolsScreen(
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = currentTool.capability.description ?: stringResource(Res.string.interactive_tools_hint),
+                                        text = currentTool.capability.description.ifBlank { stringResource(Res.string.interactive_tools_hint) },
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -494,7 +492,7 @@ internal fun InteractiveFloatingBottomBar(
         transitionSpec = { if (targetState) spatialSpringDp else spatialSpringDpNoBouncy },
         label = "verticalPadding"
     ) { hovered ->
-        if (hovered) ToolkitTheme.spacing.smallMedium else ToolkitTheme.spacing.extraSmall
+        if (hovered) ToolkitTheme.spacing.sm else ToolkitTheme.spacing.extraSmall
     }
     val handleBottomPadding by transition.animateDp(
         transitionSpec = { if (targetState) spatialSpringDp else spatialSpringDpNoBouncy },
@@ -722,7 +720,7 @@ internal fun InteractiveFloatingBottomBar(
                         Row(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Spacer(Modifier.width(ToolkitTheme.spacing.mediumSmall))
+                            Spacer(Modifier.width(ToolkitTheme.spacing.sm))
 
                             VerticalDivider(
                                 modifier = Modifier
@@ -731,12 +729,12 @@ internal fun InteractiveFloatingBottomBar(
                                 color = MaterialTheme.colorScheme.outlineVariant
                             )
 
-                            Spacer(Modifier.width(ToolkitTheme.spacing.smallMedium))
+                            Spacer(Modifier.width(ToolkitTheme.spacing.sm))
 
                             FilledTonalButton(
                                 onClick = onRestart,
                                 contentPadding = PaddingValues(
-                                    horizontal = ToolkitTheme.spacing.mediumSmall,
+                                    horizontal = ToolkitTheme.spacing.sm,
                                     vertical = 0.dp
                                 ),
                                 modifier = Modifier.height(ToolkitTheme.dimensions.standardButtonHeight)
@@ -753,7 +751,7 @@ internal fun InteractiveFloatingBottomBar(
                                 )
                             }
 
-                            Spacer(Modifier.width(ToolkitTheme.spacing.smallMedium))
+                            Spacer(Modifier.width(ToolkitTheme.spacing.sm))
 
                             IconButton(
                                 onClick = onClose,

@@ -134,11 +134,16 @@ fun PluginContent(
         val providedSettings = remember(pluginId, pluginSettingsState) {
             val store = if (pluginId != null) pluginSettingsState[pluginId] ?: pluginManager.loadPluginSettings(pluginId) else null
             val manifest = viewModel.selectedPlugin?.getManifest()?.getOrNull()
-            val manifestDefaults = (manifest?.settings?.mapValues { (_, meta) ->
-                meta.defaultValue ?: if (meta.type is DataType.Primitive && (meta.type as DataType.Primitive).primitiveType == PrimitiveType.BOOLEAN) {
-                    JsonPrimitive(false)
-                } else null
-            }?.filterValues { it != null } ?: emptyMap()) as Map<String, kotlinx.serialization.json.JsonElement>
+            val manifestDefaults = buildMap<String, kotlinx.serialization.json.JsonElement> {
+                manifest?.settings?.forEach { (key, meta) ->
+                    val value = meta.defaultValue ?: if (meta.type is DataType.Primitive && (meta.type as DataType.Primitive).primitiveType == PrimitiveType.BOOLEAN) {
+                        JsonPrimitive(false)
+                    } else null
+                    if (value != null) {
+                        put(key, value)
+                    }
+                }
+            }
             manifestDefaults + (store?.settings ?: emptyMap()) + (store?.globalParams ?: emptyMap())
         }
 
@@ -255,7 +260,7 @@ fun PluginHeader(manifest: PluginManifest) {
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Spacer(modifier = Modifier.height(ToolkitTheme.spacing.mediumSmall))
+        Spacer(modifier = Modifier.height(ToolkitTheme.spacing.sm))
         Row(horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.small)) {
             Badge { Text(stringResource(Res.string.plugin_id_format, manifest.plugin.id)) }
             Badge(containerColor = MaterialTheme.colorScheme.secondaryContainer) {
@@ -491,9 +496,7 @@ fun CapabilityTester(
                     if (onNavigateToPluginSetting != null) {
                         Modifier.lockedClickInterceptor(
                             isLocked = requirementError != null,
-                            pluginId = pluginId,
-                            targetSettingKey = targetSetting,
-                            onNavigateToPluginSetting = onNavigateToPluginSetting
+                            onLockedClick = { onNavigateToPluginSetting(pluginId, targetSetting) }
                         )
                     } else {
                         Modifier.lockedClickInterceptor(
@@ -511,7 +514,7 @@ fun CapabilityTester(
                     strokeWidth = ToolkitTheme.dimensions.circularProgressStrokeWidth,
                     color = MaterialTheme.colorScheme.onPrimary
                 )
-                Spacer(modifier = Modifier.width(ToolkitTheme.spacing.mediumSmall))
+                Spacer(modifier = Modifier.width(ToolkitTheme.spacing.sm))
                 Text(
                     text = stringResource(Res.string.plugin_execute_capability_running, activeJobs.size),
                     maxLines = 1,
@@ -543,9 +546,7 @@ fun CapabilityTester(
                     if (onNavigateToPluginSetting != null) {
                         Modifier.lockedClickInterceptor(
                             isLocked = true,
-                            pluginId = pluginId,
-                            targetSettingKey = targetSetting,
-                            onNavigateToPluginSetting = onNavigateToPluginSetting
+                            onLockedClick = { onNavigateToPluginSetting(pluginId, targetSetting) }
                         )
                     } else {
                         Modifier.lockedClickInterceptor(

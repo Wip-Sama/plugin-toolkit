@@ -5,13 +5,14 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import org.wip.plugintoolkit.api.Capability
 import org.wip.plugintoolkit.api.CapabilityContext
 import org.wip.plugintoolkit.api.PluginEntry
 import org.wip.plugintoolkit.core.notification.NotificationService
-import org.wip.plugintoolkit.features.plugin.logic.PluginLoader
 import org.wip.plugintoolkit.features.plugin.logic.PluginManager
 import org.wip.plugintoolkit.features.plugin.sdui.PlatformUiHostBridge
 import org.wip.plugintoolkit.features.plugin.sdui.PluginUiHostBridge
@@ -36,7 +37,8 @@ class InteractiveToolsViewModel(
     private val pluginManager: PluginManager,
     private val uiSessionManager: PluginUiSessionManager?,
     private val notificationService: NotificationService? = null,
-    private val hostBridge: PluginUiHostBridge = PlatformUiHostBridge
+    private val hostBridge: PluginUiHostBridge = PlatformUiHostBridge,
+    private val loadedPluginCatalog: LoadedPluginCatalog = DefaultLoadedPluginCatalog
 ) : ViewModel() {
 
     private val _interactiveTools = MutableStateFlow<List<InteractiveToolItem>>(emptyList())
@@ -56,6 +58,9 @@ class InteractiveToolsViewModel(
             uiSessionManager.hostBridge = hostBridge
         }
         refreshInteractiveTools()
+        pluginManager.loadedPlugins
+            .onEach { refreshInteractiveTools() }
+            .launchIn(viewModelScope)
         uiSessionManager?.let { manager ->
             viewModelScope.launch {
                 manager.navigationRequests.collect { request ->
@@ -92,7 +97,7 @@ class InteractiveToolsViewModel(
      * Refreshes the list of available interactive tools across all loaded plugins.
      */
     fun refreshInteractiveTools() {
-        val plugins = PluginLoader.getPlugins()
+        val plugins = loadedPluginCatalog.getLoadedPlugins()
         val tools = mutableListOf<InteractiveToolItem>()
         for (plugin in plugins) {
             val manifest = plugin.getManifest().getOrNull() ?: continue

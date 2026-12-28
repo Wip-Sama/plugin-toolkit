@@ -65,9 +65,8 @@ import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import kotlin.time.Clock
@@ -87,8 +86,6 @@ import org.wip.plugintoolkit.features.job.model.JobProgress
 import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
 import org.wip.plugintoolkit.features.job.ui.StatusBadge
-import org.wip.plugintoolkit.features.shortcuts.model.ShortcutActionId
-import org.wip.plugintoolkit.features.shortcuts.ui.LocalShortcutManager
 import plugintoolkit.composeapp.generated.resources.Res
 import plugintoolkit.composeapp.generated.resources.action_clear
 import plugintoolkit.composeapp.generated.resources.action_collapse_terminal
@@ -799,8 +796,7 @@ internal fun JobResultActionsRow(
 ) {
     val coroutineScope = rememberCoroutineScope()
     val notificationService: NotificationService = koinInject()
-    val clipboardManager = LocalClipboardManager.current
-    val shortcutManager = LocalShortcutManager.current
+    val clipboard = LocalClipboard.current
 
     Row(
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -834,8 +830,10 @@ internal fun JobResultActionsRow(
                 val copySuccessMsg = stringResource(Res.string.job_copy_logs_success_toast)
                 TextButton(
                     onClick = {
-                        clipboardManager.setText(AnnotatedString(logs.joinToString("\n")))
-                        notificationService.toast(copySuccessMsg)
+                        coroutineScope.launch {
+                            clipboard.setClipEntry(PlatformUtils.clipEntryOf(logs.joinToString("\n")))
+                            notificationService.toast(copySuccessMsg)
+                        }
                     }
                 ) {
                     Icon(
@@ -938,15 +936,7 @@ internal fun JobResultActionsRow(
                     onClick = { onCancel(isForceCancelPressed) },
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     modifier = Modifier.onPointerEvent(PointerEventType.Press) {
-                        val isForce = shortcutManager?.isActionTriggered(
-                            ShortcutActionId.JOB_FORCE_CANCEL,
-                            it.keyboardModifiers
-                        ) ?: false
-                        val isSkip = shortcutManager?.isActionTriggered(
-                            ShortcutActionId.SKIP_CONFIRMATION,
-                            it.keyboardModifiers
-                        ) ?: false
-                        isForceCancelPressed = isForce || isSkip || (shortcutManager == null && it.keyboardModifiers.isShiftPressed)
+                        isForceCancelPressed = it.keyboardModifiers.isShiftPressed
                     }
                 ) {
                     Icon(

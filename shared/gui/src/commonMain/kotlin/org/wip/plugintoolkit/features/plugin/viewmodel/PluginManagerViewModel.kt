@@ -359,7 +359,7 @@ class PluginManagerViewModel(
 
     fun pickInstallLocation(onSelected: (String) -> Unit) {
         viewModelScope.launch {
-            val savedFolders = settingsRepository.loadSettings().extensions.pluginFolders
+            val savedFolders = settingsRepository.settings.value.extensions.pluginFolders
             val allFolders = (listOf(defaultPluginFolder) + savedFolders).distinct()
 
             if (allFolders.size == 1) {

@@ -6,7 +6,7 @@ import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.automirrored.filled.List
 import org.wip.plugintoolkit.features.settings.model.AppSettings
 import org.wip.plugintoolkit.features.settings.model.LogLevel
 import org.wip.plugintoolkit.features.settings.model.LoggingSettings
@@ -27,7 +27,7 @@ fun SettingsRegistryBuilder.loggingDefinitions(viewModel: SettingsViewModel) {
                 dropdown(
                     LoggingSettings::level,
                     Res.string.setting_log_level,
-                    Icons.Default.List,
+                    Icons.AutoMirrored.Filled.List,
                     options = LogLevel.entries,
                     subtitle = SettingText.Resource(Res.string.setting_log_level_subtitle),
                     labelProvider = { it.name }

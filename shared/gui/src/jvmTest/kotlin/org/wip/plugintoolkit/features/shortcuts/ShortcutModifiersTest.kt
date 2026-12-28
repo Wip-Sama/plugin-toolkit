@@ -6,15 +6,12 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerInputChange
+import org.wip.plugintoolkit.core.utils.FileUtils
 import org.wip.plugintoolkit.features.shortcuts.logic.ShortcutManager
 import org.wip.plugintoolkit.features.shortcuts.model.ShortcutActionId
-import org.wip.plugintoolkit.features.shortcuts.model.ShortcutGesture
 import org.wip.plugintoolkit.features.shortcuts.ui.eatPointerEvent
 import org.wip.plugintoolkit.features.shortcuts.ui.matchesKey
-import org.wip.plugintoolkit.features.shortcuts.ui.matchesPointerEvent
 import org.wip.plugintoolkit.features.shortcuts.ui.onShortcutKey
-import org.wip.plugintoolkit.features.shortcuts.ui.onShortcutPointer
-import org.wip.plugintoolkit.features.shortcuts.ui.shortcutDrag
 import org.wip.plugintoolkit.features.shortcuts.ui.shortcutHandler
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -28,7 +25,6 @@ class ShortcutModifiersTest {
     fun testKeyMatchingWithShortcutManager() {
         val manager = ShortcutManager()
 
-        // FLOW_UNDO default is Ctrl + Z
         assertTrue(
             matchesKey(
                 shortcutManager = manager,
@@ -40,8 +36,6 @@ class ShortcutModifiersTest {
                 isMeta = false
             )
         )
-
-        // Without Ctrl, FLOW_UNDO should not match
         assertFalse(
             matchesKey(
                 shortcutManager = manager,
@@ -54,7 +48,6 @@ class ShortcutModifiersTest {
             )
         )
 
-        // FLOW_PAINT_TOOL matches P or B without Ctrl
         assertTrue(
             matchesKey(
                 shortcutManager = manager,
@@ -92,7 +85,6 @@ class ShortcutModifiersTest {
 
     @Test
     fun testKeyMatchingCatalogFallbackWhenManagerIsNull() {
-        // When manager is null, it should fall back to DefaultShortcutCatalog
         assertTrue(
             matchesKey(
                 shortcutManager = null,
@@ -129,7 +121,7 @@ class ShortcutModifiersTest {
     }
 
     @Test
-    fun testPointerEventMatchingAndEating() {
+    fun testEatPointerEventUpdatesTelemetry() {
         val manager = ShortcutManager()
         val change = PointerInputChange(
             id = PointerId(1),
@@ -144,26 +136,15 @@ class ShortcutModifiersTest {
         )
         val event = PointerEvent(listOf(change))
 
-        // Left drag does not match FLOW_PAN_CANVAS (which requires Right or Middle drag)
-        assertFalse(
-            matchesPointerEvent(
-                shortcutManager = manager,
-                actionId = ShortcutActionId.FLOW_PAN_CANVAS,
-                event = event,
-                gesture = ShortcutGesture.Drag
-            )
-        )
-
-        // Test eating event updates live telemetry on manager
         eatPointerEvent(
             shortcutManager = manager,
             event = event,
-            actionId = ShortcutActionId.FLOW_PAN_CANVAS
+            actionId = ShortcutActionId.FLOW_DELETE_SELECTED
         )
 
         val eaten = manager.lastEatenEvent.value
         assertNotNull(eaten)
-        assertEquals(ShortcutActionId.FLOW_PAN_CANVAS, eaten.actionId)
+        assertEquals(ShortcutActionId.FLOW_DELETE_SELECTED, eaten.actionId)
         assertTrue(change.isConsumed)
     }
 
@@ -171,69 +152,48 @@ class ShortcutModifiersTest {
     fun testModifierChainingDoesNotThrow() {
         val manager = ShortcutManager()
         var triggeredAction = false
-        var draggedDelta = Offset.Zero
 
         val modifier = Modifier
             .shortcutHandler(manager) {
                 onKey(ShortcutActionId.FLOW_UNDO) {
                     triggeredAction = true
                 }
-                onPointer(ShortcutActionId.SKIP_CONFIRMATION, ShortcutGesture.Click) {
-                    triggeredAction = true
-                }
-                onDrag(ShortcutActionId.FLOW_PAN_CANVAS) { delta ->
-                    draggedDelta = delta
-                }
                 onRawKey { false }
             }
-            .shortcutDrag(
-                shortcutManager = manager,
-                actionId = ShortcutActionId.FLOW_PAN_CANVAS,
-                onDrag = { delta -> draggedDelta = delta }
-            )
             .onShortcutKey(manager, ShortcutActionId.FLOW_REDO) {
-                triggeredAction = true
-            }
-            .onShortcutPointer(manager, ShortcutActionId.SKIP_CONFIRMATION) {
                 triggeredAction = true
             }
 
         assertNotNull(modifier)
         assertFalse(triggeredAction)
-        assertEquals(Offset.Zero, draggedDelta)
     }
 
     @Test
     fun testCopyPasteEscapeMatching() {
         val manager = ShortcutManager()
 
-        // Copy default is Primary + C
         assertTrue(
             matchesKey(
                 shortcutManager = manager,
                 actionId = ShortcutActionId.FLOW_COPY,
                 key = Key.C,
-                isCtrl = !org.wip.plugintoolkit.core.utils.FileUtils.isMac,
+                isCtrl = !FileUtils.isMac,
                 isShift = false,
                 isAlt = false,
-                isMeta = org.wip.plugintoolkit.core.utils.FileUtils.isMac
+                isMeta = FileUtils.isMac
             )
         )
-
-        // Paste default is Primary + V
         assertTrue(
             matchesKey(
                 shortcutManager = manager,
                 actionId = ShortcutActionId.FLOW_PASTE,
                 key = Key.V,
-                isCtrl = !org.wip.plugintoolkit.core.utils.FileUtils.isMac,
+                isCtrl = !FileUtils.isMac,
                 isShift = false,
                 isAlt = false,
-                isMeta = org.wip.plugintoolkit.core.utils.FileUtils.isMac
+                isMeta = FileUtils.isMac
             )
         )
-
-        // Escape default is Escape without modifiers
         assertTrue(
             matchesKey(
                 shortcutManager = manager,

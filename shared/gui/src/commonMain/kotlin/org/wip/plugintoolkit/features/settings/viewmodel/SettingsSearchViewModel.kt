@@ -2,8 +2,6 @@ package org.wip.plugintoolkit.features.settings.viewmodel
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Keyboard
-import androidx.compose.material.icons.filled.Mouse
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -16,11 +14,10 @@ import org.wip.plugintoolkit.features.settings.utils.SettingText
 import org.wip.plugintoolkit.features.settings.utils.SettingsRegistry
 import org.wip.plugintoolkit.features.shortcuts.logic.DefaultShortcutCatalog
 import org.wip.plugintoolkit.features.shortcuts.model.ShortcutAction
-import org.wip.plugintoolkit.features.shortcuts.model.ShortcutInputMode
 
 class SettingsSearchViewModel(
     val registry: SettingsRegistry,
-    val shortcutActions: List<ShortcutAction> = DefaultShortcutCatalog.actions
+    val shortcutActions: List<ShortcutAction> = DefaultShortcutCatalog.keyboardActions
 ) : ViewModel() {
 
     val allDefinitions = registry.definitions
@@ -116,11 +113,7 @@ class SettingsSearchViewModel(
                 val triggerStr = action.defaultTriggers.joinToString(" / ") { it.format() }
                 val descStr = resolveShortcutText(action.description, resolvedShortcutStrings)
                 val subtitleStr = if (descStr.isNotBlank()) "$descStr • $triggerStr" else triggerStr
-                val icon = when (action.inputMode) {
-                    ShortcutInputMode.Pointer -> Icons.Default.Mouse
-                    ShortcutInputMode.Keyboard -> Icons.Default.Keyboard
-                    ShortcutInputMode.Hybrid -> Icons.Default.Tune
-                }
+                val icon = Icons.Default.Keyboard
                 val sectionStr = "Shortcuts: ${action.situation.displayLabel}"
                 SettingDefinition.ActionSetting(
                     id = "shortcut.${action.id}",

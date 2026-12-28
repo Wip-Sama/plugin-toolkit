@@ -178,7 +178,7 @@ class SinglePluginHostViewModel(
                     continue
                 }
 
-                val pat = pattern ?: continue
+                val pat = pattern
                 var resolvedPath: String = pat
                 var canEvaluate = true
                 val regex = Regex("\\{([^}]+)\\}")

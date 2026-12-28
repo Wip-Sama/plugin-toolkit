@@ -3,10 +3,10 @@ package org.wip.plugintoolkit.features.settings.definitions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AvTimer
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.PlaylistAddCheck
+import androidx.compose.material.icons.automirrored.filled.PlaylistAddCheck
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.Subject
+import androidx.compose.material.icons.automirrored.filled.Subject
 import org.wip.plugintoolkit.features.settings.model.AppSettings
 import org.wip.plugintoolkit.features.settings.model.JobSettings
 import org.wip.plugintoolkit.features.settings.ui.SettingNavKey
@@ -49,7 +49,7 @@ fun SettingsRegistryBuilder.jobDefinitions() {
                 numeric(
                     JobSettings::maxEndedJobs,
                     Res.string.setting_max_ended_jobs,
-                    Icons.Default.PlaylistAddCheck,
+                    Icons.AutoMirrored.Filled.PlaylistAddCheck,
                     range = 5..100,
                     subtitle = SettingText.Resource(Res.string.setting_max_ended_jobs_subtitle)
                 ) { copy(maxEndedJobs = it) }
@@ -57,7 +57,7 @@ fun SettingsRegistryBuilder.jobDefinitions() {
                 numeric(
                     JobSettings::maxLogLines,
                     Res.string.setting_max_log_lines,
-                    Icons.Default.Subject,
+                    Icons.AutoMirrored.Filled.Subject,
                     range = -1..10000,
                     subtitle = SettingText.Resource(Res.string.setting_max_log_lines_subtitle)
                 ) { copy(maxLogLines = it) }
@@ -65,7 +65,7 @@ fun SettingsRegistryBuilder.jobDefinitions() {
                 numeric(
                     JobSettings::maxLogLineLength,
                     Res.string.setting_max_log_line_length,
-                    Icons.Default.Subject,
+                    Icons.AutoMirrored.Filled.Subject,
                     range = -1..10000,
                     subtitle = SettingText.Resource(Res.string.setting_max_log_line_length_subtitle)
                 ) { copy(maxLogLineLength = it) }

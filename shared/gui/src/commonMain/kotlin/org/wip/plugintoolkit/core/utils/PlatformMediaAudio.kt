@@ -3,6 +3,7 @@ package org.wip.plugintoolkit.core.utils
 /**
  * Multiplatform handle for playing short PCM audio assets inside desktop media controls.
  */
+@Suppress("EXPECT_ACTUAL_CLASSIFIERS_ARE_IN_BETA_WARNING")
 expect class PlatformMediaAudioPlayer() {
     /** Loads encoded audio bytes and returns whether playback is supported on this host. */
     fun load(bytes: ByteArray): Boolean

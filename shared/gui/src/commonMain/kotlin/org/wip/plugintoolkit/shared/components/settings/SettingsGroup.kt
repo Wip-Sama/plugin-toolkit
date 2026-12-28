@@ -130,8 +130,8 @@ private fun SettingsGroupPreview() {
     MaterialTheme {
         Box(modifier = Modifier.padding(ToolkitTheme.spacing.medium)) {
             SettingsGroup(title = stringResource(Res.string.setting_appearance)) {
-                Text(stringResource(Res.string.preview_item_1), modifier = Modifier.padding(ToolkitTheme.spacing.mediumSmall))
-                Text(stringResource(Res.string.preview_item_2), modifier = Modifier.padding(ToolkitTheme.spacing.mediumSmall))
+                Text(stringResource(Res.string.preview_item_1), modifier = Modifier.padding(ToolkitTheme.spacing.sm))
+                Text(stringResource(Res.string.preview_item_2), modifier = Modifier.padding(ToolkitTheme.spacing.sm))
             }
         }
     }

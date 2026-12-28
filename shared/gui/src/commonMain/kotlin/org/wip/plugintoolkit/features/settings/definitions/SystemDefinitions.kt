@@ -2,7 +2,8 @@ package org.wip.plugintoolkit.features.settings.definitions
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Launch
+import androidx.compose.material.icons.automirrored.filled.AltRoute
+import androidx.compose.material.icons.automirrored.filled.Launch
 import androidx.compose.material.icons.filled.Minimize
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
@@ -14,7 +15,6 @@ import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.NearMe
 import androidx.compose.material.icons.filled.Timeline
-import androidx.compose.material.icons.filled.AltRoute
 import androidx.compose.material.icons.filled.RoundedCorner
 import org.jetbrains.compose.resources.stringResource
 import org.wip.plugintoolkit.core.SystemConfig
@@ -55,7 +55,7 @@ fun SettingsRegistryBuilder.systemDefinitions(
                 switch(
                     GeneralSettings::launchAtStartup,
                     Res.string.setting_launch_at_startup,
-                    Icons.Default.Launch,
+                    Icons.AutoMirrored.Filled.Launch,
                     subtitle = if (appConfig.isPortable) {
                         SettingText.Resource(Res.string.setting_launch_at_startup_disabled_portable_subtitle)
                     } else {
@@ -208,7 +208,7 @@ fun SettingsRegistryBuilder.systemDefinitions(
                 dropdown(
                     prop = FlowSettings::defaultOrthogonalStepMode,
                     title = Res.string.flow_orthogonal_step_mode,
-                    icon = Icons.Default.AltRoute,
+                    icon = Icons.AutoMirrored.Filled.AltRoute,
                     options = listOf(
                         OrthogonalStepMode.Auto,
                         OrthogonalStepMode.Middle,
@@ -222,7 +222,6 @@ fun SettingsRegistryBuilder.systemDefinitions(
                             OrthogonalStepMode.Middle -> stringResource(Res.string.flow_orthogonal_step_middle)
                             OrthogonalStepMode.Before -> stringResource(Res.string.flow_orthogonal_step_before)
                             OrthogonalStepMode.After -> stringResource(Res.string.flow_orthogonal_step_after)
-                            else -> it.name
                         }
                     }
                 ) { copy(defaultOrthogonalStepMode = it) }
@@ -230,7 +229,7 @@ fun SettingsRegistryBuilder.systemDefinitions(
                 switch(
                     FlowSettings::defaultOrthogonalPortLead,
                     Res.string.flow_orthogonal_port_lead,
-                    Icons.Default.AltRoute,
+                    Icons.AutoMirrored.Filled.AltRoute,
                     subtitle = SettingText.Resource(Res.string.flow_orthogonal_port_lead_subtitle)
                 ) { copy(defaultOrthogonalPortLead = it) }
             }

@@ -216,8 +216,8 @@ fun RemotePluginCard(
                                 Text(
                                     stringResource(Res.string.plugin_status_installed),
                                     modifier = Modifier.padding(
-                                        horizontal = ToolkitTheme.spacing.badgeHorizontal,
-                                        vertical = ToolkitTheme.spacing.badgeVertical
+                                        horizontal = ToolkitTheme.spacing.xs,
+                                        vertical = ToolkitTheme.spacing.xxs
                                     ),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer
@@ -261,7 +261,7 @@ fun RemotePluginCard(
                             onClick = onInstall,
                             enabled = isCompatible,
                             contentPadding = PaddingValues(
-                                horizontal = ToolkitTheme.spacing.mediumSmall,
+                                horizontal = ToolkitTheme.spacing.sm,
                                 vertical = ToolkitTheme.spacing.small
                             )
                         ) {
@@ -318,7 +318,7 @@ fun RemotePluginCard(
 
 @Composable
 fun InfoRow(label: String, value: String) {
-    Row(modifier = Modifier.padding(vertical = ToolkitTheme.spacing.badgeVertical)) {
+    Row(modifier = Modifier.padding(vertical = ToolkitTheme.spacing.xxs)) {
         Text(
             "$label: ",
             style = MaterialTheme.typography.labelSmall,

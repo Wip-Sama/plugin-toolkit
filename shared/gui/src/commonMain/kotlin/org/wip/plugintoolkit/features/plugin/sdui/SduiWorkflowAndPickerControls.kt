@@ -24,7 +24,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.FirstPage
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.LastPage
+import androidx.compose.material.icons.automirrored.filled.LastPage
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.FilledTonalButton
@@ -696,7 +696,7 @@ internal fun RenderPaginationNode(
                                 .pointerHoverIcon(PointerIcon.Hand)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.LastPage,
+                                imageVector = Icons.AutoMirrored.Filled.LastPage,
                                 contentDescription = lastDesc,
                                 modifier = Modifier.size(ToolkitTheme.dimensions.denseIconSize)
                             )

@@ -96,8 +96,63 @@ fun Modifier.lockedClickInterceptor(
 }
 
 /**
+ * Intercepts pointer presses on locked elements and invokes [onLockedClick] (optionally
+ * presenting an unsaved-changes confirmation dialog first).
+ */
+fun Modifier.lockedClickInterceptor(
+    isLocked: Boolean,
+    hasUnsavedChanges: Boolean = false,
+    onLockedClick: () -> Unit
+): Modifier = composed {
+    if (!isLocked) return@composed this
+
+    var showDialog by remember { mutableStateOf(false) }
+
+    if (showDialog) {
+        AlertDialog(
+            onDismissRequest = { showDialog = false },
+            title = { Text(stringResource(Res.string.dialog_unsaved_changes)) },
+            text = { Text("All the unsaved data will be lost. Are you sure you want to exit?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDialog = false
+                        onLockedClick()
+                    }
+                ) {
+                    Text("Confirm")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDialog = false }) {
+                    Text(stringResource(Res.string.dialog_cancel))
+                }
+            }
+        )
+    }
+
+    this.pointerInput(isLocked, hasUnsavedChanges, onLockedClick) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val change = event.changes.firstOrNull()
+                if (change != null && change.pressed) {
+                    change.consume()
+                    if (hasUnsavedChanges) {
+                        showDialog = true
+                    } else {
+                        onLockedClick()
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
  * Deprecated overload to support legacy code while guiding developers toward type-safe navigation.
  */
+@Suppress("DEPRECATION")
 @Deprecated(
     message = "You're using multiple parameters (pluginId, targetSettingKey). Migrate to targetScreen using Type-Safe @Serializable objects.",
     replaceWith = ReplaceWith(

@@ -60,7 +60,7 @@ fun GlassCard(
 private fun GlassCardPreview() {
     AppTheme(appearance = AppearanceSettings()) {
         Box(modifier = Modifier.padding(ToolkitTheme.spacing.medium)) {
-            GlassCard {
+            ToolkitCard {
                 Text(stringResource(Res.string.preview_glasscard_title), style = ToolkitTheme.typography.bodyLarge)
                 Text(stringResource(Res.string.preview_glasscard_subtitle), style = ToolkitTheme.typography.bodySmall)
             }

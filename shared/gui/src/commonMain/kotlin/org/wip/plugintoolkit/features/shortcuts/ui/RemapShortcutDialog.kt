@@ -30,14 +30,10 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -68,22 +64,16 @@ import org.wip.plugintoolkit.core.theme.ToolkitTheme
 import org.wip.plugintoolkit.features.shortcuts.logic.ShortcutManager
 import org.wip.plugintoolkit.features.shortcuts.model.ShortcutAction
 import org.wip.plugintoolkit.features.shortcuts.model.ShortcutConflict
-import org.wip.plugintoolkit.features.shortcuts.model.ShortcutGesture
-import org.wip.plugintoolkit.features.shortcuts.model.ShortcutInputMode
 import org.wip.plugintoolkit.features.shortcuts.model.ShortcutKey
-import org.wip.plugintoolkit.features.shortcuts.model.ShortcutPointerButton
 import org.wip.plugintoolkit.features.shortcuts.model.ShortcutTrigger
 import org.wip.plugintoolkit.features.shortcuts.utils.KeyMapping
 import plugintoolkit.composeapp.generated.resources.Res
 import plugintoolkit.composeapp.generated.resources.dialog_cancel
 import plugintoolkit.composeapp.generated.resources.shortcuts_add_trigger
-import plugintoolkit.composeapp.generated.resources.shortcuts_button_label
 import plugintoolkit.composeapp.generated.resources.shortcuts_conflict_warning
 import plugintoolkit.composeapp.generated.resources.shortcuts_current_binding
-import plugintoolkit.composeapp.generated.resources.shortcuts_gesture_label
 import plugintoolkit.composeapp.generated.resources.shortcuts_key_label
 import plugintoolkit.composeapp.generated.resources.shortcuts_listening_key
-import plugintoolkit.composeapp.generated.resources.shortcuts_modifiers_label
 import plugintoolkit.composeapp.generated.resources.shortcuts_press_key_prompt
 import plugintoolkit.composeapp.generated.resources.shortcuts_relative_priority
 import plugintoolkit.composeapp.generated.resources.shortcuts_relative_priority_desc
@@ -94,13 +84,10 @@ import plugintoolkit.composeapp.generated.resources.shortcuts_save
 import plugintoolkit.composeapp.generated.resources.shortcuts_trigger_number
 
 /**
- * Versatile dialog for remapping a shortcut action's triggers.
- *
- * Input mode is strictly governed by [ShortcutAction.inputMode]. Pointer controls use
- * Material 3 segmented button groups for mouse buttons, gesture types, and modifiers.
- * Keyboard controls use direct key listening without requiring manual modifier toggles.
+ * Dialog for remapping discrete keyboard shortcut triggers and relative priority.
+ * Pointer gestures are configured via `CanvasControlScheme` settings.
  */
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RemapShortcutDialog(
     action: ShortcutAction,
@@ -207,7 +194,7 @@ fun RemapShortcutDialog(
                                 label = {
                                     Text(
                                         stringResource(Res.string.shortcuts_trigger_number, index + 1) +
-                                                ": " + trig.format()
+                                            ": " + trig.format()
                                     )
                                 },
                                 trailingIcon = if (triggers.size > 1) {
@@ -232,21 +219,7 @@ fun RemapShortcutDialog(
 
                     OutlinedButton(
                         onClick = {
-                            val newTrigger = when (action.inputMode) {
-                                ShortcutInputMode.Pointer -> ShortcutTrigger(
-                                    pointerButton = ShortcutPointerButton.Left,
-                                    gesture = ShortcutGesture.Click
-                                )
-                                ShortcutInputMode.Keyboard -> ShortcutTrigger(
-                                    key = ShortcutKey.A
-                                )
-                                ShortcutInputMode.Hybrid -> ShortcutTrigger(
-                                    key = ShortcutKey.A,
-                                    pointerButton = ShortcutPointerButton.Left,
-                                    gesture = ShortcutGesture.Click
-                                )
-                            }
-                            triggers.add(newTrigger)
+                            triggers.add(ShortcutTrigger(key = ShortcutKey.A))
                             selectedIndex = triggers.size - 1
                             isRecordingKey = false
                         },
@@ -262,162 +235,95 @@ fun RemapShortcutDialog(
                     }
                 }
 
-                // Keyboard Recording Section (for Keyboard or Hybrid actions)
-                if (action.inputMode == ShortcutInputMode.Keyboard || action.inputMode == ShortcutInputMode.Hybrid) {
-                    Column(verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.extraSmall)) {
-                        Text(
-                            text = stringResource(Res.string.shortcuts_key_label),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                // Keyboard Recording Section
+                Column(verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.extraSmall)) {
+                    Text(
+                        text = stringResource(Res.string.shortcuts_key_label),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
 
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRequester(focusRequester)
-                                .focusable()
-                                .onPreviewKeyEvent { event ->
-                                    if (!isRecordingKey) return@onPreviewKeyEvent false
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester)
+                            .focusable()
+                            .onPreviewKeyEvent { event ->
+                                if (!isRecordingKey) return@onPreviewKeyEvent false
 
-                                    if (event.type == KeyEventType.KeyDown) {
-                                        if (firstPressedKey == null) {
-                                            firstPressedKey = event.key
-                                        }
-                                        val composeKey = event.key
-                                        val isBareModifier = composeKey == Key.CtrlLeft || composeKey == Key.CtrlRight ||
-                                                composeKey == Key.ShiftLeft || composeKey == Key.ShiftRight ||
-                                                composeKey == Key.AltLeft || composeKey == Key.AltRight ||
-                                                composeKey == Key.MetaLeft || composeKey == Key.MetaRight
+                                if (event.type == KeyEventType.KeyDown) {
+                                    if (firstPressedKey == null) {
+                                        firstPressedKey = event.key
+                                    }
+                                    val composeKey = event.key
+                                    val isBareModifier = composeKey == Key.CtrlLeft || composeKey == Key.CtrlRight ||
+                                        composeKey == Key.ShiftLeft || composeKey == Key.ShiftRight ||
+                                        composeKey == Key.AltLeft || composeKey == Key.AltRight ||
+                                        composeKey == Key.MetaLeft || composeKey == Key.MetaRight
 
-                                        val mappedKey = if (!isBareModifier) KeyMapping.fromComposeKey(composeKey) else activeTrigger.key
+                                    val mappedKey = if (!isBareModifier) KeyMapping.fromComposeKey(composeKey) else activeTrigger.key
 
-                                        triggers[selectedIndex] = activeTrigger.copy(
-                                            key = mappedKey,
-                                            isCtrl = event.isCtrlPressed || composeKey == Key.CtrlLeft || composeKey == Key.CtrlRight,
-                                            isShift = event.isShiftPressed || composeKey == Key.ShiftLeft || composeKey == Key.ShiftRight,
-                                            isAlt = event.isAltPressed || composeKey == Key.AltLeft || composeKey == Key.AltRight,
-                                            isMeta = event.isMetaPressed || composeKey == Key.MetaLeft || composeKey == Key.MetaRight
-                                        )
+                                    triggers[selectedIndex] = activeTrigger.copy(
+                                        key = mappedKey,
+                                        isCtrl = event.isCtrlPressed || composeKey == Key.CtrlLeft || composeKey == Key.CtrlRight,
+                                        isShift = event.isShiftPressed || composeKey == Key.ShiftLeft || composeKey == Key.ShiftRight,
+                                        isAlt = event.isAltPressed || composeKey == Key.AltLeft || composeKey == Key.AltRight,
+                                        isMeta = event.isMetaPressed || composeKey == Key.MetaLeft || composeKey == Key.MetaRight
+                                    )
+                                    true
+                                } else if (event.type == KeyEventType.KeyUp) {
+                                    if (firstPressedKey != null && (event.key == firstPressedKey || activeTrigger.key != null)) {
+                                        isRecordingKey = false
+                                        firstPressedKey = null
                                         true
-                                    } else if (event.type == KeyEventType.KeyUp) {
-                                        if (firstPressedKey != null && (event.key == firstPressedKey || activeTrigger.key != null)) {
-                                            isRecordingKey = false
-                                            firstPressedKey = null
-                                            true
-                                        } else {
-                                            false
-                                        }
                                     } else {
                                         false
                                     }
+                                } else {
+                                    false
                                 }
-                                .background(
-                                    color = if (isRecordingKey) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    shape = ToolkitTheme.shapes.small
-                                )
-                                .border(
-                                    width = ToolkitTheme.dimensions.borderThin,
-                                    color = if (isRecordingKey) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                                    shape = ToolkitTheme.shapes.small
-                                )
-                                .clickable { isRecordingKey = !isRecordingKey }
-                                .padding(
-                                    horizontal = ToolkitTheme.spacing.medium,
-                                    vertical = ToolkitTheme.spacing.mediumSmall
-                                )
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column {
-                                    Text(
-                                        text = if (isRecordingKey) stringResource(Res.string.shortcuts_listening_key)
-                                        else (activeTrigger.key?.label?.let { "Key: $it" } ?: stringResource(Res.string.shortcuts_press_key_prompt)),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isRecordingKey) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
-                                    )
-                                    Text(
-                                        text = if (isRecordingKey) "Press keys together. Release first key to finish."
-                                        else "Click to record shortcut...",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Icon(
-                                    imageVector = Icons.Default.Keyboard,
-                                    contentDescription = null,
-                                    tint = if (isRecordingKey) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
                             }
-                        }
-                    }
-                }
-
-                // Pointer Controls (Segmented buttons for Mouse Button & Gesture Type)
-                if (action.inputMode == ShortcutInputMode.Pointer || action.inputMode == ShortcutInputMode.Hybrid) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.medium)
+                            .background(
+                                color = if (isRecordingKey) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                shape = ToolkitTheme.shapes.small
+                            )
+                            .border(
+                                width = ToolkitTheme.dimensions.borderThin,
+                                color = if (isRecordingKey) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                shape = ToolkitTheme.shapes.small
+                            )
+                            .clickable { isRecordingKey = !isRecordingKey }
+                            .padding(
+                                horizontal = ToolkitTheme.spacing.medium,
+                                vertical = ToolkitTheme.spacing.sm
+                            )
                     ) {
-                        // Mouse Button Segmented Row
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.extraSmall)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = stringResource(Res.string.shortcuts_button_label),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            PointerButtonSegmentedRow(
-                                selectedButton = activeTrigger.pointerButton,
-                                onButtonSelected = { btn ->
-                                    triggers[selectedIndex] = activeTrigger.copy(pointerButton = btn)
-                                }
-                            )
-                        }
-
-                        // Gesture Type Segmented Row
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.extraSmall)
-                        ) {
-                            Text(
-                                text = stringResource(Res.string.shortcuts_gesture_label),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            GestureSegmentedRow(
-                                selectedGesture = activeTrigger.gesture,
-                                onGestureSelected = { gest ->
-                                    triggers[selectedIndex] = activeTrigger.copy(gesture = gest)
-                                }
-                            )
-                        }
-                    }
-
-                    // Optional Pointer Modifier Segmented Row
-                    Column(verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.extraSmall)) {
-                        Text(
-                            text = stringResource(Res.string.shortcuts_modifiers_label),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        PointerModifierSegmentedRow(
-                            trigger = activeTrigger,
-                            onModifierSelected = { mod ->
-                                triggers[selectedIndex] = when (mod) {
-                                    "None" -> activeTrigger.copy(isCtrl = false, isShift = false, isAlt = false, isMeta = false)
-                                    "Ctrl" -> activeTrigger.copy(isCtrl = true, isShift = false, isAlt = false, isMeta = false)
-                                    "Shift" -> activeTrigger.copy(isCtrl = false, isShift = true, isAlt = false, isMeta = false)
-                                    "Alt" -> activeTrigger.copy(isCtrl = false, isShift = false, isAlt = true, isMeta = false)
-                                    else -> activeTrigger
-                                }
+                            Column {
+                                Text(
+                                    text = if (isRecordingKey) stringResource(Res.string.shortcuts_listening_key)
+                                    else (activeTrigger.key?.label?.let { "Key: $it" } ?: stringResource(Res.string.shortcuts_press_key_prompt)),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isRecordingKey) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = if (isRecordingKey) "Press keys together. Release first key to finish."
+                                    else "Click to record shortcut...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
-                        )
+                            Icon(
+                                imageVector = Icons.Default.Keyboard,
+                                contentDescription = null,
+                                tint = if (isRecordingKey) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
 
@@ -432,7 +338,7 @@ fun RemapShortcutDialog(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
-                        modifier = Modifier.padding(ToolkitTheme.spacing.mediumSmall),
+                        modifier = Modifier.padding(ToolkitTheme.spacing.sm),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -468,7 +374,7 @@ fun RemapShortcutDialog(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
-                                modifier = Modifier.padding(ToolkitTheme.spacing.mediumSmall),
+                                modifier = Modifier.padding(ToolkitTheme.spacing.sm),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.small)
                             ) {
@@ -501,7 +407,7 @@ fun RemapShortcutDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(ToolkitTheme.spacing.mediumSmall),
+                            .padding(ToolkitTheme.spacing.sm),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -568,96 +474,6 @@ fun RemapShortcutDialog(
                     }
                 }
             }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun PointerButtonSegmentedRow(
-    selectedButton: ShortcutPointerButton,
-    onButtonSelected: (ShortcutPointerButton) -> Unit
-) {
-    val buttons = listOf(
-        ShortcutPointerButton.Left,
-        ShortcutPointerButton.Middle,
-        ShortcutPointerButton.Right
-    )
-    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-        buttons.forEachIndexed { index, button ->
-            SegmentedButton(
-                selected = selectedButton == button,
-                onClick = { onButtonSelected(button) },
-                shape = SegmentedButtonDefaults.itemShape(index = index, count = buttons.size),
-                label = {
-                    Text(
-                        text = button.displayName,
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                }
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun GestureSegmentedRow(
-    selectedGesture: ShortcutGesture,
-    onGestureSelected: (ShortcutGesture) -> Unit
-) {
-    val gestures = listOf(
-        ShortcutGesture.Click,
-        ShortcutGesture.DoubleClick,
-        ShortcutGesture.Drag,
-        ShortcutGesture.Wheel
-    )
-    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-        gestures.forEachIndexed { index, gesture ->
-            SegmentedButton(
-                selected = selectedGesture == gesture,
-                onClick = { onGestureSelected(gesture) },
-                shape = SegmentedButtonDefaults.itemShape(index = index, count = gestures.size),
-                label = {
-                    Text(
-                        text = when (gesture) {
-                            ShortcutGesture.DoubleClick -> "DblClick"
-                            else -> gesture.displayName
-                        },
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                }
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun PointerModifierSegmentedRow(
-    trigger: ShortcutTrigger,
-    onModifierSelected: (String) -> Unit
-) {
-    val modifiers = listOf("None", "Ctrl", "Shift", "Alt")
-    val currentSelected = when {
-        trigger.isCtrl -> "Ctrl"
-        trigger.isShift -> "Shift"
-        trigger.isAlt -> "Alt"
-        else -> "None"
-    }
-    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-        modifiers.forEachIndexed { index, mod ->
-            SegmentedButton(
-                selected = currentSelected == mod,
-                onClick = { onModifierSelected(mod) },
-                shape = SegmentedButtonDefaults.itemShape(index = index, count = modifiers.size),
-                label = {
-                    Text(
-                        text = mod,
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                }
-            )
         }
     }
 }
