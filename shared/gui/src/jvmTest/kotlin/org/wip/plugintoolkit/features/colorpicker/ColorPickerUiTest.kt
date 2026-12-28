@@ -17,6 +17,7 @@ import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.pressKey
 import org.junit.Rule
+import org.wip.plugintoolkit.features.colorpicker.logic.ColorPickerHelper
 import org.wip.plugintoolkit.features.colorpicker.model.ColorPickerType
 import org.wip.plugintoolkit.features.colorpicker.model.Colors
 import org.wip.plugintoolkit.features.colorpicker.ui.ColorPicker
@@ -26,6 +27,8 @@ import org.wip.plugintoolkit.features.colorpicker.ui.pickers.CircleColorPicker
 import org.wip.plugintoolkit.features.colorpicker.ui.pickers.ClassicColorPicker
 import org.wip.plugintoolkit.features.colorpicker.ui.pickers.RingColorPicker
 import org.wip.plugintoolkit.features.colorpicker.ui.pickers.SimpleRingColorPicker
+import org.wip.plugintoolkit.features.colorpicker.utils.argb
+import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -809,5 +812,318 @@ class ColorPickerUiTest {
         composeTestRule.onNodeWithTag("color_picker_input_hct_tone").performTextClearance()
         composeTestRule.onNodeWithTag("color_picker_input_hct_tone").performTextInput("60%")
         composeTestRule.waitForIdle()
+    }
+
+    private fun switchFormat(format: String) {
+        composeTestRule.onNodeWithTag("color_picker_format_dropdown").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("color_picker_format_item_$format").performClick()
+        composeTestRule.waitForIdle()
+    }
+
+    @Test
+    fun testClassicBoardDragPreservesHueAndDoesNotSnapAcrossAllFormats() {
+        val formats = listOf("RGB", "HEX", "HSL", "CMYK", "HCT")
+        val initialGreen = Color(0, 255, 0) // Hue = 120°
+
+        formats.forEach { format ->
+            var confirmedColor = Color.Transparent
+            composeTestRule.setContent {
+                ColorPickerDialog(
+                    show = true,
+                    onDismissRequest = {},
+                    initialColor = initialGreen,
+                    initialType = ColorPickerType.Classic(),
+                    onPickedColor = { confirmedColor = it }
+                )
+            }
+            composeTestRule.waitForIdle()
+
+            if (format != "RGB") {
+                switchFormat(format)
+            }
+
+            val canvas = composeTestRule.onNodeWithTag("color_picker_main_canvas")
+            val size = canvas.fetchSemanticsNode().size
+            val targetX = size.width * 0.6f
+            val targetY = size.height * 0.4f
+
+            canvas.performMouseInput {
+                moveTo(Offset(size.width * 0.2f, size.height * 0.2f))
+                press()
+                moveTo(Offset(size.width * 0.8f, size.height * 0.7f))
+                moveTo(Offset(size.width * 0.3f, size.height * 0.5f))
+                moveTo(Offset(targetX, targetY))
+                release()
+            }
+            composeTestRule.waitForIdle()
+
+            composeTestRule.onNodeWithTag("color_picker_select_button").performClick()
+            composeTestRule.waitForIdle()
+
+            val hsv = ColorPickerHelper.colorToHsv(confirmedColor)
+            assertEquals(120f, hsv.hue, 2.5f, "Format $format drifted hue during board drag: $confirmedColor ($hsv)")
+            assertEquals(0.6f, hsv.saturation, 0.06f, "Format $format snapped saturation on release: $confirmedColor ($hsv)")
+            assertEquals(0.6f, hsv.value, 0.06f, "Format $format snapped value on release: $confirmedColor ($hsv)")
+        }
+    }
+
+    @Test
+    fun testClassicBoardCornersGiveFullColorAcrossAllFormats() {
+        val formats = listOf("RGB", "HEX", "HSL", "CMYK", "HCT")
+        // Start with a non-corner tinted red (hue = 0°) so every format has non-corner initial channels
+        val initialTintedRed = Color(200, 100, 100)
+
+        formats.forEach { format ->
+            fun verifyCorner(cornerName: String, targetPoint: (Int, Int) -> Offset, expectedRgb: Triple<Int, Int, Int>) {
+                var confirmedColor = Color.Transparent
+                composeTestRule.setContent {
+                    ColorPickerDialog(
+                        show = true,
+                        onDismissRequest = {},
+                        initialColor = initialTintedRed,
+                        initialType = ColorPickerType.Classic(),
+                        onPickedColor = { confirmedColor = it }
+                    )
+                }
+                composeTestRule.waitForIdle()
+
+                if (format != "RGB") {
+                    switchFormat(format)
+                }
+
+                val canvas = composeTestRule.onNodeWithTag("color_picker_main_canvas")
+                val size = canvas.fetchSemanticsNode().size
+                val target = targetPoint(size.width, size.height)
+
+                canvas.performMouseInput {
+                    moveTo(Offset(size.width * 0.5f, size.height * 0.5f))
+                    press()
+                    moveTo(target)
+                    release()
+                }
+                composeTestRule.waitForIdle()
+
+                composeTestRule.onNodeWithTag("color_picker_select_button").performClick()
+                composeTestRule.waitForIdle()
+
+                val (_, r, g, b) = confirmedColor.argb()
+                assertEquals(expectedRgb.first, r, "Format $format corner $cornerName R mismatch (got $r,$g,$b)")
+                assertEquals(expectedRgb.second, g, "Format $format corner $cornerName G mismatch (got $r,$g,$b)")
+                assertEquals(expectedRgb.third, b, "Format $format corner $cornerName B mismatch (got $r,$g,$b)")
+            }
+
+            verifyCorner("top-right (full red)", { w, _ -> Offset(w.toFloat(), 0f) }, Triple(255, 0, 0))
+            verifyCorner("top-left (pure white)", { _, _ -> Offset(0f, 0f) }, Triple(255, 255, 255))
+            verifyCorner("bottom-left (pure black)", { _, h -> Offset(0f, h.toFloat()) }, Triple(0, 0, 0))
+            verifyCorner("bottom-right (pure black)", { w, h -> Offset(w.toFloat(), h.toFloat()) }, Triple(0, 0, 0))
+        }
+    }
+
+    @Test
+    fun testFormatSwitchingPreservesExactColorWithoutMutation() {
+        val initial = Color(58, 123, 213, 255)
+        var confirmedColor = Color.Transparent
+
+        composeTestRule.setContent {
+            ColorPickerDialog(
+                show = true,
+                onDismissRequest = {},
+                initialColor = initial,
+                initialType = ColorPickerType.Classic(),
+                onPickedColor = { confirmedColor = it }
+            )
+        }
+        composeTestRule.waitForIdle()
+
+        listOf("HEX", "HSL", "CMYK", "HCT", "RGB").forEach { format ->
+            switchFormat(format)
+        }
+
+        composeTestRule.onNodeWithTag("color_picker_select_button").performClick()
+        composeTestRule.waitForIdle()
+
+        val (a, r, g, b) = confirmedColor.argb()
+        assertEquals(255, a)
+        assertEquals(58, r)
+        assertEquals(123, g)
+        assertEquals(213, b)
+    }
+
+    @Test
+    fun testManualChannelInputUpdatesColorAccurately() {
+        var confirmedColor = Color.Transparent
+
+        composeTestRule.setContent {
+            ColorPickerDialog(
+                show = true,
+                onDismissRequest = {},
+                initialColor = Color(100, 150, 200),
+                initialType = ColorPickerType.Classic(),
+                onPickedColor = { confirmedColor = it }
+            )
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("color_picker_input_rgb_r").performTextClearance()
+        composeTestRule.onNodeWithTag("color_picker_input_rgb_r").performTextInput("42")
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("color_picker_select_button").performClick()
+        composeTestRule.waitForIdle()
+
+        val (_, r, g, b) = confirmedColor.argb()
+        assertEquals(42, r)
+        assertEquals(150, g)
+        assertEquals(200, b)
+
+        // Verify HEX manual input updates color accurately
+        var hexConfirmed = Color.Transparent
+        composeTestRule.setContent {
+            ColorPickerDialog(
+                show = true,
+                onDismissRequest = {},
+                initialColor = Color.White,
+                initialType = ColorPickerType.Classic(),
+                onPickedColor = { hexConfirmed = it }
+            )
+        }
+        composeTestRule.waitForIdle()
+        switchFormat("HEX")
+
+        composeTestRule.onNodeWithTag("color_picker_input_hex_code").performTextClearance()
+        composeTestRule.onNodeWithTag("color_picker_input_hex_code").performTextInput("#12AB34")
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("color_picker_select_button").performClick()
+        composeTestRule.waitForIdle()
+
+        val (_, hr, hg, hb) = hexConfirmed.argb()
+        assertEquals(0x12, hr)
+        assertEquals(0xAB, hg)
+        assertEquals(0x34, hb)
+
+        // Verify HSL manual input updates color accurately
+        var hslConfirmed = Color.Transparent
+        composeTestRule.setContent {
+            ColorPickerDialog(
+                show = true,
+                onDismissRequest = {},
+                initialColor = Color.Red,
+                initialType = ColorPickerType.Classic(),
+                onPickedColor = { hslConfirmed = it }
+            )
+        }
+        composeTestRule.waitForIdle()
+        switchFormat("HSL")
+
+        composeTestRule.onNodeWithTag("color_picker_input_hsl_hue").performTextClearance()
+        composeTestRule.onNodeWithTag("color_picker_input_hsl_hue").performTextInput("120")
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("color_picker_select_button").performClick()
+        composeTestRule.waitForIdle()
+
+        val (_, slr, slg, slb) = hslConfirmed.argb()
+        assertEquals(0, slr)
+        assertEquals(255, slg)
+        assertEquals(0, slb)
+
+        // Verify CMYK manual input updates color accurately
+        var cmykConfirmed = Color.Transparent
+        composeTestRule.setContent {
+            ColorPickerDialog(
+                show = true,
+                onDismissRequest = {},
+                initialColor = Color.White,
+                initialType = ColorPickerType.Classic(),
+                onPickedColor = { cmykConfirmed = it }
+            )
+        }
+        composeTestRule.waitForIdle()
+        switchFormat("CMYK")
+
+        composeTestRule.onNodeWithTag("color_picker_input_cmyk_c").performTextClearance()
+        composeTestRule.onNodeWithTag("color_picker_input_cmyk_c").performTextInput("100")
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("color_picker_select_button").performClick()
+        composeTestRule.waitForIdle()
+
+        val (_, cr, cg, cb) = cmykConfirmed.argb()
+        assertEquals(0, cr)
+        assertEquals(255, cg)
+        assertEquals(255, cb)
+
+        // Verify HCT manual input updates color accurately
+        var hctConfirmed = Color.Transparent
+        composeTestRule.setContent {
+            ColorPickerDialog(
+                show = true,
+                onDismissRequest = {},
+                initialColor = Color(0xFF6750A4),
+                initialType = ColorPickerType.Classic(),
+                onPickedColor = { hctConfirmed = it }
+            )
+        }
+        composeTestRule.waitForIdle()
+        switchFormat("HCT")
+
+        composeTestRule.onNodeWithTag("color_picker_input_hct_tone").performTextClearance()
+        composeTestRule.onNodeWithTag("color_picker_input_hct_tone").performTextInput("0")
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("color_picker_select_button").performClick()
+        composeTestRule.waitForIdle()
+
+        val (_, tr, tg, tb) = hctConfirmed.argb()
+        assertEquals(0, tr)
+        assertEquals(0, tg)
+        assertEquals(0, tb)
+    }
+
+    @Test
+    fun testCirclePickerUpdatesHueForClassicMode() {
+        var confirmedColor = Color.Transparent
+        composeTestRule.setContent {
+            ColorPickerDialog(
+                show = true,
+                onDismissRequest = {},
+                initialColor = Color.Red, // hue = 0°
+                initialType = ColorPickerType.Circle(),
+                onPickedColor = { confirmedColor = it }
+            )
+        }
+        composeTestRule.waitForIdle()
+
+        // Click on the left side INSIDE the centered circular wheel (angle = 180° -> cyan)
+        val canvas = composeTestRule.onNodeWithTag("color_picker_main_canvas")
+        val size = canvas.fetchSemanticsNode().size
+        canvas.performMouseInput {
+            click(Offset(size.width * 0.5f - size.height * 0.35f, size.height * 0.5f))
+        }
+        composeTestRule.waitForIdle()
+
+        // Switch to Classic mode and drag to top-right corner (full saturation & value at currentHue)
+        composeTestRule.onNodeWithTag("selected_button_0").performClick()
+        composeTestRule.waitForIdle()
+
+        val classicCanvas = composeTestRule.onNodeWithTag("color_picker_main_canvas")
+        val classicSize = classicCanvas.fetchSemanticsNode().size
+        classicCanvas.performMouseInput {
+            moveTo(Offset(classicSize.width * 0.5f, classicSize.height * 0.5f))
+            press()
+            moveTo(Offset(classicSize.width.toFloat(), 0f))
+            release()
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("color_picker_select_button").performClick()
+        composeTestRule.waitForIdle()
+
+        val hsv = ColorPickerHelper.colorToHsv(confirmedColor)
+        assertTrue(abs(hsv.hue - 180f) < 35f, "Expected hue near cyan (~180°) after Circle pick, got ${hsv.hue}° ($confirmedColor)")
+        assertEquals(1f, hsv.saturation, 0.05f)
+        assertEquals(1f, hsv.value, 0.05f)
     }
 }

@@ -14,6 +14,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,6 +60,7 @@ internal fun RingColorPicker(
     var lightness by remember { mutableStateOf(0f) }
     var darkness by remember { mutableStateOf(0f) }
     var alpha by remember { mutableStateOf(selectedColor.alpha) }
+    val latestOnPickedColor by rememberUpdatedState(onPickedColor)
 
     LaunchedEffect(selectedColor, radius) {
         internalColor = selectedColor
@@ -84,7 +86,7 @@ internal fun RingColorPicker(
             )
             pickerLocation = newPos
             internalColor = newColor
-            onPickedColor(newColor)
+            latestOnPickedColor(newColor)
         }
     }
 

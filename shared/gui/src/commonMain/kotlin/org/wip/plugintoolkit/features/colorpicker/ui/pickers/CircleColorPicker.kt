@@ -14,6 +14,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +51,7 @@ internal fun CircleColorPicker(
     var internalColor by remember { mutableStateOf(selectedColor) }
     var brightness by remember { mutableStateOf(0f) }
     var alpha by remember { mutableStateOf(selectedColor.alpha) }
+    val latestOnPickedColor by rememberUpdatedState(onPickedColor)
     val radialColors = remember(lightCenter) {
         listOf(
             if (lightCenter) Color.White else Color.Black,
@@ -79,7 +81,7 @@ internal fun CircleColorPicker(
             )
             pickerLocation = newPos
             internalColor = newColor
-            onPickedColor(newColor)
+            latestOnPickedColor(newColor)
         }
     }
 

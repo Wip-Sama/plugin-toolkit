@@ -27,6 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -52,6 +53,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -378,7 +380,10 @@ fun ColorPickerDialog(
                         hue = currentHue,
                         showSliders = false,
                         onPickedColor = { newColor ->
-                            onExternalColorSelected(newColor, currentHue)
+                            onExternalColorSelected(
+                                newColor = newColor,
+                                newHue = if (type is ColorPickerType.Classic) currentHue else null
+                            )
                         }
                     )
                 }
@@ -1044,9 +1049,12 @@ private fun ChannelInputBox(
     onValueChanged: (String) -> Unit
 ) {
     val textFieldState = rememberTextFieldState(initialText = value)
+    val latestOnValueChanged by rememberUpdatedState(onValueChanged)
+    var pendingUserEdit by remember { mutableStateOf(false) }
 
     LaunchedEffect(value) {
         if (textFieldState.text.toString() != value) {
+            pendingUserEdit = false
             textFieldState.setTextAndPlaceCursorAtEnd(value)
         }
     }
@@ -1055,8 +1063,9 @@ private fun ChannelInputBox(
         snapshotFlow { textFieldState.text.toString() }
             .distinctUntilChanged()
             .collect { newStr ->
-                if (newStr != value) {
-                    onValueChanged(newStr)
+                if (pendingUserEdit) {
+                    pendingUserEdit = false
+                    latestOnValueChanged(newStr)
                 }
             }
     }
@@ -1077,6 +1086,9 @@ private fun ChannelInputBox(
     ) {
         BasicTextField(
             state = textFieldState,
+            inputTransformation = InputTransformation {
+                pendingUserEdit = true
+            },
             lineLimits = TextFieldLineLimits.SingleLine,
             textStyle = ToolkitTheme.codeSmall.copy(
                 color = MaterialTheme.colorScheme.onSurface,
