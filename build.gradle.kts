@@ -43,7 +43,7 @@ apiValidation {
         .map { it.name }
 }
 
-val minTotalCoveragePercent = 10
+val minTotalCoveragePercent = 50
 val jvmToolchainVersion = 21
 
 subprojects {
@@ -122,8 +122,10 @@ dependencies {
     kover(project(":shared:control"))
     kover(project(":shared:gui"))
     kover(project(":plugin-api"))
+    kover(project(":plugin-ksp"))
     kover(project(":apps:cliApp"))
     kover(project(":apps:desktopApp"))
+    kover(project(":apps:standaloneRunner"))
     kover(project(":plugins:completeExample"))
     kover(project(":plugins:minimalExample"))
     add(minimalExamplePlugin.name, project(":plugins:minimalExample"))

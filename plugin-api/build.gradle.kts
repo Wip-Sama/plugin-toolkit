@@ -104,6 +104,21 @@ val prepareDokkaModuleIncludes = tasks.register<PrepareDokkaIncludesTask>("prepa
     outputDir.set(layout.buildDirectory.dir("generated/dokkaIncludes"))
 }
 
+val minLineCoveragePercent = 70
+
+kover {
+    reports {
+        total {
+            verify {
+                onCheck = true
+                rule("Minimum plugin-api line coverage") {
+                    minBound(minLineCoveragePercent)
+                }
+            }
+        }
+    }
+}
+
 dokka {
     dokkaSourceSets.configureEach {
         includes.from(

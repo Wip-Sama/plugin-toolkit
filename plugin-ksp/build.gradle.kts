@@ -29,6 +29,21 @@ dependencies {
     testImplementation("org.jetbrains.kotlin:kotlin-compiler-embeddable:${libs.versions.kotlin.get()}")
 }
 
+val minLineCoveragePercent = 68
+
+kover {
+    reports {
+        total {
+            verify {
+                onCheck = true
+                rule("Minimum plugin-ksp line coverage") {
+                    minBound(minLineCoveragePercent)
+                }
+            }
+        }
+    }
+}
+
 publishing {
     publications {
         create<MavenPublication>("maven") {

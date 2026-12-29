@@ -127,7 +127,7 @@ jobs:
           if-no-files-found: warn
 
   publish-api:
-    name: Publish Plugin API
+    name: Publish Plugin API & KSP
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -149,7 +149,7 @@ jobs:
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Check If Plugin API Version Already Published
-        id: check_published
+        id: check_api_published
         env:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -169,21 +169,49 @@ jobs:
             exit 1
           fi
 
+      - name: Check If Plugin KSP Version Already Published
+        id: check_ksp_published
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PACKAGE_URL="https://maven.pkg.github.com/${GITHUB_REPOSITORY}/org/wip/plugintoolkit/plugin-ksp/${VERSION}/plugin-ksp-${VERSION}.pom"
+          HTTP_CODE=$(curl -sS -o /dev/null -w "%{http_code}" \
+            -u "${GITHUB_ACTOR}:${GITHUB_TOKEN}" \
+            "${PACKAGE_URL}")
+          if [ "${HTTP_CODE}" = "200" ]; then
+            echo "::notice::org.wip.plugintoolkit:plugin-ksp:${VERSION} already exists in GitHub Packages; skipping publish."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          elif [ "${HTTP_CODE}" = "404" ]; then
+            echo "org.wip.plugintoolkit:plugin-ksp:${VERSION} not found in GitHub Packages (HTTP 404); proceeding with publish."
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Unexpected HTTP ${HTTP_CODE} checking GitHub Packages at ${PACKAGE_URL}; aborting release."
+            exit 1
+          fi
+
       # Aligned with gradle/gradle-daemon-jvm.properties (toolchainVersion=21)
       - name: Set up JDK 21
-        if: steps.check_published.outputs.exists != 'true'
+        if: steps.check_api_published.outputs.exists != 'true' || steps.check_ksp_published.outputs.exists != 'true'
         uses: actions/setup-java@v4
         with:
           java-version: '21'
           distribution: 'temurin'
 
       - name: Setup Gradle
-        if: steps.check_published.outputs.exists != 'true'
+        if: steps.check_api_published.outputs.exists != 'true' || steps.check_ksp_published.outputs.exists != 'true'
         uses: gradle/actions/setup-gradle@v4
 
       - name: Publish Plugin API
-        if: steps.check_published.outputs.exists != 'true'
+        if: steps.check_api_published.outputs.exists != 'true'
         run: ./gradlew :plugin-api:publish -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -Dorg.gradle.java.installations.auto-download=false --console=plain
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish Plugin KSP Processor
+        if: steps.check_ksp_published.outputs.exists != 'true'
+        run: ./gradlew :plugin-ksp:publish -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -Dorg.gradle.java.installations.auto-download=false --console=plain
         env:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

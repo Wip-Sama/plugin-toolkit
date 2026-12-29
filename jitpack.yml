@@ -4,4 +4,4 @@ jdk:
 before_install:
   - chmod +x gradlew
 install:
-  - ./gradlew :plugin-api:publishToMavenLocal -Dmaven.repo.local=$HOME/.m2/repository -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -Dorg.gradle.java.installations.auto-download=false --console=plain
+  - ./gradlew :plugin-api:publishToMavenLocal :plugin-ksp:publishToMavenLocal -Dmaven.repo.local=$HOME/.m2/repository -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -Dorg.gradle.java.installations.auto-download=false --console=plain

@@ -39,3 +39,18 @@ kotlin {
         }
     }
 }
+
+val minLineCoveragePercent = 60
+
+kover {
+    reports {
+        total {
+            verify {
+                onCheck = true
+                rule("Minimum shared:control line coverage") {
+                    minBound(minLineCoveragePercent)
+                }
+            }
+        }
+    }
+}
