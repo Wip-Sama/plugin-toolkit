@@ -27,7 +27,6 @@ import org.wip.plugintoolkit.features.plugin.logic.PluginLifecycleCoordinator
 import org.wip.plugintoolkit.features.plugin.logic.PluginLifecycleManager
 import org.wip.plugintoolkit.features.plugin.logic.PluginManager
 import org.wip.plugintoolkit.features.plugin.logic.PluginRegistry
-import org.wip.plugintoolkit.features.plugin.model.InstalledPlugin
 import org.wip.plugintoolkit.features.repository.logic.RepoManager
 import org.wip.plugintoolkit.features.settings.logic.JvmSettingsPersistence
 import org.wip.plugintoolkit.features.settings.logic.SettingsRepository
@@ -67,6 +66,35 @@ class DevBootstrapTest {
     }
 
     @Test
+    fun testDevBootstrapDisabledByDefaultInReleaseBuilds() {
+        assertFalse(
+            DesktopBuildFlags.ENABLE_DEV_BOOTSTRAP,
+            "DesktopBuildFlags.ENABLE_DEV_BOOTSTRAP must be false in default/release builds"
+        )
+        assertFalse(DevBootstrap.isEnabled())
+
+        val sandbox = Files.createTempDirectory("dev_bootstrap_disabled").toFile()
+        try {
+            val jarA = File(sandbox, "a.jar").apply { writeText("jarA") }
+            val indexFile = File(sandbox, "index.json").apply { writeText("{}") }
+
+            System.setProperty(DevBootstrap.PROP_DEV_PLUGINS, jarA.absolutePath)
+            System.setProperty(DevBootstrap.PROP_DEV_REPO, indexFile.absolutePath)
+
+            assertTrue(
+                DevBootstrap.resolveDevPluginJars(arrayOf("--dev-plugin=${jarA.absolutePath}")).isEmpty(),
+                "resolveDevPluginJars must return emptyList when DevBootstrap is disabled"
+            )
+            assertNull(
+                DevBootstrap.resolveDevRepoPath(arrayOf("--dev-repo=${indexFile.absolutePath}")),
+                "resolveDevRepoPath must return null when DevBootstrap is disabled"
+            )
+        } finally {
+            sandbox.deleteRecursively()
+        }
+    }
+
+    @Test
     fun testResolveCliOptionValuesAndDevPaths() {
         val sandbox = Files.createTempDirectory("dev_bootstrap_paths").toFile()
         try {
@@ -82,20 +110,26 @@ class DevBootstrapTest {
                     jarB.absolutePath,
                     "--dev-plugin=${notJar.absolutePath}",
                     "--dev-plugin=${jarA.absolutePath}"
-                )
+                ),
+                enabled = true
             )
             assertEquals(listOf(jarA.canonicalPath, jarB.canonicalPath), cliJars.map { it.canonicalPath })
 
             System.setProperty(DevBootstrap.PROP_DEV_PLUGINS, "${jarA.absolutePath}${File.pathSeparator}${jarB.absolutePath}")
-            val propJars = DevBootstrap.resolveDevPluginJars(emptyArray())
+            val propJars = DevBootstrap.resolveDevPluginJars(emptyArray(), enabled = true)
             assertEquals(2, propJars.size)
 
             System.setProperty(DevBootstrap.PROP_DEV_REPO, indexFile.absolutePath)
             assertEquals(
                 indexFile.canonicalPath.replace('\\', '/'),
-                DevBootstrap.resolveDevRepoPath(emptyArray())
+                DevBootstrap.resolveDevRepoPath(emptyArray(), enabled = true)
             )
-            assertNull(DevBootstrap.resolveDevRepoPath(arrayOf("--dev-repo=${File(sandbox, "missing.json").absolutePath}")))
+            assertNull(
+                DevBootstrap.resolveDevRepoPath(
+                    arrayOf("--dev-repo=${File(sandbox, "missing.json").absolutePath}"),
+                    enabled = true
+                )
+            )
         } finally {
             sandbox.deleteRecursively()
         }
@@ -141,18 +175,18 @@ class DevBootstrapTest {
                 """.trimIndent()
             )
 
-            val settingsRepo = SettingsRepository(JvmSettingsPersistence(), scope)
+            val settingsRepo = SettingsRepository(JvmSettingsPersistence(portableConfig), scope)
             val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
             val client = HttpClient(MockEngine) { expectSuccess = false; engine { addHandler { respondOk("") } } }
             val repoManager = RepoManager(settingsRepo, client, json, scope, RealFileSystem())
 
-            DevBootstrap.registerDevRepo(indexFile.absolutePath, settingsRepo, repoManager)
+            DevBootstrap.registerDevRepo(indexFile.absolutePath, settingsRepo, repoManager, enabled = true)
             assertEquals(1, repoManager.repositories.value.size)
             assertEquals("Local Dev Examples Repository", repoManager.repositories.value.first().name)
             assertEquals(1, repoManager.plugins.value.values.flatten().size)
 
             // Calling again should not duplicate the repository
-            DevBootstrap.registerDevRepo(indexFile.absolutePath, settingsRepo, repoManager)
+            DevBootstrap.registerDevRepo(indexFile.absolutePath, settingsRepo, repoManager, enabled = true)
             assertEquals(1, repoManager.repositories.value.size)
         } finally {
             scope.cancel()
@@ -176,7 +210,7 @@ class DevBootstrapTest {
             }
 
             val fileSystem = RealFileSystem()
-            val settingsRepo = SettingsRepository(JvmSettingsPersistence(), scope)
+            val settingsRepo = SettingsRepository(JvmSettingsPersistence(portableConfig), scope)
             val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
             val client = HttpClient(MockEngine) { expectSuccess = false; engine { addHandler { respondOk("") } } }
             val repoManager = RepoManager(settingsRepo, client, json, scope, fileSystem)
@@ -203,14 +237,14 @@ class DevBootstrapTest {
                 sampleManifestJson("org.wip.minimal", "Minimal Example Plugin", "1.0.0")
             )
 
-            val handledFirst = DevBootstrap.syncDevPlugins(listOf(minimalJar), registry, pluginManager)
+            val handledFirst = DevBootstrap.syncDevPlugins(listOf(minimalJar), registry, pluginManager, enabled = true)
             assertEquals(setOf("org.wip.minimal"), handledFirst)
             val installed = registry.getPlugin("org.wip.minimal")
             assertNotNull(installed)
             assertTrue(File(installed.installPath, "minimalExample.jar").exists())
 
             // Re-running with identical JAR should be a no-op
-            val handledSecond = DevBootstrap.syncDevPlugins(listOf(minimalJar), registry, pluginManager)
+            val handledSecond = DevBootstrap.syncDevPlugins(listOf(minimalJar), registry, pluginManager, enabled = true)
             assertTrue(handledSecond.isEmpty())
 
             // Updating the JAR content should trigger reinstall
@@ -218,7 +252,7 @@ class DevBootstrapTest {
                 minimalJar,
                 sampleManifestJson("org.wip.minimal", "Minimal Example Plugin", "1.0.1")
             )
-            val handledThird = DevBootstrap.syncDevPlugins(listOf(minimalJar), registry, pluginManager)
+            val handledThird = DevBootstrap.syncDevPlugins(listOf(minimalJar), registry, pluginManager, enabled = true)
             assertEquals(setOf("org.wip.minimal"), handledThird)
             assertEquals("1.0.1", registry.getPlugin("org.wip.minimal")?.version)
 
@@ -227,7 +261,7 @@ class DevBootstrapTest {
                 File(sourceDir, "completeExample.jar"),
                 sampleCompleteManifestWithRequiredSettings()
             )
-            val handledComplete = DevBootstrap.syncDevPlugins(listOf(completeJar), registry, pluginManager)
+            val handledComplete = DevBootstrap.syncDevPlugins(listOf(completeJar), registry, pluginManager, enabled = true)
             assertEquals(setOf("org.wip.complete"), handledComplete)
             val completeSettings = pluginManager.loadPluginSettings("org.wip.complete")
             assertEquals(JsonPrimitive("user_demo"), completeSettings.settings["userId"])

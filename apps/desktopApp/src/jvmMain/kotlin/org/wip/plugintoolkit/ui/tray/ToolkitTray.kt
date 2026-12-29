@@ -18,16 +18,20 @@ import co.touchlab.kermit.Logger
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import org.wip.plugintoolkit.core.utils.PlatformUtils
+import java.awt.GraphicsEnvironment
 import java.awt.MenuItem
 import java.awt.PopupMenu
 import java.awt.SystemTray
 import java.awt.TrayIcon
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import kotlin.math.roundToInt
 
 private const val TRAY_ICON_SIZE_WINDOWS = 16f
 private const val TRAY_ICON_SIZE_LINUX_MAC = 22f
 private const val TRAY_ICON_SIZE_FALLBACK = 32f
+private const val MIN_DPI_SCALE = 1f
+private const val MAX_DPI_SCALE = 4f
 
 /**
  * Determines whether a mouse click event on the system tray icon should immediately open
@@ -46,6 +50,40 @@ private fun platformTrayIconSize(): Size = when {
     PlatformUtils.isWindows -> Size(TRAY_ICON_SIZE_WINDOWS, TRAY_ICON_SIZE_WINDOWS)
     PlatformUtils.isLinux || PlatformUtils.isMac -> Size(TRAY_ICON_SIZE_LINUX_MAC, TRAY_ICON_SIZE_LINUX_MAC)
     else -> Size(TRAY_ICON_SIZE_FALLBACK, TRAY_ICON_SIZE_FALLBACK)
+}
+
+/**
+ * Resolves the active display DPI scaling factor for crisp system tray rendering,
+ * falling back cleanly to `1f` in headless environments.
+ */
+internal fun resolveDisplayDpiScale(): Float = try {
+    if (GraphicsEnvironment.isHeadless()) {
+        MIN_DPI_SCALE
+    } else {
+        val transform = GraphicsEnvironment.getLocalGraphicsEnvironment()
+            .defaultScreenDevice
+            .defaultConfiguration
+            .defaultTransform
+        val raw = maxOf(transform.scaleX, transform.scaleY).toFloat()
+        if (!raw.isFinite()) MIN_DPI_SCALE else raw.coerceIn(MIN_DPI_SCALE, MAX_DPI_SCALE)
+    }
+} catch (_: Throwable) {
+    MIN_DPI_SCALE
+}
+
+/**
+ * Scales the logical platform tray icon [baseSize] by [dpiScale] (clamped to `[1f, 4f]`).
+ */
+internal fun computeScaledTrayIconSize(baseSize: Size, dpiScale: Float): Size {
+    val safeScale = if (!dpiScale.isFinite()) {
+        MIN_DPI_SCALE
+    } else {
+        dpiScale.coerceIn(MIN_DPI_SCALE, MAX_DPI_SCALE)
+    }
+    return Size(
+        width = (baseSize.width * safeScale).roundToInt().toFloat(),
+        height = (baseSize.height * safeScale).roundToInt().toFloat()
+    )
 }
 
 /**
@@ -73,10 +111,11 @@ fun ToolkitTray(
 
     val currentOnOpen by rememberUpdatedState(onOpen)
     val currentOnExit by rememberUpdatedState(onExit)
-    val iconSize = remember { platformTrayIconSize() }
+    val dpiScale = remember { resolveDisplayDpiScale() }
+    val iconSize = remember(dpiScale) { computeScaledTrayIconSize(platformTrayIconSize(), dpiScale) }
 
-    val awtImage = remember(icon, iconSize) {
-        icon.toAwtImage(Density(1f), LayoutDirection.Ltr, iconSize)
+    val awtImage = remember(icon, dpiScale, iconSize) {
+        icon.toAwtImage(Density(dpiScale), LayoutDirection.Ltr, iconSize)
     }
 
     val openMenuItem = remember {

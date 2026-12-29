@@ -58,7 +58,25 @@ object DevBootstrap {
         return values
     }
 
-    fun resolveDevPluginJars(args: Array<String>): List<File> {
+    /**
+     * Returns whether developer bootstrap hooks are enabled in this build.
+     * Always `false` in default/release builds (`SEC-09` / `P0-11`).
+     */
+    fun isEnabled(overrideEnabled: Boolean = DesktopBuildFlags.ENABLE_DEV_BOOTSTRAP): Boolean =
+        overrideEnabled
+
+    fun resolveDevPluginJars(
+        args: Array<String>,
+        enabled: Boolean = DesktopBuildFlags.ENABLE_DEV_BOOTSTRAP
+    ): List<File> {
+        if (!enabled) {
+            if (resolveCliOptionValues(args, FLAG_DEV_PLUGIN).isNotEmpty() ||
+                !System.getProperty(PROP_DEV_PLUGINS).isNullOrBlank()
+            ) {
+                Logger.w { "DevBootstrap: Ignoring dev plugin options because dev bootstrap is disabled in this build" }
+            }
+            return emptyList()
+        }
         val cliPaths = resolveCliOptionValues(args, FLAG_DEV_PLUGIN)
         val propPaths = System.getProperty(PROP_DEV_PLUGINS)
             ?.split(File.pathSeparatorChar)
@@ -82,7 +100,18 @@ object DevBootstrap {
         return result
     }
 
-    fun resolveDevRepoPath(args: Array<String>): String? {
+    fun resolveDevRepoPath(
+        args: Array<String>,
+        enabled: Boolean = DesktopBuildFlags.ENABLE_DEV_BOOTSTRAP
+    ): String? {
+        if (!enabled) {
+            if (resolveCliOptionValues(args, FLAG_DEV_REPO).isNotEmpty() ||
+                !System.getProperty(PROP_DEV_REPO).isNullOrBlank()
+            ) {
+                Logger.w { "DevBootstrap: Ignoring dev repository options because dev bootstrap is disabled in this build" }
+            }
+            return null
+        }
         val rawPath = resolveCliOptionValues(args, FLAG_DEV_REPO).lastOrNull()
             ?: System.getProperty(PROP_DEV_REPO)?.trim()?.takeIf { it.isNotEmpty() }
             ?: return null
@@ -98,9 +127,10 @@ object DevBootstrap {
     suspend fun syncDevPlugins(
         jarFiles: List<File>,
         pluginRegistry: PluginRegistry,
-        pluginManager: PluginManager
+        pluginManager: PluginManager,
+        enabled: Boolean = DesktopBuildFlags.ENABLE_DEV_BOOTSTRAP
     ): Set<String> {
-        if (jarFiles.isEmpty()) return emptySet()
+        if (!enabled || jarFiles.isEmpty()) return emptySet()
 
         val handledPkgs = linkedSetOf<String>()
         val targetFolder = pluginRegistry.getDefaultPluginFolder()
@@ -159,8 +189,10 @@ object DevBootstrap {
     suspend fun registerDevRepo(
         repoPath: String,
         settingsRepository: SettingsRepository,
-        repoManager: RepoManager
+        repoManager: RepoManager,
+        enabled: Boolean = DesktopBuildFlags.ENABLE_DEV_BOOTSTRAP
     ) {
+        if (!enabled) return
         settingsRepository.isLoaded.first { it }
         val normalizedTarget = normalizePath(repoPath)
         val alreadyPresent = repoManager.repositories.value.any {
