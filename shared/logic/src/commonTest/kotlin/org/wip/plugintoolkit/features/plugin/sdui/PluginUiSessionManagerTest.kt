@@ -50,9 +50,13 @@ import org.wip.plugintoolkit.features.job.logic.JobManager
 import org.wip.plugintoolkit.features.job.model.BackgroundJob
 import org.wip.plugintoolkit.features.job.model.JobProgress
 import org.wip.plugintoolkit.features.job.model.JobStatus
+import org.wip.plugintoolkit.features.plugin.logic.DefaultPluginContext
+import org.wip.plugintoolkit.features.plugin.logic.DynamicHostFileSystem
 import org.wip.plugintoolkit.features.plugin.logic.PluginLoader
+import org.wip.plugintoolkit.features.plugin.logic.RestrictedHostFileSystem
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
@@ -600,6 +604,119 @@ class PluginUiSessionManagerTest {
         assertEquals("User stopped", err.message)
         assertEquals(0, jobsFlow.subscriptionCount.value)
         assertEquals(0, endedJobsFlow.subscriptionCount.value)
+
+        handle.close()
+    }
+
+    @Test
+    fun testUserApprovedSduiFileGrantsWorkWithRestrictedHostFileSystem() = runTest {
+        val grantedPaths = mutableSetOf<String>()
+        val recordingDynamicFs = object : DynamicHostFileSystem {
+            override fun grantAccess(absolutePath: String) {
+                grantedPaths.add(absolutePath)
+            }
+
+            override suspend fun readFile(absolutePath: String): ByteArray? {
+                if (absolutePath !in grantedPaths) throw SecurityException("Denied: $absolutePath")
+                return "content:$absolutePath".encodeToByteArray()
+            }
+
+            override suspend fun readTextFile(absolutePath: String): String? {
+                if (absolutePath !in grantedPaths) throw SecurityException("Denied: $absolutePath")
+                return "content:$absolutePath"
+            }
+
+            override suspend fun writeFile(absolutePath: String, data: ByteArray): Result<Unit> = Result.success(Unit)
+            override suspend fun writeTextFile(absolutePath: String, text: String): Result<Unit> = Result.success(Unit)
+            override suspend fun exists(absolutePath: String): Boolean = absolutePath in grantedPaths
+            override suspend fun listFiles(absolutePath: String): List<String> = emptyList()
+            override suspend fun deleteFile(absolutePath: String): Result<Unit> = Result.success(Unit)
+            override suspend fun createDirectory(absolutePath: String): Result<Unit> = Result.success(Unit)
+        }
+
+        val dummy = DummyPluginContext()
+        val restrictedFs = RestrictedHostFileSystem(recordingDynamicFs)
+        val context = DefaultPluginContext(
+            logger = dummy.logger,
+            progress = dummy.progress,
+            fileSystem = dummy.fileSystem,
+            cacheFileSystem = dummy.cacheFileSystem,
+            executionFileSystem = dummy.executionFileSystem,
+            hostFileSystem = restrictedFs,
+            settings = emptyMap(),
+            storage = dummy.storage,
+            signals = dummy.signals
+        ).apply {
+            dynamicHostFileSystem = recordingDynamicFs
+        }
+
+        assertFalse(context.hostFileSystem is DynamicHostFileSystem)
+
+        val pickedSingle = "/user/selected/single.txt"
+        val pickedMultiA = "/user/selected/a.txt"
+        val pickedMultiB = "/user/selected/b.txt"
+        val pickedDir = "/user/selected/folder"
+        val savedPath = "/user/saved/output.txt"
+        val eventPicked = "/user/events/picked.txt"
+        val eventDropped = "/user/events/dropped.txt"
+
+        val bridge = object : PluginUiHostBridge {
+            override suspend fun pickFile(title: String?, allowedExtensions: List<String>): String = pickedSingle
+            override suspend fun pickFiles(title: String?, allowedExtensions: List<String>): List<String> =
+                listOf(pickedMultiA, pickedMultiB)
+            override suspend fun pickDirectory(title: String?): String = pickedDir
+            override suspend fun saveFile(defaultName: String, extension: String, bytes: ByteArray): String = savedPath
+        }
+
+        val manager = PluginUiSessionManager(this, UnconfinedTestDispatcher(testScheduler))
+        var capturedContext: UiSessionContext? = null
+        val processor = object : InteractiveUiProcessor {
+            override fun openUiSession(context: UiSessionContext, events: Flow<UiEvent>): Flow<UiNodeTree> = flow {
+                capturedContext = context
+                emit(uiTree { text("Ready") })
+            }
+        }
+
+        val handle = manager.startSession(
+            pluginId = "test.plugin",
+            capabilityName = "grantCap",
+            context = context,
+            processor = processor,
+            hostBridge = bridge
+        )
+        advanceUntilIdle()
+
+        val sessionCtx = assertNotNull(capturedContext)
+        assertFalse(sessionCtx.hostFileSystem is DynamicHostFileSystem)
+        assertFalse(handle.hostFileSystem is DynamicHostFileSystem)
+
+        // Ungranted paths remain denied on the plugin-facing facade
+        assertFailsWith<SecurityException> { sessionCtx.hostFileSystem.readTextFile(pickedSingle) }
+        assertFailsWith<SecurityException> { sessionCtx.hostFileSystem.readTextFile(savedPath) }
+
+        // User-approved bridge calls grant access on the underlying DynamicHostFileSystem
+        assertEquals(pickedSingle, sessionCtx.pickFile("Pick", listOf("txt")))
+        assertEquals("content:$pickedSingle", sessionCtx.hostFileSystem.readTextFile(pickedSingle))
+
+        assertEquals(listOf(pickedMultiA, pickedMultiB), sessionCtx.pickFiles("Pick Many", listOf("txt")))
+        assertEquals("content:$pickedMultiA", sessionCtx.hostFileSystem.readTextFile(pickedMultiA))
+        assertEquals("content:$pickedMultiB", sessionCtx.hostFileSystem.readTextFile(pickedMultiB))
+
+        assertEquals(pickedDir, sessionCtx.pickDirectory("Pick Dir"))
+        assertTrue(pickedDir in grantedPaths)
+
+        assertEquals(savedPath, sessionCtx.saveFile("output", "txt", byteArrayOf(1, 2, 3)))
+        assertEquals("content:$savedPath", sessionCtx.hostFileSystem.readTextFile(savedPath))
+
+        // User-approved FilesPicked and FilesDropped events also grant access
+        handle.dispatchEvent(UiEvent.FilesPicked(nodeId = "picker", paths = listOf(" $eventPicked ", "")))
+        handle.dispatchEvent(UiEvent.FilesDropped(nodeId = "dropzone", paths = listOf(eventDropped)))
+        advanceUntilIdle()
+
+        assertTrue(eventPicked in grantedPaths)
+        assertEquals("content:$eventPicked", sessionCtx.hostFileSystem.readTextFile(eventPicked))
+        assertTrue(eventDropped in grantedPaths)
+        assertEquals("content:$eventDropped", sessionCtx.hostFileSystem.readTextFile(eventDropped))
 
         handle.close()
     }

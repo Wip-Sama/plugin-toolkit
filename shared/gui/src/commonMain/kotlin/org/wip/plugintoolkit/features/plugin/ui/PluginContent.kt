@@ -47,6 +47,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
 import org.wip.plugintoolkit.api.DataType
 import org.wip.plugintoolkit.api.PrimitiveType
@@ -121,6 +123,11 @@ fun PluginContent(
         LaunchedEffect(pluginId) {
             if (pluginId != null) {
                 pluginManager.refreshLocks(pluginId)
+                if (pluginId !in pluginManager.pluginSettingsState.value) {
+                    withContext(Dispatchers.IO) {
+                        pluginManager.loadPluginSettings(pluginId)
+                    }
+                }
             }
         }
 
@@ -132,7 +139,7 @@ fun PluginContent(
             }
         }
         val providedSettings = remember(pluginId, pluginSettingsState) {
-            val store = if (pluginId != null) pluginSettingsState[pluginId] ?: pluginManager.loadPluginSettings(pluginId) else null
+            val store = if (pluginId != null) pluginSettingsState[pluginId] else null
             val manifest = viewModel.selectedPlugin?.getManifest()?.getOrNull()
             val manifestDefaults = buildMap<String, kotlinx.serialization.json.JsonElement> {
                 manifest?.settings?.forEach { (key, meta) ->

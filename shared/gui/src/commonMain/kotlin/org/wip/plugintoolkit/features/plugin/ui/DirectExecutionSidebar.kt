@@ -53,7 +53,9 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.onPointerEvent
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
 import org.wip.plugintoolkit.api.Capability
@@ -400,10 +402,17 @@ private fun PluginCapabilitiesSidebarPane(
     val manifest = plugin.getManifest().getOrThrow()
     val pluginManager: PluginManager = koinInject()
     val pluginSettingsState by pluginManager.pluginSettingsState.collectAsState()
-    val settingsStore = remember(pluginId, pluginSettingsState) {
-        pluginSettingsState[pluginId] ?: pluginManager.loadPluginSettings(pluginId)
+    LaunchedEffect(pluginId) {
+        if (pluginId !in pluginManager.pluginSettingsState.value) {
+            withContext(Dispatchers.IO) {
+                pluginManager.loadPluginSettings(pluginId)
+            }
+        }
     }
-    val settings = remember(settingsStore) { settingsStore.settings + settingsStore.globalParams }
+    val settingsStore = pluginSettingsState[pluginId]
+    val settings = remember(settingsStore) {
+        if (settingsStore != null) settingsStore.settings + settingsStore.globalParams else emptyMap()
+    }
     val pluginLocksState by pluginManager.pluginLocksState.collectAsState()
     val locks = remember(pluginId, pluginLocksState) {
         pluginLocksState[pluginId] ?: pluginLocksState.values.fold(emptyMap<String, Boolean>()) { acc, map -> acc + map }

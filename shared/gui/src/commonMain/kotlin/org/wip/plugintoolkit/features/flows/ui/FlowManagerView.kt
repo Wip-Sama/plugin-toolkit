@@ -68,7 +68,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -166,6 +168,7 @@ fun FlowManagerView(
     val jobManager = org.koin.compose.koinInject<org.wip.plugintoolkit.features.job.logic.JobManager>()
     val allJobs by jobManager.jobs.collectAsState(emptyList())
     val pluginLocksState by pluginManager.pluginLocksState.collectAsState()
+    val pluginSettingsState by pluginManager.pluginSettingsState.collectAsState()
     val loadedPlugins by pluginManager.loadedPlugins.collectAsState()
     val installedPlugins by pluginManager.installedPlugins.collectAsState()
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -208,6 +211,23 @@ fun FlowManagerView(
         map
     }
 
+    val capabilityPluginIds = remember(state.flows) {
+        state.flows
+            .flatMap { it.nodes }
+            .mapNotNull { (it as? Node.CapabilityNode)?.pluginInfo?.id }
+            .distinct()
+    }
+    LaunchedEffect(capabilityPluginIds) {
+        val missingIds = capabilityPluginIds.filter { it !in pluginManager.pluginSettingsState.value }
+        if (missingIds.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                missingIds.forEach { pluginId ->
+                    pluginManager.loadPluginSettings(pluginId)
+                }
+            }
+        }
+    }
+
     val filteredFlows = remember(
         state.flows,
         searchQuery,
@@ -215,6 +235,7 @@ fun FlowManagerView(
         sortMode,
         activeCapabilities,
         pluginLocksState,
+        pluginSettingsState,
         loadedPlugins,
         parentFlowsMap
     ) {
@@ -229,7 +250,7 @@ fun FlowManagerView(
             val effectiveConns = flow.getEffectiveConnections()
             val notReadyNodes = flow.nodes.filter { node ->
                 val settings =
-                    if (node is Node.CapabilityNode) pluginManager.loadPluginSettings(node.pluginInfo.id).settings else null
+                    if (node is Node.CapabilityNode) pluginSettingsState[node.pluginInfo.id]?.settings ?: emptyMap() else null
                 val locks = if (node is Node.CapabilityNode) {
                     pluginLocksState[node.pluginInfo.id] ?: pluginLocksState.values.fold(emptyMap()) { acc, m -> acc + m }
                 } else null
@@ -423,11 +444,11 @@ fun FlowManagerView(
                                             .distinct()
                                     }
 
-                                    val notReadyNodes = remember(flow, state.flows, pluginLocksState, loadedPlugins) {
+                                    val notReadyNodes = remember(flow, state.flows, pluginLocksState, pluginSettingsState, loadedPlugins) {
                                         val effectiveConns = flow.getEffectiveConnections()
                                         flow.nodes.filter { node ->
                                             val settings =
-                                                if (node is Node.CapabilityNode) pluginManager.loadPluginSettings(node.pluginInfo.id).settings else null
+                                                if (node is Node.CapabilityNode) pluginSettingsState[node.pluginInfo.id]?.settings ?: emptyMap() else null
                                             val locks = if (node is Node.CapabilityNode) {
                                                 pluginLocksState[node.pluginInfo.id] ?: pluginLocksState.values.fold(emptyMap()) { acc, m -> acc + m }
                                             } else null

@@ -60,7 +60,9 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
@@ -173,10 +175,27 @@ fun FlowRunnerView(
         }
     }
 
-    val executableFlows = remember(state.flows, activeCapabilities, pluginLocksState) {
+    val capabilityPluginIds = remember(state.flows) {
+        state.flows
+            .flatMap { it.nodes }
+            .mapNotNull { (it as? Node.CapabilityNode)?.pluginInfo?.id }
+            .distinct()
+    }
+    LaunchedEffect(capabilityPluginIds) {
+        val missingIds = capabilityPluginIds.filter { it !in pluginManager.pluginSettingsState.value }
+        if (missingIds.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                missingIds.forEach { pluginId ->
+                    pluginManager.loadPluginSettings(pluginId)
+                }
+            }
+        }
+    }
+
+    val executableFlows = remember(state.flows, activeCapabilities, pluginLocksState, pluginSettingsState) {
         state.flows.filter { flow ->
             val settingsMap = flow.nodes.filterIsInstance<Node.CapabilityNode>().associate {
-                it.id to pluginManager.loadPluginSettings(it.pluginInfo.id).settings
+                it.id to (pluginSettingsState[it.pluginInfo.id]?.settings ?: emptyMap())
             }
             val locksMap = flow.nodes.filterIsInstance<Node.CapabilityNode>().associate {
                 it.id to (pluginLocksState[it.pluginInfo.id] ?: providedLocks)
@@ -598,9 +617,11 @@ fun FlowRunnerView(
                     val pluginIds = currentFlow.nodes.filterIsInstance<Node.CapabilityNode>().map { it.pluginInfo.id }.distinct()
                     val merged = mutableMapOf<String, kotlinx.serialization.json.JsonElement>()
                     pluginIds.forEach { pkg ->
-                        val store = pluginSettingsState[pkg] ?: pluginManager.loadPluginSettings(pkg)
-                        merged.putAll(store.settings)
-                        merged.putAll(store.globalParams)
+                        val store = pluginSettingsState[pkg]
+                        if (store != null) {
+                            merged.putAll(store.settings)
+                            merged.putAll(store.globalParams)
+                        }
                     }
                     merged
                 }

@@ -82,7 +82,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation3.runtime.NavKey
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
 import org.wip.plugintoolkit.api.CapabilityContext
@@ -479,6 +481,18 @@ private fun CapabilitiesPalette(
 ) {
     val pluginManager = koinInject<PluginManager>()
     val pluginLocksState by pluginManager.pluginLocksState.collectAsState()
+    val pluginSettingsState by pluginManager.pluginSettingsState.collectAsState()
+    val pluginIds = remember(plugins) { plugins.map { it.plugin.id }.distinct() }
+    LaunchedEffect(pluginIds) {
+        val missingIds = pluginIds.filter { it !in pluginManager.pluginSettingsState.value }
+        if (missingIds.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                missingIds.forEach { pluginId ->
+                    pluginManager.loadPluginSettings(pluginId)
+                }
+            }
+        }
+    }
     val collapsedPlugins = remember { mutableStateMapOf<String, Boolean>() }
     val scrollState = rememberScrollState()
     val scrollbarReserve = if (scrollState.maxValue > 0) {
@@ -512,12 +526,14 @@ private fun CapabilitiesPalette(
             verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.medium)
         ) {
             groupedCaps.forEach { (plugin, caps) ->
-                val settingsStore = remember(plugin.id, plugins) { pluginManager.loadPluginSettings(plugin.id) }
+                val settingsStore = pluginSettingsState[plugin.id]
                 val manifest = remember(plugin.id, plugins) {
                     plugins.find { it.plugin.id == plugin.id }
                 }
                 val locks = pluginLocksState[plugin.id] ?: pluginLocksState.values.fold(emptyMap<String, Boolean>()) { acc, map -> acc + map }
-                val settings = settingsStore.settings + settingsStore.globalParams
+                val settings = remember(settingsStore) {
+                    if (settingsStore != null) settingsStore.settings + settingsStore.globalParams else emptyMap()
+                }
                 val isGroupCollapsed = collapsedPlugins[plugin.id] == true && searchQuery.isBlank()
                 val chevronRotation by animateFloatAsState(
                     targetValue = if (isGroupCollapsed) 180f else 0f,
@@ -569,8 +585,9 @@ private fun CapabilitiesPalette(
                             caps.forEach { cap ->
                                 val lockStatus = CapabilityLockUtils.checkCapabilityLockStatus(cap, locks, settings)
                                 val isLocked = lockStatus is CapabilityLockStatus.Locked
-                                val isConfigReady = remember(cap, settingsStore.settings, manifest?.settings) {
-                                    cap.isReady(settingsStore.settings, manifest?.settings)
+                                val storeSettings = settingsStore?.settings ?: emptyMap()
+                                val isConfigReady = remember(cap, storeSettings, manifest?.settings) {
+                                    cap.isReady(storeSettings, manifest?.settings)
                                 }
                                 val isReady = !isLocked && isConfigReady
 

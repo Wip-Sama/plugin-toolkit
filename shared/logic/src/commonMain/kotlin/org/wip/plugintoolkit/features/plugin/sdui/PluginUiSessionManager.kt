@@ -71,6 +71,7 @@ import org.wip.plugintoolkit.features.job.logic.JobManager
 import org.wip.plugintoolkit.features.job.model.BackgroundJob
 import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
+import org.wip.plugintoolkit.features.plugin.logic.DefaultPluginContext
 import org.wip.plugintoolkit.features.plugin.logic.DefaultPluginSignalManager
 import org.wip.plugintoolkit.features.plugin.logic.DynamicHostFileSystem
 import org.wip.plugintoolkit.features.plugin.logic.PluginLoader
@@ -113,7 +114,8 @@ class PluginUiSessionHandle(
     private val transactionalChannel: Channel<UiEvent>,
     private val continuousChannel: Channel<UiEvent>,
     private val _uiNodeTree: MutableStateFlow<UiNodeTree>,
-    private val onClosed: (String) -> Unit
+    private val onClosed: (String) -> Unit,
+    private val onGrantHostAccess: ((String) -> Unit)? = null
 ) {
     val uiNodeTree: StateFlow<UiNodeTree> = _uiNodeTree.asStateFlow()
 
@@ -156,22 +158,20 @@ class PluginUiSessionHandle(
                 enqueueTransactionalEvent(event)
             }
             is UiEvent.FilesPicked -> {
-                val dynamicFs = hostFileSystem as? DynamicHostFileSystem
                 val validPaths = event.paths
                     .map { it.trim() }
                     .filter { it.isNotEmpty() }
                     .distinct()
-                validPaths.forEach { dynamicFs?.grantAccess(it) }
+                validPaths.forEach { grantHostAccess(it) }
                 enqueueTransactionalEvent(event.copy(paths = validPaths))
             }
             is UiEvent.FilesDropped -> {
-                val dynamicFs = hostFileSystem as? DynamicHostFileSystem
                 val validPaths = event.paths
                     .map { it.trim() }
                     .filter { it.isNotEmpty() }
                     .distinct()
                 if (validPaths.isNotEmpty()) {
-                    validPaths.forEach { dynamicFs?.grantAccess(it) }
+                    validPaths.forEach { grantHostAccess(it) }
                     enqueueTransactionalEvent(event.copy(paths = validPaths))
                 }
             }
@@ -180,6 +180,15 @@ class PluginUiSessionHandle(
             is UiEvent.RangeChanged -> {
                 continuousChannel.trySend(event)
             }
+        }
+    }
+
+    private fun grantHostAccess(path: String) {
+        val grant = onGrantHostAccess
+        if (grant != null) {
+            grant(path)
+        } else {
+            (hostFileSystem as? DynamicHostFileSystem)?.grantAccess(path)
         }
     }
 
@@ -259,6 +268,10 @@ class PluginUiSessionManager(
         )
     )
 
+    private fun resolveDynamicHostFileSystem(context: PluginContext): DynamicHostFileSystem? =
+        (context as? DefaultPluginContext)?.dynamicHostFileSystem
+            ?: (context.hostFileSystem as? DynamicHostFileSystem)
+
     fun startSession(
         pluginId: String,
         capabilityName: String,
@@ -325,6 +338,9 @@ class PluginUiSessionManager(
                 synchronized(sessionLock) {
                     activeSessions.remove(id)
                 }
+            },
+            onGrantHostAccess = { path ->
+                resolveDynamicHostFileSystem(context)?.grantAccess(path)
             }
         )
 
@@ -843,14 +859,14 @@ class PluginUiSessionManager(
             override suspend fun pickFile(title: String?, allowedExtensions: List<String>): String? {
                 val picked = effectiveBridge?.pickFile(title, allowedExtensions)
                 if (picked != null) {
-                    (context.hostFileSystem as? DynamicHostFileSystem)?.grantAccess(picked)
+                    resolveDynamicHostFileSystem(context)?.grantAccess(picked)
                 }
                 return picked
             }
 
             override suspend fun pickFiles(title: String?, allowedExtensions: List<String>): List<String> {
                 val picked = effectiveBridge?.pickFiles(title, allowedExtensions) ?: emptyList()
-                val dynamicFs = context.hostFileSystem as? DynamicHostFileSystem
+                val dynamicFs = resolveDynamicHostFileSystem(context)
                 if (dynamicFs != null) {
                     picked.forEach { dynamicFs.grantAccess(it) }
                 }
@@ -860,7 +876,7 @@ class PluginUiSessionManager(
             override suspend fun pickDirectory(title: String?): String? {
                 val picked = effectiveBridge?.pickDirectory(title)
                 if (picked != null) {
-                    (context.hostFileSystem as? DynamicHostFileSystem)?.grantAccess(picked)
+                    resolveDynamicHostFileSystem(context)?.grantAccess(picked)
                 }
                 return picked
             }
@@ -868,7 +884,7 @@ class PluginUiSessionManager(
             override suspend fun saveFile(defaultName: String, extension: String, bytes: ByteArray): String? {
                 val saved = effectiveBridge?.saveFile(defaultName, extension, bytes)
                 if (saved != null) {
-                    (context.hostFileSystem as? DynamicHostFileSystem)?.grantAccess(saved)
+                    resolveDynamicHostFileSystem(context)?.grantAccess(saved)
                 }
                 return saved
             }
