@@ -26,7 +26,6 @@ import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
-import org.koin.core.component.KoinComponent
 import org.wip.plugintoolkit.api.JobHandle
 import org.wip.plugintoolkit.api.PluginLogger
 import org.wip.plugintoolkit.api.RelativePath
@@ -54,8 +53,21 @@ import kotlin.time.Clock
 class JobManager(
     /** Injected [AppScope] for managing job lifecycles and worker coordination. */
     private val scope: CoroutineScope,
-    private val settingsRepository: SettingsRepository
-) : KoinComponent {
+    internal val settingsRepository: SettingsRepository,
+    scratchDiskManager: ScratchDiskManager? = null,
+    workerDependencies: JobWorkerDependencies? = null
+) {
+    internal val scratchDiskManager: ScratchDiskManager =
+        scratchDiskManager
+            ?: workerDependencies?.scratchDiskManager
+            ?: ScratchDiskManager(settingsRepository, settingsRepository.persistence)
+
+    internal val workerDependencies: JobWorkerDependencies =
+        workerDependencies ?: JobWorkerDependencies(
+            settingsRepository = settingsRepository,
+            settingsPersistence = settingsRepository.persistence,
+            scratchDiskManager = this.scratchDiskManager
+        )
     private val maxConcurrentJobs get() = maxOf(1, settingsRepository.settings.value.jobs.maxConcurrentJobs)
     private val maxEndedJobs get() = settingsRepository.settings.value.jobs.maxEndedJobs
     private val maxHistoryLength get() = settingsRepository.settings.value.jobs.maxHistoryLength
@@ -93,9 +105,14 @@ class JobManager(
     // CONFLATED means if multiple jobs are added rapidly, we wake up at least one worker.
     private val jobSignal = Channel<Unit>(Channel.CONFLATED)
 
+    private class ActiveJobHandle(
+        val handle: JobHandle,
+        var pauseForwarded: Boolean = false
+    )
+
     // Mutex strictly for managing the active handles map, avoiding global contention.
     private val handlesMutex = Mutex()
-    private val activeJobHandles = mutableMapOf<String, JobHandle>()
+    private val activeJobHandles = mutableMapOf<String, ActiveJobHandle>()
 
     private val settingsPersistence: org.wip.plugintoolkit.features.settings.logic.SettingsPersistence =
         settingsRepository.persistence
@@ -279,7 +296,7 @@ class JobManager(
             retiringWorkers.removeAll { it.lifecycleJob.isCompleted }
             if (targetCount > workers.size) {
                 for (i in workers.size until targetCount) {
-                    val worker = JobWorker(i, this, scope)
+                    val worker = JobWorker(i, this, scope, workerDependencies)
                     workers.add(worker)
                     worker.start()
                 }
@@ -449,7 +466,7 @@ class JobManager(
             } finally {
                 withContext(NonCancellable) {
                     val handleToCancel = handlesMutex.withLock {
-                        activeJobHandles.remove(jobId)
+                        activeJobHandles.remove(jobId)?.handle
                     }
                     handleToCancel?.cancel(force = force)
                 }
@@ -497,7 +514,13 @@ class JobManager(
             jobSignal.trySend(Unit)
         } else if (running != null) {
             val handleToPause = handlesMutex.withLock {
-                activeJobHandles[jobId]
+                val entry = activeJobHandles[jobId]
+                if (entry != null && !entry.pauseForwarded) {
+                    entry.pauseForwarded = true
+                    entry.handle
+                } else {
+                    null
+                }
             }
             handleToPause?.pause()
             addHistoryEntryInternal(jobId, running.name, "Pause Requested")
@@ -1018,7 +1041,9 @@ class JobManager(
     }
 
     suspend fun registerJobHandle(jobId: String, handle: JobHandle) {
-        val shouldCancel = handlesMutex.withLock {
+        var shouldCancel = false
+        var shouldPause = false
+        handlesMutex.withLock {
             val job = _jobs.value.find { it.id == jobId }
             if (jobId in finalizingJobIds || job == null || (
                     job.status != JobStatus.Running &&
@@ -1026,14 +1051,17 @@ class JobManager(
                     job.status != JobStatus.PauseRequested
                 )
             ) {
-                true
+                shouldCancel = true
             } else {
-                activeJobHandles[jobId] = handle
-                false
+                val pauseNow = job.status == JobStatus.PauseRequested
+                activeJobHandles[jobId] = ActiveJobHandle(handle, pauseForwarded = pauseNow)
+                shouldPause = pauseNow
             }
         }
         if (shouldCancel) {
             handle.cancel(force = true)
+        } else if (shouldPause) {
+            handle.pause()
         }
     }
 
@@ -1187,13 +1215,7 @@ class JobManager(
         val job = removedJob
         if (job != null && job.resumeState != null) {
             try {
-                val scratchDiskManager: ScratchDiskManager? = getKoin().getOrNull()
-                if (scratchDiskManager != null) {
-                    scratchDiskManager.deleteJobSandbox(jobId, job.scratchDir)
-                } else {
-                    val appDataDir = settingsPersistence.getSettingsDir()
-                    FileUtils.deleteDirectory("$appDataDir/jobs/$jobId/sandbox")
-                }
+                scratchDiskManager.deleteJobSandbox(jobId, job.scratchDir)
             } catch (_: Exception) {}
         }
     }
@@ -1206,13 +1228,7 @@ class JobManager(
             clearJobMetrics(job.id)
             if (job.resumeState != null) {
                 try {
-                    val scratchDiskManager: ScratchDiskManager? = getKoin().getOrNull()
-                    if (scratchDiskManager != null) {
-                        scratchDiskManager.deleteJobSandbox(job.id, job.scratchDir)
-                    } else {
-                        val appDataDir = settingsPersistence.getSettingsDir()
-                        FileUtils.deleteDirectory("$appDataDir/jobs/${job.id}/sandbox")
-                    }
+                    scratchDiskManager.deleteJobSandbox(job.id, job.scratchDir)
                 } catch (_: Exception) {}
             }
         }
@@ -1232,7 +1248,7 @@ class JobManager(
             snapshot
         }
         val handlesToCancel = handlesMutex.withLock {
-            val snapshot = activeJobHandles.values.toList()
+            val snapshot = activeJobHandles.values.map { it.handle }
             activeJobHandles.clear()
             snapshot
         }

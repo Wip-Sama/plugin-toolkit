@@ -26,8 +26,8 @@ import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
 import kotlinx.io.readString
 import kotlinx.serialization.json.Json
+import org.wip.plugintoolkit.core.SystemConfig
 import org.wip.plugintoolkit.core.model.LocalizedString
-import org.wip.plugintoolkit.core.utils.PlatformPathUtils
 import org.wip.plugintoolkit.features.settings.model.AppSettings
 import java.io.File
 import java.nio.charset.StandardCharsets
@@ -47,10 +47,11 @@ class JvmNotificationService private constructor(
 
     constructor(
         scope: CoroutineScope,
+        appConfig: SystemConfig,
         settingsProvider: () -> AppSettings
     ) : this(
         scope = scope,
-        historyFilePath = "${PlatformPathUtils.getAppDataDir()}/notification_history.json",
+        historyFilePath = "${appConfig.getAppDataDir()}/notification_history.json",
         ioDispatcher = Dispatchers.IO,
         settingsProvider = settingsProvider
     )

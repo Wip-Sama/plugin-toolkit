@@ -14,9 +14,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import org.koin.core.context.startKoin
-import org.koin.core.context.stopKoin
-import org.koin.dsl.module
 import org.wip.plugintoolkit.api.Capability
 import org.wip.plugintoolkit.api.DataProcessor
 import org.wip.plugintoolkit.api.DataType
@@ -29,8 +26,6 @@ import org.wip.plugintoolkit.api.PluginResponse
 import org.wip.plugintoolkit.api.PrimitiveType
 import org.wip.plugintoolkit.api.Requirements
 import org.wip.plugintoolkit.core.notification.NotificationService
-import org.wip.plugintoolkit.core.utils.DefaultSemanticRegistry
-import org.wip.plugintoolkit.core.utils.SemanticRegistry
 import org.wip.plugintoolkit.features.job.model.BackgroundJob
 import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
@@ -81,7 +76,6 @@ class JobManagerReliabilityTest {
 
     @AfterTest
     fun tearDown() {
-        runCatching { stopKoin() }
         unmockkAll()
     }
 
@@ -355,19 +349,15 @@ class JobManagerReliabilityTest {
                 cleanupFinished.set(true)
             }
 
-            stopKoin()
-            startKoin {
-                modules(module {
-                    single<SettingsPersistence> { persistence }
-                    single { settingsRepo }
-                    single { mockPluginManager }
-                    single { mockLifecycleCoordinator }
-                    single { mockNotificationService }
-                    single { mockScratch }
-                    single { cleanupManager }
-                    single<SemanticRegistry> { DefaultSemanticRegistry() }
-                })
-            }
+            val workerDeps = JobWorkerDependencies(
+                settingsRepository = settingsRepo,
+                settingsPersistence = persistence,
+                scratchDiskManager = mockScratch,
+                sandboxCleanupManager = cleanupManager,
+                notificationService = mockNotificationService,
+                pluginManagerProvider = { mockPluginManager },
+                lifecycleCoordinatorProvider = { mockLifecycleCoordinator }
+            )
 
             mockkObject(PluginLoader)
             val mockEntry = mockk<PluginEntry>(relaxed = true)
@@ -389,7 +379,7 @@ class JobManagerReliabilityTest {
                 ExecutionResult.Success(PluginResponse(JsonPrimitive("never")))
             }
 
-            val jobManager = JobManager(realScope, settingsRepo)
+            val jobManager = JobManager(realScope, settingsRepo, mockScratch, workerDeps)
             jobManager.enqueueJob(
                 BackgroundJob(
                     id = "join-test-job",
@@ -559,19 +549,15 @@ class JobManagerReliabilityTest {
             every { mockScratch.getJobNodeSandboxDir(any(), any(), any()) } returns File(tempDir, "sb/node_0").apply { mkdirs() }.absolutePath
             every { mockScratch.getJobSandboxDir(any(), any()) } returns File(tempDir, "sb").apply { mkdirs() }.absolutePath
 
-            stopKoin()
-            startKoin {
-                modules(module {
-                    single<SettingsPersistence> { persistence }
-                    single { settingsRepo }
-                    single { mockPluginManager }
-                    single { mockLifecycleCoordinator }
-                    single { mockNotificationService }
-                    single { mockScratch }
-                    single { SandboxCleanupManager() }
-                    single<SemanticRegistry> { DefaultSemanticRegistry() }
-                })
-            }
+            val workerDeps = JobWorkerDependencies(
+                settingsRepository = settingsRepo,
+                settingsPersistence = persistence,
+                scratchDiskManager = mockScratch,
+                sandboxCleanupManager = SandboxCleanupManager(),
+                notificationService = mockNotificationService,
+                pluginManagerProvider = { mockPluginManager },
+                lifecycleCoordinatorProvider = { mockLifecycleCoordinator }
+            )
 
             mockkObject(PluginLoader)
             val mockEntry = mockk<PluginEntry>(relaxed = true)
@@ -596,7 +582,7 @@ class JobManagerReliabilityTest {
                 ExecutionResult.Success(PluginResponse(JsonPrimitive("done")))
             }
 
-            val jobManager = JobManager(realScope, settingsRepo)
+            val jobManager = JobManager(realScope, settingsRepo, mockScratch, workerDeps)
             jobManager.enqueueJob(
                 BackgroundJob(
                     id = "hung-worker-job",
@@ -680,6 +666,136 @@ class JobManagerReliabilityTest {
             assertNull(jobManager.getLivePeakVram("evict-1"))
             assertNull(jobManager.getLivePeakCpu("evict-1"))
             assertTrue(jobManager.getResourceTimeline("evict-1").isEmpty())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun testPauseJobBeforeRegisterJobHandleImmediatelyForwardsPause() = runTest {
+        val tempDir = Files.createTempDirectory("jm_pause_before_handle").toFile()
+        try {
+            val persistence = FakeSettingsPersistence(tempDir.absolutePath)
+            val settingsRepo = SettingsRepository(persistence, backgroundScope)
+            settingsRepo.isLoaded.first { it }
+            val jobManager = JobManager(backgroundScope, settingsRepo)
+            jobManager.stopAll()
+
+            val jobId = "cap-pause-race-job"
+            jobManager.enqueueJob(
+                BackgroundJob(
+                    id = jobId,
+                    name = "Capability Pause Race Job",
+                    type = JobType.Capability,
+                    pluginId = "test-plugin",
+                    capabilityName = "long_cap",
+                    isPausable = true,
+                    keepResult = true
+                )
+            )
+            val claimed = jobManager.waitForNextJob()
+            assertEquals(JobStatus.Running, claimed.status)
+
+            // Pause arrives while job is Running but before worker calls registerJobHandle()
+            jobManager.pauseJob(jobId)
+            assertEquals(
+                JobStatus.PauseRequested,
+                jobManager.jobs.value.find { it.id == jobId }?.status,
+                "Running job must transition to PauseRequested on pauseJob()"
+            )
+
+            val pauseCalls = AtomicInteger(0)
+            val cancelForwarded = AtomicBoolean(false)
+            val handle = object : JobHandle {
+                override suspend fun awaitResult(): ExecutionResult =
+                    ExecutionResult.Success(PluginResponse(JsonPrimitive("never")))
+                override fun pause() {
+                    pauseCalls.incrementAndGet()
+                }
+                override fun cancel(force: Boolean) {
+                    cancelForwarded.set(true)
+                }
+            }
+
+            jobManager.registerJobHandle(jobId, handle)
+
+            assertEquals(
+                1,
+                pauseCalls.get(),
+                "registerJobHandle() must immediately forward handle.pause() once when job is already PauseRequested"
+            )
+            assertFalse(cancelForwarded.get(), "registerJobHandle() must not cancel a PauseRequested job")
+
+            // A redundant pauseJob() call while already PauseRequested must not invoke pause() a second time
+            jobManager.pauseJob(jobId)
+            assertEquals(1, pauseCalls.get(), "Redundant pauseJob() must not duplicate handle.pause()")
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun testConcurrentPauseJobAndRegisterJobHandleForwardsPauseExactlyOnce() = runTest {
+        val tempDir = Files.createTempDirectory("jm_pause_register_concurrent").toFile()
+        try {
+            val persistence = FakeSettingsPersistence(tempDir.absolutePath)
+            val settingsRepo = SettingsRepository(persistence, backgroundScope)
+            settingsRepo.isLoaded.first { it }
+            val jobManager = JobManager(backgroundScope, settingsRepo)
+            jobManager.stopAll()
+
+            withContext(Dispatchers.Default) {
+                repeat(50) { iteration ->
+                    val jobId = "cap-pause-concurrent-$iteration"
+                    jobManager.enqueueJob(
+                        BackgroundJob(
+                            id = jobId,
+                            name = "Concurrent Pause Race $iteration",
+                            type = JobType.Capability,
+                            pluginId = "test-plugin",
+                            capabilityName = "long_cap",
+                            isPausable = true,
+                            keepResult = true
+                        )
+                    )
+                    val claimed = jobManager.waitForNextJob()
+                    assertEquals(JobStatus.Running, claimed.status)
+
+                    val pauseCalls = AtomicInteger(0)
+                    val cancelCalls = AtomicInteger(0)
+                    val handle = object : JobHandle {
+                        override suspend fun awaitResult(): ExecutionResult =
+                            ExecutionResult.Success(PluginResponse(JsonPrimitive("never")))
+                        override fun pause() {
+                            pauseCalls.incrementAndGet()
+                        }
+                        override fun cancel(force: Boolean) {
+                            cancelCalls.incrementAndGet()
+                        }
+                    }
+
+                    val gate = CompletableDeferred<Unit>()
+                    val pauseTask = async {
+                        gate.await()
+                        jobManager.pauseJob(jobId)
+                    }
+                    val registerTask = async {
+                        gate.await()
+                        jobManager.registerJobHandle(jobId, handle)
+                    }
+                    gate.complete(Unit)
+                    awaitAll(pauseTask, registerTask)
+
+                    assertEquals(
+                        1,
+                        pauseCalls.get(),
+                        "Iteration $iteration: concurrent pauseJob/registerJobHandle must forward handle.pause() exactly once"
+                    )
+                    assertEquals(0, cancelCalls.get(), "Iteration $iteration: handle must not be cancelled")
+                    jobManager.unregisterJobHandle(jobId)
+                    jobManager.tryCompleteJob(jobId, "ok")
+                }
+            }
         } finally {
             tempDir.deleteRecursively()
         }

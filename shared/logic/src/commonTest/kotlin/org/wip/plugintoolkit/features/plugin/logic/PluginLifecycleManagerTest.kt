@@ -355,8 +355,6 @@ class PluginLifecycleManagerTest {
         val mockAppConfig = io.mockk.mockk<org.wip.plugintoolkit.core.SystemConfig>(relaxed = true)
         val registry = PluginRegistry(settingsRepo, backgroundScope, loomDispatcher, mockAppConfig)
         val jobManager = JobManager(backgroundScope, settingsRepo)
-        val lifecycleManager = PluginLifecycleManager(registry, jobManager, settingsRepo, fileSystem)
-
         val pkg = "test.nested.flow.plugin"
         val flow = org.wip.plugintoolkit.features.flows.model.Flow(
             name = "TestFlow",
@@ -371,31 +369,25 @@ class PluginLifecycleManagerTest {
                 )
             )
         )
-        val mockFlowRepo = io.mockk.mockk<org.wip.plugintoolkit.features.flows.logic.FlowRepository>(relaxed = true)
-        io.mockk.every { mockFlowRepo.flows } returns kotlinx.coroutines.flow.MutableStateFlow(listOf(flow))
+        val lifecycleManager = PluginLifecycleManager(
+            registry = registry,
+            jobManager = jobManager,
+            settingsRepository = settingsRepo,
+            fileSystem = fileSystem,
+            flowsProvider = { listOf(flow) }
+        )
 
-        org.koin.core.context.startKoin {
-            modules(
-                org.koin.dsl.module {
-                    single { mockFlowRepo }
-                }
-            )
-        }
-        try {
-            val flowJob = BackgroundJob(
-                id = "flow_job_nested",
-                name = "Running Flow with Plugin",
-                type = JobType.Flow,
-                pluginId = "system",
-                capabilityName = "TestFlow"
-            )
-            jobManager.enqueueJob(flowJob)
-            jobManager.waitForNextJob()
+        val flowJob = BackgroundJob(
+            id = "flow_job_nested",
+            name = "Running Flow with Plugin",
+            type = JobType.Flow,
+            pluginId = "system",
+            capabilityName = "TestFlow"
+        )
+        jobManager.enqueueJob(flowJob)
+        jobManager.waitForNextJob()
 
-            val result = lifecycleManager.ensureSafeToUnload(listOf(pkg))
-            kotlin.test.assertTrue(result.isFailure, "Flow job using plugin should block unloading when behavior is Block")
-        } finally {
-            org.koin.core.context.stopKoin()
-        }
+        val result = lifecycleManager.ensureSafeToUnload(listOf(pkg))
+        kotlin.test.assertTrue(result.isFailure, "Flow job using plugin should block unloading when behavior is Block")
     }
 }

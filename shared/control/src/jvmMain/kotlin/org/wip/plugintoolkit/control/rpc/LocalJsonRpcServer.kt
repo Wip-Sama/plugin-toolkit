@@ -152,7 +152,7 @@ class LocalJsonRpcServer(
      * Handles an incoming NDJSON JSON-RPC 2.0 connection. When [socket] is supplied,
      * configures `socket.soTimeout > 0` for bounded reads alongside idle-timeout checks.
      */
-    fun handle(
+    override fun handle(
         firstLine: String,
         reader: BufferedReader,
         writer: BufferedWriter,

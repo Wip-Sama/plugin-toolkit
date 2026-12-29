@@ -24,7 +24,6 @@ import kotlinx.coroutines.launch
 import kotlinx.io.Buffer
 import kotlinx.io.readByteArray
 import kotlinx.serialization.json.Json
-import org.koin.core.component.KoinComponent
 import org.wip.plugintoolkit.api.PluginManifest
 import org.wip.plugintoolkit.core.model.localized
 import org.wip.plugintoolkit.core.notification.NotificationService
@@ -54,7 +53,7 @@ class RepoManager(
     internal val allowInsecureLocalhost: Boolean = false,
     private val maxFetchBytes: Long = DEFAULT_MAX_FETCH_BYTES,
     private val maxTextBytes: Long = DEFAULT_MAX_TEXT_BYTES
-) : KoinComponent {
+) {
 
     private val noRedirectClient: HttpClient = getOrCreateNoRedirectHttpClient(client)
 
@@ -608,10 +607,7 @@ class RepoManager(
     }
 
     private fun emitToast(message: String) {
-        val service = notificationService ?: runCatching {
-            getKoin().getOrNull<NotificationService>()
-        }.getOrNull()
-        service?.toast(message.localized)
+        notificationService?.toast(message.localized)
     }
 
     private sealed interface FetchOutcome {

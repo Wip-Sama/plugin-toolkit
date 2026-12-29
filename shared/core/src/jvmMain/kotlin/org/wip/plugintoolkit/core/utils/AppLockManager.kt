@@ -153,6 +153,20 @@ object AppLockManager {
      */
     fun interface JsonRpcConnectionHandler {
         fun handle(firstLine: String, reader: BufferedReader, writer: BufferedWriter, expectedToken: String)
+
+        /**
+         * Socket-aware overload invoked by [AppLockManager] so handlers such as
+         * `LocalJsonRpcServer` can configure native `socket.soTimeout` directly.
+         */
+        fun handle(
+            firstLine: String,
+            reader: BufferedReader,
+            writer: BufferedWriter,
+            expectedToken: String,
+            socket: Socket?
+        ) {
+            handle(firstLine, reader, writer, expectedToken)
+        }
     }
 
     private var randomAccessFile: RandomAccessFile? = null
@@ -827,7 +841,7 @@ object AppLockManager {
                 val rpc = jsonRpcHandler
                 if (rpc != null) {
                     socket.soTimeout = 0
-                    rpc.handle(firstLine, reader, writer, expectedToken)
+                    rpc.handle(firstLine, reader, writer, expectedToken, socket)
                 } else {
                     Logger.w { "AppLockManager: Received JSON-RPC frame but no handler is registered" }
                     writer.write(

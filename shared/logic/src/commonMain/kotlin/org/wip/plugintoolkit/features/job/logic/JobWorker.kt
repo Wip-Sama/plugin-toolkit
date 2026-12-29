@@ -21,16 +21,13 @@ import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonPrimitive
-import org.koin.core.component.KoinComponent
-import org.koin.core.component.get
-import org.koin.core.component.inject
 import org.wip.plugintoolkit.api.ExecutionResult
 import org.wip.plugintoolkit.api.JobHandle
 import org.wip.plugintoolkit.api.PluginRequest
 import org.wip.plugintoolkit.api.PluginSignal
 import org.wip.plugintoolkit.core.notification.NotificationService
+import org.wip.plugintoolkit.core.utils.DefaultSemanticRegistry
 import org.wip.plugintoolkit.core.utils.FormatUtils
-import org.wip.plugintoolkit.core.utils.PlatformPathUtils
 import org.wip.plugintoolkit.features.job.model.BackgroundJob
 import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
@@ -45,16 +42,40 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.milliseconds
 
+/**
+ * Explicit runtime dependencies for [JobWorker] and [FlowEngine], avoiding any static Koin
+ * `GlobalContext` lookups while permitting lazy resolution of mutually-dependent services
+ * (such as [PluginManager] and [PluginLifecycleCoordinator], which themselves depend on [JobManager]).
+ */
+class JobWorkerDependencies(
+    val settingsRepository: SettingsRepository,
+    val settingsPersistence: SettingsPersistence = settingsRepository.persistence,
+    val scratchDiskManager: ScratchDiskManager = ScratchDiskManager(settingsRepository, settingsPersistence),
+    val sandboxCleanupManager: SandboxCleanupManager? = null,
+    val notificationService: NotificationService? = null,
+    private val pluginManagerProvider: () -> PluginManager? = { null },
+    private val lifecycleCoordinatorProvider: () -> PluginLifecycleCoordinator? = { null },
+    private val executorRegistryProvider: () -> SystemNodeExecutorRegistry = {
+        DefaultSystemNodeExecutorRegistry(DefaultSemanticRegistry())
+    }
+) {
+    val pluginManager: PluginManager? get() = pluginManagerProvider()
+    val lifecycleCoordinator: PluginLifecycleCoordinator? get() = lifecycleCoordinatorProvider()
+    val executorRegistry: SystemNodeExecutorRegistry get() = executorRegistryProvider()
+}
 
 class JobWorker(
     val workerId: Int,
     private val manager: JobManager,
-    scope: CoroutineScope
-) : KoinComponent {
-    private val pluginManager: PluginManager by inject()
-    private val lifecycleCoordinator: PluginLifecycleCoordinator by inject()
-    private val settingsRepository: SettingsRepository by inject()
-    private val notificationService: NotificationService by inject()
+    scope: CoroutineScope,
+    private val dependencies: JobWorkerDependencies = manager.workerDependencies
+) {
+    private val settingsRepository: SettingsRepository get() = dependencies.settingsRepository
+    private val settingsPersistence: SettingsPersistence get() = dependencies.settingsPersistence
+    private val scratchDiskManager: ScratchDiskManager get() = dependencies.scratchDiskManager
+    private val sandboxCleanupManager: SandboxCleanupManager? get() = dependencies.sandboxCleanupManager
+    private val notificationService: NotificationService? get() = dependencies.notificationService
+    private val lifecycleCoordinator: PluginLifecycleCoordinator? get() = dependencies.lifecycleCoordinator
     private val isWorkerActive = AtomicBoolean(true)
     private val hardStopped = AtomicBoolean(false)
     private val started = AtomicBoolean(false)
@@ -69,12 +90,12 @@ class JobWorker(
         get() = workerJob
 
     private val executorRegistry: SystemNodeExecutorRegistry by lazy {
-        try {
-            get<SystemNodeExecutorRegistry>()
-        } catch (e: Exception) {
-            DefaultSystemNodeExecutorRegistry(get())
-        }
+        dependencies.executorRegistry
     }
+
+    private fun requirePluginManager(): PluginManager =
+        dependencies.pluginManager
+            ?: throw IllegalStateException("PluginManager dependency is not configured for JobWorker $workerId")
 
     fun start() {
         if (!started.compareAndSet(false, true)) return
@@ -211,11 +232,11 @@ class JobWorker(
             throw e
         } catch (e: FlowExecutionFailureException) {
             manager.tryFailJob(job.id, e.message, resumeState = e.resumeState)
-            lifecycleCoordinator.onLifecycleJobFailed(job, e.message)
+            lifecycleCoordinator?.onLifecycleJobFailed(job, e.message)
             Logger.e(e) { "Worker $workerId flow failure during job ${job.name}" }
         } catch (e: Throwable) {
             manager.tryFailJob(job.id, e.message)
-            lifecycleCoordinator.onLifecycleJobFailed(job, e.message)
+            lifecycleCoordinator?.onLifecycleJobFailed(job, e.message)
             Logger.e(e) { "Worker $workerId exception during job ${job.name}" }
         } finally {
             val currentJob = manager.jobs.value.find { it.id == job.id }
@@ -223,7 +244,6 @@ class JobWorker(
             val preserveSandbox = currentJob?.status == JobStatus.Paused ||
                     (currentJob?.type == JobType.Flow && currentJob.status == JobStatus.Failed && currentJob.resumeState != null)
             if (!preserveSandbox) {
-                val scratchDiskManager: ScratchDiskManager = getKoin().getOrNull() ?: ScratchDiskManager()
                 val sandboxDir = runCatching {
                     scratchDiskManager.getJobSandboxDir(job.id, job.scratchDir)
                 }.getOrNull()
@@ -234,8 +254,7 @@ class JobWorker(
                         Logger.w(e) { "Worker $workerId: Failed to delete sandbox dir $sandboxDir. Registering for deferred cleanup." }
                         withContext(NonCancellable) {
                             try {
-                                val cleanupManager: SandboxCleanupManager by inject()
-                                cleanupManager.registerFailedDeletion(sandboxDir)
+                                sandboxCleanupManager?.registerFailedDeletion(sandboxDir)
                             } catch (regErr: Exception) {
                                 Logger.w(regErr) { "Worker $workerId: Failed to register deferred sandbox cleanup for $sandboxDir" }
                             }
@@ -263,15 +282,12 @@ class JobWorker(
             throw IllegalStateException("Capability '${job.capabilityName}' is an interactive UI tool and cannot be executed as a background automated capability job.")
         }
         val mutableParams = job.parameters.toMutableMap()
-        val scratchDiskManager: ScratchDiskManager = getKoin().getOrNull() ?: ScratchDiskManager()
         val sandboxDir = scratchDiskManager.getJobNodeSandboxDir(job.id, "node_0", job.scratchDir)
-        val settingsPersistence: SettingsPersistence? = getKoin().getOrNull()
-        val appDataDir = settingsPersistence?.getSettingsDir()
-            ?: runCatching { PlatformPathUtils.getAppDataDir() }.getOrElse { scratchDiskManager.getDefaultScratchDir() }
+        val appDataDir = settingsPersistence.getSettingsDir().ifBlank { scratchDiskManager.getDefaultScratchDir() }
         val extSettings = try {
             settingsRepository.settings.value.extensions
         } catch (_: Exception) {
-            try { settingsPersistence?.load()?.extensions } catch (_: Exception) { null }
+            try { settingsPersistence.load().extensions } catch (_: Exception) { null }
         }
         val outputFile = job.parameters["_outputFile"]?.let {
             if (it is JsonPrimitive) it.content else null
@@ -300,7 +316,7 @@ class JobWorker(
 
         val processor = plugin.getProcessor().getOrThrow()
         val execFs = DefaultExecutionFileSystem(sandboxDir)
-        val context = pluginManager.createPluginContext(
+        val context = requirePluginManager().createPluginContext(
             job.pluginId,
             job.id,
             allowedPaths = allowedPaths,
@@ -486,7 +502,7 @@ class JobWorker(
                 }
 
                 manager.tryCompleteJob(job.id, response.result.toString())
-                lifecycleCoordinator.onLifecycleJobCompleted(job)
+                lifecycleCoordinator?.onLifecycleJobCompleted(job)
             }
 
             is ExecutionResult.Paused -> {
@@ -497,7 +513,7 @@ class JobWorker(
                 val enhancedMessage =
                     "Capability invocation failed (Plugin: '${job.pluginId}', Capability: '${job.capabilityName}'): ${result.message}"
                 manager.tryFailJob(job.id, enhancedMessage)
-                lifecycleCoordinator.onLifecycleJobFailed(job, enhancedMessage)
+                lifecycleCoordinator?.onLifecycleJobFailed(job, enhancedMessage)
             }
         }
     }
@@ -506,7 +522,7 @@ class JobWorker(
         val plugin = PluginLoader.getPluginById(job.pluginId)
             ?: throw Exception("Plugin ${job.pluginId} not found")
 
-        val context = pluginManager.createPluginContext(job.pluginId, job.id)
+        val context = requirePluginManager().createPluginContext(job.pluginId, job.id)
 
         // Register a simple handle for cancellation
         val jobExecution = currentCoroutineContext()[kotlinx.coroutines.Job]!!
@@ -545,7 +561,7 @@ class JobWorker(
                 val error = "Setup timed out after ${timeout}ms"
                 Logger.e(e) { "Worker $workerId: Setup timed out for '${job.pluginId}'" }
                 manager.tryFailJob(job.id, error)
-                lifecycleCoordinator.onLifecycleJobFailed(job, error)
+                lifecycleCoordinator?.onLifecycleJobFailed(job, error)
                 return
             } catch (e: CancellationException) {
                 Logger.w { "Worker $workerId: Setup job for '${job.pluginId}' was cancelled" }
@@ -554,7 +570,7 @@ class JobWorker(
                 val error = e.message ?: "Setup failed with exception"
                 Logger.e(e) { "Worker $workerId: Exception during setup of '${job.pluginId}': $error" }
                 manager.tryFailJob(job.id, error)
-                lifecycleCoordinator.onLifecycleJobFailed(job, error)
+                lifecycleCoordinator?.onLifecycleJobFailed(job, error)
                 return
             }
 
@@ -562,7 +578,7 @@ class JobWorker(
                 val error = setupResult.exceptionOrNull()?.message ?: "Setup failed"
                 Logger.e { "Worker $workerId: Setup failed for '${job.pluginId}': $error" }
                 manager.tryFailJob(job.id, error)
-                lifecycleCoordinator.onLifecycleJobFailed(job, error)
+                lifecycleCoordinator?.onLifecycleJobFailed(job, error)
                 return
             }
             manager.addJobLog(job.id, "Setup successful.")
@@ -572,14 +588,14 @@ class JobWorker(
         manager.updateJobProgress(job.id, 1.0f)
         manager.addJobLog(job.id, "Setup phase completed.")
         manager.tryCompleteJob(job.id, "Success")
-        lifecycleCoordinator.onLifecycleJobCompleted(job)
+        lifecycleCoordinator?.onLifecycleJobCompleted(job)
     }
 
     private suspend fun executeUpdateJob(job: BackgroundJob) {
         val plugin = PluginLoader.getPluginById(job.pluginId)
             ?: throw Exception("Plugin ${job.pluginId} not found")
 
-        val context = pluginManager.createPluginContext(job.pluginId, job.id)
+        val context = requirePluginManager().createPluginContext(job.pluginId, job.id)
 
         // Register a simple handle for cancellation
         val jobExecution = currentCoroutineContext()[kotlinx.coroutines.Job]!!
@@ -618,7 +634,7 @@ class JobWorker(
                 val error = "Update timed out after ${timeout}ms"
                 Logger.e(e) { "Worker $workerId: Update timed out for '${job.pluginId}'" }
                 manager.tryFailJob(job.id, error)
-                lifecycleCoordinator.onLifecycleJobFailed(job, error)
+                lifecycleCoordinator?.onLifecycleJobFailed(job, error)
                 return
             } catch (e: CancellationException) {
                 Logger.w { "Worker $workerId: Update job for '${job.pluginId}' was cancelled" }
@@ -627,7 +643,7 @@ class JobWorker(
                 val error = e.message ?: "Update failed with exception"
                 Logger.e(e) { "Worker $workerId: Exception during update of '${job.pluginId}': $error" }
                 manager.tryFailJob(job.id, error)
-                lifecycleCoordinator.onLifecycleJobFailed(job, error)
+                lifecycleCoordinator?.onLifecycleJobFailed(job, error)
                 return
             }
 
@@ -635,7 +651,7 @@ class JobWorker(
                 val error = updateResult.exceptionOrNull()?.message ?: "Update failed"
                 Logger.e { "Worker $workerId: Update failed for '${job.pluginId}': $error" }
                 manager.tryFailJob(job.id, error)
-                lifecycleCoordinator.onLifecycleJobFailed(job, error)
+                lifecycleCoordinator?.onLifecycleJobFailed(job, error)
                 return
             }
             manager.addJobLog(job.id, "Update successful.")
@@ -645,14 +661,14 @@ class JobWorker(
         manager.updateJobProgress(job.id, 1.0f)
         manager.addJobLog(job.id, "Update phase completed.")
         manager.tryCompleteJob(job.id, "Success")
-        lifecycleCoordinator.onLifecycleJobCompleted(job)
+        lifecycleCoordinator?.onLifecycleJobCompleted(job)
     }
 
     private suspend fun executeValidationJob(job: BackgroundJob) {
         val plugin = PluginLoader.getPluginById(job.pluginId)
             ?: throw Exception("Plugin ${job.pluginId} not found")
 
-        val context = pluginManager.createPluginContext(job.pluginId, job.id)
+        val context = requirePluginManager().createPluginContext(job.pluginId, job.id)
 
         // Register a simple handle for cancellation
         val jobExecution = currentCoroutineContext()[kotlinx.coroutines.Job]!!
@@ -686,7 +702,7 @@ class JobWorker(
             val error = "Validation timed out after ${timeout}ms"
             Logger.e(e) { "Worker $workerId: Validation timed out for '${job.pluginId}'" }
             manager.tryFailJob(job.id, error)
-            lifecycleCoordinator.onLifecycleJobFailed(job, error)
+            lifecycleCoordinator?.onLifecycleJobFailed(job, error)
             return
         } catch (e: CancellationException) {
             Logger.w { "Worker $workerId: Validation job for '${job.pluginId}' was cancelled" }
@@ -695,7 +711,7 @@ class JobWorker(
             val error = e.message ?: "Validation failed with exception"
             Logger.e(e) { "Worker $workerId: Exception during validation of '${job.pluginId}': $error" }
             manager.tryFailJob(job.id, error)
-            lifecycleCoordinator.onLifecycleJobFailed(job, error)
+            lifecycleCoordinator?.onLifecycleJobFailed(job, error)
             return
         }
 
@@ -703,7 +719,7 @@ class JobWorker(
             val error = validationResult.exceptionOrNull()?.message ?: "Validation failed"
             Logger.w { "Worker $workerId: Validation failed for '${job.pluginId}': $error" }
             manager.tryFailJob(job.id, error)
-            lifecycleCoordinator.onLifecycleJobFailed(job, error)
+            lifecycleCoordinator?.onLifecycleJobFailed(job, error)
             return
         }
 
@@ -711,7 +727,7 @@ class JobWorker(
         manager.addJobLog(job.id, "Validation successful.")
         Logger.i { "Worker $workerId: Validation successful for '${job.pluginId}'" }
         manager.tryCompleteJob(job.id, "Success")
-        lifecycleCoordinator.onLifecycleJobCompleted(job)
+        lifecycleCoordinator?.onLifecycleJobCompleted(job)
     }
 
     private suspend fun executePluginActionJob(job: BackgroundJob) {
@@ -719,7 +735,7 @@ class JobWorker(
             ?: throw Exception("Plugin ${job.pluginId} not found")
 
         val processor = plugin.getProcessor().getOrThrow()
-        val context = pluginManager.createPluginContext(job.pluginId, job.id)
+        val context = requirePluginManager().createPluginContext(job.pluginId, job.id)
 
         // Register a simple handle for cancellation
         val jobExecution = currentCoroutineContext()[kotlinx.coroutines.Job]!!
@@ -770,18 +786,18 @@ class JobWorker(
             manager.updateJobProgress(job.id, 1.0f)
             manager.addJobLog(job.id, "Action completed successfully.")
             manager.tryCompleteJob(job.id, "Success")
-            lifecycleCoordinator.onLifecycleJobCompleted(job)
+            lifecycleCoordinator?.onLifecycleJobCompleted(job)
             if (action.showToast) {
                 val toastMsg = action.toastMessage?.takeIf { it.isNotBlank() }
                     ?: "Action '${action.name}' completed successfully."
-                notificationService.toast(toastMsg)
+                notificationService?.toast(toastMsg)
             }
         } else {
             val error = result.exceptionOrNull()?.message ?: "Action failed"
             manager.tryFailJob(job.id, error)
-            lifecycleCoordinator.onLifecycleJobFailed(job, error)
+            lifecycleCoordinator?.onLifecycleJobFailed(job, error)
             if (action.showToast) {
-                notificationService.toast("Action '${action.name}' failed: $error")
+                notificationService?.toast("Action '${action.name}' failed: $error")
             }
         }
     }
@@ -818,7 +834,7 @@ class JobWorker(
         var lastLogTimeMs = 0L
 
         val result = try {
-            pluginManager.installRemote(
+            requirePluginManager().installRemote(
                 plugin = plugin,
                 targetFolderPath = targetFolderPath,
                 onProgress = { progress ->
@@ -853,13 +869,13 @@ class JobWorker(
             manager.updateJobProgress(job.id, 1.0f)
             manager.addJobLog(job.id, "Installation completed successfully.")
             manager.tryCompleteJob(job.id, "Success")
-            lifecycleCoordinator.onLifecycleJobCompleted(job)
+            lifecycleCoordinator?.onLifecycleJobCompleted(job)
         } else {
             val error = result.exceptionOrNull()?.message ?: "Installation failed"
             manager.tryFailJob(job.id, error)
-            lifecycleCoordinator.onLifecycleJobFailed(job, error)
+            lifecycleCoordinator?.onLifecycleJobFailed(job, error)
             workerScope.launch {
-                notificationService.toast("Plugin installation failed: $error")
+                notificationService?.toast("Plugin installation failed: $error")
             }
         }
     }
@@ -867,7 +883,16 @@ class JobWorker(
 
     private suspend fun executeFlowJob(job: BackgroundJob) {
         manager.addJobLog(job.id, "Executing via FlowEngine...")
-        val engine = FlowEngine(manager, executorRegistry, pluginManager, lifecycleCoordinator, workerScope)
+        val engine = FlowEngine(
+            manager = manager,
+            executorRegistry = executorRegistry,
+            pluginManager = requirePluginManager(),
+            lifecycleCoordinator = lifecycleCoordinator,
+            workerScope = workerScope,
+            settingsRepository = settingsRepository,
+            settingsPersistence = settingsPersistence,
+            scratchDiskManager = scratchDiskManager
+        )
         engine.executeFlowJob(job)
     }
 

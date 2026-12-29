@@ -18,9 +18,6 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonPrimitive
-import org.koin.core.context.startKoin
-import org.koin.core.context.stopKoin
-import org.koin.dsl.module
 import org.wip.plugintoolkit.api.Capability
 import org.wip.plugintoolkit.api.CapabilityContext
 import org.wip.plugintoolkit.api.DataProcessor
@@ -34,8 +31,6 @@ import org.wip.plugintoolkit.api.PluginResponse
 import org.wip.plugintoolkit.api.PrimitiveType
 import org.wip.plugintoolkit.api.Requirements
 import org.wip.plugintoolkit.core.notification.NotificationService
-import org.wip.plugintoolkit.core.utils.DefaultSemanticRegistry
-import org.wip.plugintoolkit.core.utils.SemanticRegistry
 import org.wip.plugintoolkit.features.job.model.BackgroundJob
 import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
@@ -80,11 +75,10 @@ class JobWorkerReliabilityTest {
 
     @AfterTest
     fun tearDown() {
-        runCatching { stopKoin() }
         unmockkAll()
     }
 
-    private fun startTestKoin(
+    private fun createWorkerDependencies(
         persistence: SettingsPersistence,
         settingsRepo: SettingsRepository,
         pluginManager: PluginManager,
@@ -92,21 +86,15 @@ class JobWorkerReliabilityTest {
         notificationService: NotificationService,
         scratchDiskManager: ScratchDiskManager,
         cleanupManager: SandboxCleanupManager
-    ) {
-        stopKoin()
-        startKoin {
-            modules(module {
-                single<SettingsPersistence> { persistence }
-                single { settingsRepo }
-                single { pluginManager }
-                single { lifecycleCoordinator }
-                single { notificationService }
-                single { scratchDiskManager }
-                single { cleanupManager }
-                single<SemanticRegistry> { DefaultSemanticRegistry() }
-            })
-        }
-    }
+    ): JobWorkerDependencies = JobWorkerDependencies(
+        settingsRepository = settingsRepo,
+        settingsPersistence = persistence,
+        scratchDiskManager = scratchDiskManager,
+        sandboxCleanupManager = cleanupManager,
+        notificationService = notificationService,
+        pluginManagerProvider = { pluginManager },
+        lifecycleCoordinatorProvider = { lifecycleCoordinator }
+    )
 
     @Test
     fun testStopGracefullyWhileIdleCompletesWorkerLifecycle() = runTest {
@@ -116,16 +104,17 @@ class JobWorkerReliabilityTest {
             val persistence = FakeSettingsPersistence(tempDir.absolutePath)
             val settingsRepo = SettingsRepository(persistence, realScope)
             settingsRepo.isLoaded.first { it }
-            startTestKoin(
+            val scratch = ScratchDiskManager(settingsRepo, persistence)
+            val workerDeps = createWorkerDependencies(
                 persistence,
                 settingsRepo,
                 mockk(relaxed = true),
                 mockk(relaxed = true),
                 mockk(relaxed = true),
-                ScratchDiskManager(),
+                scratch,
                 SandboxCleanupManager()
             )
-            val manager = JobManager(realScope, settingsRepo)
+            val manager = JobManager(realScope, settingsRepo, scratch, workerDeps)
             manager.stopAll()
 
             val worker = JobWorker(10, manager, realScope)
@@ -163,7 +152,7 @@ class JobWorkerReliabilityTest {
             every { mockScratch.getJobNodeSandboxDir(any(), any(), any()) } returns File(tempDir, "sb/node_0").apply { mkdirs() }.absolutePath
             every { mockScratch.getJobSandboxDir(any(), any()) } returns File(tempDir, "sb").apply { mkdirs() }.absolutePath
 
-            startTestKoin(persistence, settingsRepo, mockPluginManager, mockLifecycle, mockNotification, mockScratch, SandboxCleanupManager())
+            val workerDeps = createWorkerDependencies(persistence, settingsRepo, mockPluginManager, mockLifecycle, mockNotification, mockScratch, SandboxCleanupManager())
 
             mockkObject(PluginLoader)
             val mockEntry = mockk<PluginEntry>(relaxed = true)
@@ -188,7 +177,7 @@ class JobWorkerReliabilityTest {
                 ExecutionResult.Success(PluginResponse(JsonPrimitive("completed-ok")))
             }
 
-            val manager = JobManager(realScope, settingsRepo)
+            val manager = JobManager(realScope, settingsRepo, mockScratch, workerDeps)
             manager.stopAll()
 
             val worker = JobWorker(1, manager, realScope)
@@ -269,7 +258,7 @@ class JobWorkerReliabilityTest {
             every { mockScratch.getJobNodeSandboxDir(any(), any(), any()) } returns File(tempDir, "sb/node_0").apply { mkdirs() }.absolutePath
             every { mockScratch.getJobSandboxDir(any(), any()) } returns File(tempDir, "sb").apply { mkdirs() }.absolutePath
 
-            startTestKoin(persistence, settingsRepo, mockPluginManager, mockLifecycle, mockNotification, mockScratch, SandboxCleanupManager())
+            val workerDeps = createWorkerDependencies(persistence, settingsRepo, mockPluginManager, mockLifecycle, mockNotification, mockScratch, SandboxCleanupManager())
 
             mockkObject(PluginLoader)
             val mockEntry = mockk<PluginEntry>(relaxed = true)
@@ -290,7 +279,7 @@ class JobWorkerReliabilityTest {
                 ExecutionResult.Success(PluginResponse(JsonPrimitive("too-late")))
             }
 
-            val manager = JobManager(realScope, settingsRepo)
+            val manager = JobManager(realScope, settingsRepo, mockScratch, workerDeps)
             val job = BackgroundJob(
                 id = "timeout-cap-job",
                 name = "Timeout Cap Job",
@@ -347,7 +336,7 @@ class JobWorkerReliabilityTest {
                 registered.complete(firstArg())
             }
 
-            startTestKoin(persistence, settingsRepo, mockPluginManager, mockLifecycle, mockNotification, mockScratch, spyCleanup)
+            val workerDeps = createWorkerDependencies(persistence, settingsRepo, mockPluginManager, mockLifecycle, mockNotification, mockScratch, spyCleanup)
 
             mockkObject(PluginLoader)
             val mockEntry = mockk<PluginEntry>(relaxed = true)
@@ -371,7 +360,7 @@ class JobWorkerReliabilityTest {
                 ExecutionResult.Success(PluginResponse(JsonPrimitive("never")))
             }
 
-            val manager = JobManager(realScope, settingsRepo)
+            val manager = JobManager(realScope, settingsRepo, mockScratch, workerDeps)
             val job = BackgroundJob(
                 id = "cancel-cleanup-job",
                 name = "Cancel Cleanup Job",
@@ -413,7 +402,7 @@ class JobWorkerReliabilityTest {
             every { mockScratch.getJobNodeSandboxDir(any(), any(), any()) } returns File(tempDir, "sb/node_0").apply { mkdirs() }.absolutePath
             every { mockScratch.getJobSandboxDir(any(), any()) } returns File(tempDir, "sb").apply { mkdirs() }.absolutePath
 
-            startTestKoin(persistence, settingsRepo, mockPluginManager, mockLifecycle, mockNotification, mockScratch, SandboxCleanupManager())
+            val workerDeps = createWorkerDependencies(persistence, settingsRepo, mockPluginManager, mockLifecycle, mockNotification, mockScratch, SandboxCleanupManager())
 
             mockkObject(PluginLoader)
             val mockEntry = mockk<PluginEntry>(relaxed = true)
@@ -458,7 +447,7 @@ class JobWorkerReliabilityTest {
             coEvery { mockProcessor.runAction(testAction, any(), any()) } returns Result.success(Unit)
             coEvery { mockProcessor.process(any(), any()) } returns ExecutionResult.Paused(JsonPrimitive("checkpoint-1"))
 
-            val manager = JobManager(realScope, settingsRepo)
+            val manager = JobManager(realScope, settingsRepo, mockScratch, workerDeps)
             val jobs = listOf(
                 BackgroundJob("j-setup", "Setup", JobType.Setup, pluginId = "life-plugin", capabilityName = "setup", keepResult = true),
                 BackgroundJob("j-update", "Update", JobType.Update, pluginId = "life-plugin", capabilityName = "update", keepResult = true),
@@ -512,7 +501,7 @@ class JobWorkerReliabilityTest {
             every { mockScratch.getJobNodeSandboxDir(any(), any(), any()) } returns File(tempDir, "sb/node_0").apply { mkdirs() }.absolutePath
             every { mockScratch.getJobSandboxDir(any(), any()) } returns File(tempDir, "sb").apply { mkdirs() }.absolutePath
 
-            startTestKoin(persistence, settingsRepo, mockPluginManager, mockLifecycle, mockNotification, mockScratch, SandboxCleanupManager())
+            val workerDeps = createWorkerDependencies(persistence, settingsRepo, mockPluginManager, mockLifecycle, mockNotification, mockScratch, SandboxCleanupManager())
 
             mockkObject(PluginLoader)
             mockkObject(ProcessMemoryUtils)
@@ -547,7 +536,7 @@ class JobWorkerReliabilityTest {
                 0L
             }
 
-            val manager = JobManager(realScope, settingsRepo)
+            val manager = JobManager(realScope, settingsRepo, mockScratch, workerDeps)
             manager.stopAll()
 
             val worker = JobWorker(99, manager, realScope)

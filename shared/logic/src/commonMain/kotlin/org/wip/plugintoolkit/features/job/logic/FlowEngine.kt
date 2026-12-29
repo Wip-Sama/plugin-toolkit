@@ -23,8 +23,6 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
-import org.koin.core.component.KoinComponent
-import org.koin.core.component.inject
 import org.wip.plugintoolkit.api.DataType
 import org.wip.plugintoolkit.api.ExecutionResult
 import org.wip.plugintoolkit.api.JobHandle
@@ -42,6 +40,7 @@ import org.wip.plugintoolkit.features.plugin.logic.PluginManager
 import org.wip.plugintoolkit.features.plugin.utils.CapabilityLockStatus
 import org.wip.plugintoolkit.features.plugin.utils.CapabilityLockUtils
 import org.wip.plugintoolkit.features.settings.logic.SettingsPersistence
+import org.wip.plugintoolkit.features.settings.logic.SettingsRepository
 import kotlin.concurrent.Volatile
 
 internal val FlowJson: Json = Json {
@@ -69,10 +68,12 @@ class FlowEngine(
     private val manager: JobManager,
     private val executorRegistry: SystemNodeExecutorRegistry,
     private val pluginManager: PluginManager,
-    private val lifecycleCoordinator: PluginLifecycleCoordinator,
-    private val workerScope: CoroutineScope
-) : KoinComponent {
-    private val settingsRepository: org.wip.plugintoolkit.features.settings.logic.SettingsRepository by inject()
+    private val lifecycleCoordinator: PluginLifecycleCoordinator?,
+    private val workerScope: CoroutineScope,
+    private val settingsRepository: SettingsRepository = manager.settingsRepository,
+    private val settingsPersistence: SettingsPersistence = settingsRepository.persistence,
+    private val scratchDiskManager: ScratchDiskManager = manager.scratchDiskManager
+) {
 
     private class GraphExecutionControl(initialPaused: Boolean) {
         @Volatile
@@ -98,7 +99,6 @@ class FlowEngine(
         manager.addJobLog(job.id, "Starting flow execution for '${job.capabilityName}'...")
         manager.updateJobProgress(job.id, 0.0f)
 
-        val settingsPersistence: SettingsPersistence by inject()
         val appDataDir = settingsPersistence.getSettingsDir()
         val flow = loadFlowDefinition(
             appDataDir = appDataDir,
@@ -127,7 +127,6 @@ class FlowEngine(
             if (!outputFileStr.isNullOrBlank() && job.keepResult) {
                 val extSettings = runCatching { settingsRepository.settings.value.extensions }.getOrNull()
                 val jobSandboxDir = runCatching {
-                    val scratchDiskManager: ScratchDiskManager = getKoin().getOrNull() ?: ScratchDiskManager()
                     scratchDiskManager.getJobSandboxDir(job.id, job.scratchDir)
                 }.getOrNull()
                 try {
@@ -157,7 +156,6 @@ class FlowEngine(
             if (!outputFileStr.isNullOrBlank() && job.keepResult) {
                 val extSettings = runCatching { settingsRepository.settings.value.extensions }.getOrNull()
                 val jobSandboxDir = runCatching {
-                    val scratchDiskManager: ScratchDiskManager = getKoin().getOrNull() ?: ScratchDiskManager()
                     scratchDiskManager.getJobSandboxDir(job.id, job.scratchDir)
                 }.getOrNull()
                 try {
@@ -186,14 +184,14 @@ class FlowEngine(
 
             manager.addJobLog(job.id, "Flow executed successfully. Final output results: $finalJson")
             manager.tryCompleteJob(job.id, finalJson)
-            lifecycleCoordinator.onLifecycleJobCompleted(job)
+            lifecycleCoordinator?.onLifecycleJobCompleted(job)
         } catch (e: PauseFlowException) {
             manager.addJobLog(job.id, "Flow requested pause mid-work.")
             manager.tryPauseJob(job.id, e.resumeState as JsonObject)
         } catch (e: FlowExecutionFailureException) {
             manager.addJobLog(job.id, "Flow failed at node '${e.nodeTitle}': ${e.message}")
             manager.tryFailJob(job.id, e.message, resumeState = e.resumeState)
-            lifecycleCoordinator.onLifecycleJobFailed(job, e.message)
+            lifecycleCoordinator?.onLifecycleJobFailed(job, e.message)
             throw e
         } catch (e: CancellationException) {
             throw e
@@ -445,7 +443,6 @@ class FlowEngine(
                     val executedLoopBodyIds = mutableSetOf<Long>()
                     val flowWorkspace = Path(appDataDir, FLOW_WORKSPACE_SUBDIR).toString()
                     val currentJobSandboxDir = runCatching {
-                        val scratchDiskManager: ScratchDiskManager = getKoin().getOrNull() ?: ScratchDiskManager()
                         scratchDiskManager.getJobSandboxDir(job.id, job.scratchDir)
                     }.getOrNull()
                     val currentExtSettings = runCatching { settingsRepository.settings.value.extensions }.getOrNull()
@@ -565,7 +562,6 @@ class FlowEngine(
                         if (jsonVal !is JsonNull) capabilityParameters[port.id] = jsonVal
                     }
 
-                    val scratchDiskManager: ScratchDiskManager = getKoin().getOrNull() ?: ScratchDiskManager()
                     val nodeSandbox = scratchDiskManager.getJobNodeSandboxDir(job.id, "node_${node.id}", job.scratchDir)
 
                     node.capability.parameters?.forEach { (key, meta) ->

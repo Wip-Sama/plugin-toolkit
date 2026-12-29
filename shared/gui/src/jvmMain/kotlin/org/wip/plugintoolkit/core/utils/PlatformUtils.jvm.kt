@@ -453,10 +453,8 @@ actual object PlatformUtils {
         )
     }
 
-    private fun resolveVerifiedUpdateDir(): File? {
-        val dirPath = runCatching { PlatformPathUtils.getAppDataDir() }.getOrNull()
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
+    private fun resolveVerifiedUpdateDir(explicitDir: String? = null): File? {
+        val dirPath = explicitDir?.trim()?.takeIf { it.isNotEmpty() }
             ?: runCatching { SystemConfigDetector.detect().getAppDataDir() }.getOrNull()
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
@@ -478,17 +476,17 @@ actual object PlatformUtils {
         }
     }
 
-    actual suspend fun installUpdate(path: String) {
+    actual suspend fun installUpdate(path: String, verifiedUpdateDir: String?) {
         val launched = withContext(Dispatchers.IO) {
-            val verifiedUpdateDir = resolveVerifiedUpdateDir()
-            if (verifiedUpdateDir == null) {
+            val resolvedUpdateDir = resolveVerifiedUpdateDir(verifiedUpdateDir)
+            if (resolvedUpdateDir == null) {
                 Logger.e { "Refusing to launch installer: verified update directory could not be resolved" }
                 return@withContext false
             }
 
             val canonicalInstaller = validateInstallerPath(
                 path = path,
-                verifiedUpdateDir = verifiedUpdateDir
+                verifiedUpdateDir = resolvedUpdateDir
             ) ?: return@withContext false
 
             val currentInstallDir = getCurrentInstallDir()

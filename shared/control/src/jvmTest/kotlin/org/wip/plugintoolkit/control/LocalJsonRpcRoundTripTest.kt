@@ -37,6 +37,9 @@ import org.wip.plugintoolkit.control.rpc.AdminRpcAuthorizer
 import org.wip.plugintoolkit.control.rpc.AdminRpcRequestContext
 import org.wip.plugintoolkit.control.rpc.LocalJsonRpcServer
 import org.wip.plugintoolkit.control.rpc.RemoteJsonRpcToolkitClient
+import org.wip.plugintoolkit.core.utils.AppLockManager
+import org.wip.plugintoolkit.core.utils.LockOwnerType
+import org.wip.plugintoolkit.core.utils.LockResult
 import org.wip.plugintoolkit.features.job.model.JobProgress
 import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
@@ -51,7 +54,9 @@ import java.io.OutputStreamWriter
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.encodeToJsonElement
@@ -860,6 +865,115 @@ class LocalJsonRpcRoundTripTest {
         } finally {
             runCatching { rawServerSocket.close() }
             serverThread.join(1_000L)
+        }
+    }
+
+    @Test
+    fun testAppLockManagerForwardsSocketToLocalJsonRpcServerWithNativeSoTimeout() = runTest {
+        val lockDir = Files.createTempDirectory("rpc_applock_socket_seam").toFile()
+        val observedSoTimeout = AtomicInteger(-1)
+        val idleServer = LocalJsonRpcServer(
+            client = stubClient,
+            ownerType = "DESKTOP",
+            idleTimeoutMs = 200L
+        )
+        val trackingHandler = object : AppLockManager.JsonRpcConnectionHandler {
+            override fun handle(
+                firstLine: String,
+                reader: BufferedReader,
+                writer: BufferedWriter,
+                expectedToken: String
+            ) {
+                error("Expected AppLockManager to invoke socket-aware JsonRpcConnectionHandler overload")
+            }
+
+            override fun handle(
+                firstLine: String,
+                reader: BufferedReader,
+                writer: BufferedWriter,
+                expectedToken: String,
+                socket: Socket?
+            ) {
+                assertNotNull(socket, "AppLockManager must forward underlying Socket to LocalJsonRpcServer")
+                // Dispatch through the interface type to verify LocalJsonRpcServer overrides the 5-arg seam.
+                val handlerInterface: AppLockManager.JsonRpcConnectionHandler = idleServer
+                handlerInterface.handle(firstLine, reader, writer, expectedToken, socket)
+                observedSoTimeout.set(runCatching { socket.soTimeout }.getOrDefault(-1))
+            }
+        }
+
+        try {
+            val acquired = AppLockManager.acquireLock(lockDir, ownerType = LockOwnerType.DESKTOP)
+            assertTrue(acquired is LockResult.Acquired, "Expected lock acquisition to succeed, got $acquired")
+            AppLockManager.setJsonRpcHandler(trackingHandler)
+
+            val port = requireNotNull(AppLockManager.getCurrentIpcPort())
+            val token = requireNotNull(AppLockManager.getCurrentIpcToken())
+
+            Socket(InetAddress.getLoopbackAddress(), port).use { clientSocket ->
+                clientSocket.soTimeout = 3000
+                val reader = BufferedReader(InputStreamReader(clientSocket.getInputStream(), Charsets.UTF_8))
+                val writer = BufferedWriter(OutputStreamWriter(clientSocket.getOutputStream(), Charsets.UTF_8))
+                val authReq = JsonRpcRequest(
+                    id = 1L,
+                    method = RpcMethods.RPC_AUTHENTICATE,
+                    params = ControlJson.encodeToJsonElement(
+                        AuthRequest(token = token, clientName = "seam-test", clientVersion = "1.0.0")
+                    )
+                )
+                writer.write(ControlJson.encodeToString(authReq))
+                writer.write("\n")
+                writer.flush()
+                val authLine = reader.readLine()
+                assertNotNull(authLine)
+                assertTrue(authLine.contains("\"authenticated\":true"))
+
+                // Remain idle past idleTimeoutMs; server must close socket via native soTimeout loop.
+                val eof = withContext(Dispatchers.IO) {
+                    withTimeout(3_000L) {
+                        runCatching { reader.readLine() }.getOrNull()
+                    }
+                }
+                assertNull(eof, "Idle connection over AppLockManager must close cleanly after idleTimeoutMs")
+            }
+
+            assertTrue(
+                observedSoTimeout.get() in 1..200,
+                "LocalJsonRpcServer must configure native socket.soTimeout > 0, observed=${observedSoTimeout.get()}"
+            )
+
+            // Also verify direct production registration without any wrapper handler
+            AppLockManager.setJsonRpcHandler(idleServer)
+            Socket(InetAddress.getLoopbackAddress(), port).use { clientSocket ->
+                clientSocket.soTimeout = 3000
+                val reader = BufferedReader(InputStreamReader(clientSocket.getInputStream(), Charsets.UTF_8))
+                val writer = BufferedWriter(OutputStreamWriter(clientSocket.getOutputStream(), Charsets.UTF_8))
+                val authReq = JsonRpcRequest(
+                    id = 2L,
+                    method = RpcMethods.RPC_AUTHENTICATE,
+                    params = ControlJson.encodeToJsonElement(
+                        AuthRequest(token = token, clientName = "direct-seam-test", clientVersion = "1.0.0")
+                    )
+                )
+                writer.write(ControlJson.encodeToString(authReq))
+                writer.write("\n")
+                writer.flush()
+                val authLine = reader.readLine()
+                assertNotNull(authLine)
+                assertTrue(authLine.contains("\"authenticated\":true"))
+
+                val eof = withContext(Dispatchers.IO) {
+                    withTimeout(3_000L) {
+                        runCatching { reader.readLine() }.getOrNull()
+                    }
+                }
+                assertNull(eof, "Direct LocalJsonRpcServer registration must also close idle connections cleanly")
+            }
+        } finally {
+            AppLockManager.setJsonRpcHandler(null)
+            idleServer.shutdown()
+            AppLockManager.releaseLock()
+            lockDir.deleteRecursively()
         }
     }
 }

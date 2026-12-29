@@ -1,6 +1,7 @@
 package org.wip.plugintoolkit.features.plugin.logic
 
 import co.touchlab.kermit.Logger
+import io.ktor.client.HttpClient
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,8 +42,8 @@ import org.wip.plugintoolkit.core.utils.writeOwnerOnlyFileAtomically
 import org.wip.plugintoolkit.features.job.logic.JobManager
 import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
-import org.wip.plugintoolkit.features.flows.logic.FlowRepository
 import org.wip.plugintoolkit.features.flows.logic.getAllReferencedPluginIds
+import org.wip.plugintoolkit.features.flows.model.Flow
 import org.wip.plugintoolkit.features.plugin.model.InstalledPlugin
 import org.wip.plugintoolkit.features.plugin.model.PluginSettingsStore
 import org.wip.plugintoolkit.features.settings.logic.SettingsRepository
@@ -55,8 +56,6 @@ import kotlinx.collections.immutable.persistentListOf
 import org.wip.plugintoolkit.api.ProcessWatcher
 import org.wip.plugintoolkit.features.job.utils.LiveProcessWatcher
 
-import org.koin.core.component.KoinComponent
-import org.koin.core.component.inject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.locks.ReentrantLock
@@ -88,15 +87,11 @@ class PluginLifecycleManager(
     private val registry: PluginRegistry,
     private val jobManager: JobManager,
     private val settingsRepository: SettingsRepository,
-    private val fileSystem: FileSystem
-) : KoinComponent {
-    private val notificationService: NotificationService by inject()
-    private val httpClient: io.ktor.client.HttpClient?
-        get() = try {
-            getKoin().getOrNull()
-        } catch (_: Exception) {
-            null
-        }
+    private val fileSystem: FileSystem,
+    private val notificationService: NotificationService? = null,
+    private val httpClient: HttpClient? = null,
+    private val flowsProvider: () -> List<Flow> = { emptyList() }
+) {
     private val _loadedPlugins = MutableStateFlow<Set<String>>(emptySet())
     val loadedPlugins: StateFlow<Set<String>> = _loadedPlugins.asStateFlow()
 
@@ -517,18 +512,11 @@ class PluginLifecycleManager(
         val indirectJobs = allRunningJobs.filter { job ->
             if (job.type == JobType.Capability && job.pluginId in pkgSet) return@filter true
             if (job.type == JobType.Flow) {
-                val flowRepository: FlowRepository? = try {
-                    getKoin().getOrNull()
-                } catch (_: Exception) {
-                    null
-                }
-                if (flowRepository != null) {
-                    val allFlows = flowRepository.flows.value
-                    val rootFlow = allFlows.find { it.name == job.capabilityName }
-                    if (rootFlow != null) {
-                        val usedPlugins = rootFlow.getAllReferencedPluginIds(allFlows)
-                        return@filter usedPlugins.any { it in pkgSet }
-                    }
+                val allFlows = flowsProvider()
+                val rootFlow = allFlows.find { it.name == job.capabilityName }
+                if (rootFlow != null) {
+                    val usedPlugins = rootFlow.getAllReferencedPluginIds(allFlows)
+                    return@filter usedPlugins.any { it in pkgSet }
                 }
             }
             false
@@ -833,7 +821,7 @@ class PluginLifecycleManager(
             },
             defaultSettings = defaultSettings,
             onShowToast = { message ->
-                notificationService.toast(message)
+                notificationService?.toast(message)
             },
             onShowNotification = { title, message, type ->
                 val mappedType = when (type) {
@@ -841,7 +829,7 @@ class PluginLifecycleManager(
                     PluginNotificationType.ERROR -> NotificationType.Error
                     PluginNotificationType.INFO, PluginNotificationType.SUCCESS -> NotificationType.Info
                 }
-                notificationService.notify(title, message, mappedType)
+                notificationService?.notify(title, message, mappedType)
             }
         ).apply {
             dynamicHostFileSystem = trackedHostFs

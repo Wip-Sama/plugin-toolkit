@@ -3,14 +3,17 @@ package org.wip.plugintoolkit.core
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import org.koin.core.context.GlobalContext
 import org.koin.core.context.startKoin
 import org.koin.core.context.stopKoin
+import org.koin.dsl.koinApplication
 import org.koin.dsl.module
 import org.koin.test.KoinTest
 import org.koin.test.get
 import org.wip.plugintoolkit.core.notification.NotificationService
 import org.wip.plugintoolkit.core.utils.FileSystem
 import org.wip.plugintoolkit.core.utils.SemanticRegistry
+import org.wip.plugintoolkit.features.flows.logic.FlowExecutionGuard
 import org.wip.plugintoolkit.features.job.logic.JobManager
 import org.wip.plugintoolkit.features.job.logic.SandboxCleanupManager
 import org.wip.plugintoolkit.features.job.logic.ScratchDiskManager
@@ -26,10 +29,12 @@ import org.wip.plugintoolkit.features.plugin.model.PluginSettingsStore
 import org.wip.plugintoolkit.features.plugin.sdui.PluginUiSessionManager
 import org.wip.plugintoolkit.features.settings.logic.SettingsPersistence
 import org.wip.plugintoolkit.features.settings.logic.SettingsRepository
+import java.nio.file.Files
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -128,5 +133,58 @@ class StandaloneKoinResolutionTest : KoinTest {
         val store = pluginManager.loadPluginSettings(testPluginId)
         assertNotNull(store)
         pluginManager.savePluginSettings(testPluginId, PluginSettingsStore())
+    }
+
+    @Test
+    fun testIsolatedKoinApplicationRepeatedOpenCloseAndPostCloseProvidersNeverThrowOrTouchGlobalContext() = runTest {
+        stopKoin()
+        assertNull(GlobalContext.getOrNull())
+
+        val tempRoot = Files.createTempDirectory("ptk_isolated_koin_cycles").toFile()
+        try {
+            repeat(3) { cycle ->
+                val cycleDir = tempRoot.resolve("cycle_$cycle").apply { mkdirs() }
+                val config = PortableSystemConfig(cycleDir.absolutePath)
+                val isolatedApp = koinApplication {
+                    modules(
+                        coroutineModule,
+                        if (cycle % 2 == 0) logicModule else createStandaloneLogicModule(),
+                        module {
+                            single<SystemConfig> { config }
+                        }
+                    )
+                }
+
+                val koin = isolatedApp.koin
+                val jobManager = koin.get<JobManager>()
+                val lifecycleManager = koin.get<PluginLifecycleManager>()
+                val httpClient = koin.get<HttpClient>()
+                val flowGuard = koin.getOrNull<FlowExecutionGuard>()
+
+                assertNotNull(jobManager.workerDependencies.pluginManager)
+                assertNotNull(jobManager.workerDependencies.lifecycleCoordinator)
+                assertNotNull(jobManager.workerDependencies.executorRegistry)
+                assertNull(GlobalContext.getOrNull(), "Isolated koinApplication must never populate GlobalContext")
+
+                jobManager.stopAll()
+                httpClient.close()
+                isolatedApp.close()
+
+                // Post-close lookups from captured Koin Scope lambdas must degrade gracefully without ClosedScopeException
+                assertNull(jobManager.workerDependencies.pluginManager)
+                assertNull(jobManager.workerDependencies.lifecycleCoordinator)
+                assertNotNull(
+                    jobManager.workerDependencies.executorRegistry,
+                    "Eagerly wired executorRegistry must remain available without querying a closed Koin Scope"
+                )
+                if (flowGuard != null) {
+                    assertFalse(flowGuard.isFlowLocked("nonexistent_flow"))
+                }
+                assertTrue(lifecycleManager.ensureSafeToUnload(listOf(testPluginId)).isSuccess)
+                assertNull(GlobalContext.getOrNull())
+            }
+        } finally {
+            tempRoot.deleteRecursively()
+        }
     }
 }

@@ -18,6 +18,6 @@ expect object PluginLoader {
     fun getPlugins(): List<PluginEntry>
     fun getPlugin(jarPath: String): PluginEntry?
     fun getPluginById(pluginId: String): PluginEntry?
-    fun getPluginInstallPath(pluginId: String): String?
+    fun getPluginInstallPath(pluginId: String, explicitInstallDir: String? = null): String?
     fun getPluginJarPath(pluginId: String): String?
 }

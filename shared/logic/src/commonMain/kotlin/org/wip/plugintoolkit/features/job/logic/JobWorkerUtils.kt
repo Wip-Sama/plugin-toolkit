@@ -17,8 +17,8 @@ import org.wip.plugintoolkit.api.DataType
 import org.wip.plugintoolkit.api.ParameterRole
 import org.wip.plugintoolkit.api.PluginManifest
 import org.wip.plugintoolkit.api.PrimitiveType
+import org.wip.plugintoolkit.core.DefaultSystemConfig
 import org.wip.plugintoolkit.core.utils.FileUtils
-import org.wip.plugintoolkit.core.utils.PlatformPathUtils
 import org.wip.plugintoolkit.features.flows.logic.PathPatternResolver
 import org.wip.plugintoolkit.features.flows.logic.SystemNodesRegistry
 import org.wip.plugintoolkit.features.flows.model.Flow
@@ -628,7 +628,7 @@ object SystemPathSecurity {
                 }
 
                 val effectiveAppDataDir = appDataDir?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: runCatching { PlatformPathUtils.getAppDataDir() }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: runCatching { DefaultSystemConfig().getAppDataDir() }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
 
                 if (effectiveAppDataDir != null) {
                     val appDataCanonical = try {

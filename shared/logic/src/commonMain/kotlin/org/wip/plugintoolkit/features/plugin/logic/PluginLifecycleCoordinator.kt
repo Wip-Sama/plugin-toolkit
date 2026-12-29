@@ -15,7 +15,6 @@ import org.wip.plugintoolkit.features.job.model.JobType
 import org.wip.plugintoolkit.features.plugin.model.PluginLifecycleStatus
 import org.wip.plugintoolkit.features.plugin.utils.SettingsUtils
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.time.Clock
 
 sealed interface LifecycleAction {
     val targetPkg: String
@@ -122,7 +121,6 @@ class PluginLifecycleCoordinator(
     )
 
     private val pluginActors = ConcurrentHashMap<String, PluginActor>()
-    private val actionJobSequence = atomic(0L)
     private val isShutdown = atomic(false)
 
     private fun getActor(pkg: String): Channel<LifecycleAction> {
@@ -511,9 +509,7 @@ class PluginLifecycleCoordinator(
                         markAsInvalidated(action.pkg, errorMsg)
                     } else {
                         val job = BackgroundJob(
-                            id = "action_${action.pkg}_${action.action.functionName}_${
-                                Clock.System.now().toEpochMilliseconds()
-                            }_${actionJobSequence.incrementAndGet()}",
+                            id = JobManager.nextJobId("action_${action.pkg}_${action.action.functionName}"),
                             name = "Action: ${action.action.name} (${plugin.name})",
                             type = JobType.PluginAction,
                             pluginId = action.pkg,

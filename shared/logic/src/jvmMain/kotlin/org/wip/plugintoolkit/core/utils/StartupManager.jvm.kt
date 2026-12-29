@@ -7,8 +7,6 @@ import kotlinx.io.buffered
 import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
 import kotlinx.io.writeString
-import org.koin.core.component.KoinComponent
-import org.koin.core.component.inject
 import org.wip.plugintoolkit.core.SystemConfig
 import java.io.File
 import java.io.InputStreamReader
@@ -16,7 +14,7 @@ import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
-actual object StartupManager : KoinComponent {
+actual object StartupManager {
     private const val REG_COMMAND_TIMEOUT_SECONDS: Long = 10L
     private const val OUTPUT_DRAIN_JOIN_MS: Long = 1_000L
     private const val MAX_CAPTURED_OUTPUT_CHARS: Int = 4_096
@@ -24,33 +22,28 @@ actual object StartupManager : KoinComponent {
     private const val ASCII_FIRST_PRINTABLE: Int = 0x20
     private const val ASCII_DEL: Int = 0x7F
 
-    private val appConfig: SystemConfig by inject()
-
     private val osName = System.getProperty("os.name").lowercase(Locale.ENGLISH)
     private val isWindows = osName.contains("win")
     private val isLinux = osName.contains("linux")
 
-    private val appName get() = appConfig.STARTUP_APP_NAME
-    private val backgroundFlag get() = appConfig.STARTUP_FLAG_BACKGROUND
-
-    actual suspend fun setLaunchAtStartup(enabled: Boolean, minimized: Boolean) {
+    actual suspend fun setLaunchAtStartup(appConfig: SystemConfig, enabled: Boolean, minimized: Boolean) {
         if (appConfig.isPortable) return
         withContext(Dispatchers.IO) {
             if (isWindows) {
-                setWindowsStartup(enabled, minimized)
+                setWindowsStartup(appConfig, enabled, minimized)
             } else if (isLinux) {
-                setLinuxStartup(enabled, minimized)
+                setLinuxStartup(appConfig, enabled, minimized)
             }
         }
     }
 
-    actual suspend fun isLaunchAtStartupEnabled(): Boolean {
+    actual suspend fun isLaunchAtStartupEnabled(appConfig: SystemConfig): Boolean {
         if (appConfig.isPortable) return false
         return withContext(Dispatchers.IO) {
             if (isWindows) {
-                isWindowsStartupEnabled()
+                isWindowsStartupEnabled(appConfig)
             } else if (isLinux) {
-                isLinuxStartupEnabled()
+                isLinuxStartupEnabled(appConfig)
             } else {
                 false
             }
@@ -256,8 +249,10 @@ actual object StartupManager : KoinComponent {
         )
     }
 
-    private fun setWindowsStartup(enabled: Boolean, minimized: Boolean) {
+    private fun setWindowsStartup(appConfig: SystemConfig, enabled: Boolean, minimized: Boolean) {
         val registryPath = appConfig.WINDOWS_STARTUP_REGISTRY_PATH ?: return
+        val appName = appConfig.STARTUP_APP_NAME
+        val backgroundFlag = appConfig.STARTUP_FLAG_BACKGROUND
         val regExe = resolveRegExePath()
         val command = if (enabled) {
             val exePath = getExecutablePath() ?: return
@@ -293,8 +288,9 @@ actual object StartupManager : KoinComponent {
         }
     }
 
-    private fun isWindowsStartupEnabled(): Boolean {
+    private fun isWindowsStartupEnabled(appConfig: SystemConfig): Boolean {
         val registryPath = appConfig.WINDOWS_STARTUP_REGISTRY_PATH ?: return false
+        val appName = appConfig.STARTUP_APP_NAME
         val regExe = resolveRegExePath()
         return try {
             val result = runProcessBounded(listOf(regExe, "query", registryPath, "/v", appName))
@@ -312,9 +308,11 @@ actual object StartupManager : KoinComponent {
         }
     }
 
-    private fun setLinuxStartup(enabled: Boolean, minimized: Boolean) {
+    private fun setLinuxStartup(appConfig: SystemConfig, enabled: Boolean, minimized: Boolean) {
         val autostartDirName = appConfig.LINUX_AUTOSTART_DIR ?: return
         val desktopFilename = appConfig.LINUX_DESKTOP_FILENAME ?: return
+        val appName = appConfig.STARTUP_APP_NAME
+        val backgroundFlag = appConfig.STARTUP_FLAG_BACKGROUND
         val autostartDirPath = "${System.getProperty("user.home")}/$autostartDirName"
         val autostartDir = Path(autostartDirPath)
         val desktopFile = Path("$autostartDirPath/$desktopFilename")
@@ -358,7 +356,7 @@ actual object StartupManager : KoinComponent {
         SystemFileSystem.sink(desktopFile).buffered().use { it.writeString(content) }
     }
 
-    private fun isLinuxStartupEnabled(): Boolean {
+    private fun isLinuxStartupEnabled(appConfig: SystemConfig): Boolean {
         val autostartDirName = appConfig.LINUX_AUTOSTART_DIR ?: return false
         val desktopFilename = appConfig.LINUX_DESKTOP_FILENAME ?: return false
         val autostartDirPath = "${System.getProperty("user.home")}/$autostartDirName"

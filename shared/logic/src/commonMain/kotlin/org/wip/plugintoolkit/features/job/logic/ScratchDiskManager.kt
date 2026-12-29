@@ -2,9 +2,9 @@ package org.wip.plugintoolkit.features.job.logic
 
 import co.touchlab.kermit.Logger
 import kotlinx.io.files.Path
-import org.koin.core.component.KoinComponent
+import org.wip.plugintoolkit.core.DefaultSystemConfig
+import org.wip.plugintoolkit.core.SystemConfig
 import org.wip.plugintoolkit.core.utils.FileUtils
-import org.wip.plugintoolkit.core.utils.PlatformPathUtils
 import org.wip.plugintoolkit.features.settings.logic.SettingsPersistence
 import org.wip.plugintoolkit.features.settings.logic.SettingsRepository
 import org.wip.plugintoolkit.features.settings.model.ScratchDiskConfig
@@ -23,8 +23,9 @@ class ScratchDiskManager(
     private val settingsRepository: SettingsRepository? = null,
     private val settingsPersistence: SettingsPersistence? = null,
     private val customScratchDisksProvider: (() -> List<ScratchDiskConfig>)? = null,
-    private val customFallbackDirProvider: (() -> String)? = null
-) : KoinComponent {
+    private val customFallbackDirProvider: (() -> String)? = null,
+    private val appConfig: SystemConfig? = null
+) {
 
     companion object {
         const val MIN_FREE_SPACE_BYTES: Long = 10L * 1024L * 1024L // 10 MB minimum space
@@ -184,8 +185,9 @@ class ScratchDiskManager(
     fun getDefaultScratchDir(): String {
         return customFallbackDirProvider?.invoke()
             ?: settingsPersistence?.getSettingsDir()
-            ?: runCatching { getKoin().getOrNull<SettingsPersistence>()?.getSettingsDir() }.getOrNull()
-            ?: PlatformPathUtils.getAppDataDir()
+            ?: settingsRepository?.persistence?.getSettingsDir()
+            ?: appConfig?.getAppDataDir()
+            ?: DefaultSystemConfig().getAppDataDir()
     }
 
     /**

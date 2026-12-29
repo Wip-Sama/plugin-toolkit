@@ -31,13 +31,8 @@ class FlowRepository(
     private val appConfig: SystemConfig,
     private val executionGuard: FlowExecutionGuard? = null
 ) {
-    private val resolvedExecutionGuard: FlowExecutionGuard? by lazy {
-        executionGuard ?: try {
-            org.koin.mp.KoinPlatform.getKoin().getOrNull()
-        } catch (_: Exception) {
-            null
-        }
-    }
+    private val resolvedExecutionGuard: FlowExecutionGuard?
+        get() = executionGuard
     private val json = Json {
         prettyPrint = true
         ignoreUnknownKeys = true

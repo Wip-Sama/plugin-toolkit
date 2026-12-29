@@ -87,13 +87,13 @@ class HostFileSystemImplTest {
     @Test
     fun testSystemPathSecurityCustomBlacklistRemovalOfDefaults() {
         val userCustomBlacklist = listOf("/custom/blocked/folder")
-        assertTrue(
+        assertFalse(
             SystemPathSecurity.isPathAllowed(
                 "/etc/passwd",
                 FileAccessMode.Blacklist,
                 customBlacklist = userCustomBlacklist
             ),
-            "Removed default blacklisted path should be allowed when user customizes blacklist"
+            "Built-in blacklisted system paths must remain blocked under union semantics (BUILTIN_BLACKLIST + customBlacklist)"
         )
         assertFalse(
             SystemPathSecurity.isPathAllowed(
@@ -102,6 +102,14 @@ class HostFileSystemImplTest {
                 customBlacklist = userCustomBlacklist
             ),
             "User specified blacklisted path should be blocked"
+        )
+        assertTrue(
+            SystemPathSecurity.isPathAllowed(
+                allowedDir,
+                FileAccessMode.Blacklist,
+                customBlacklist = userCustomBlacklist
+            ),
+            "Non-blacklisted user directory should remain allowed"
         )
     }
 

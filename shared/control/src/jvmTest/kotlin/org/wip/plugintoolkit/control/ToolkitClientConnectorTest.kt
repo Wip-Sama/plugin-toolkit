@@ -1,5 +1,7 @@
 package org.wip.plugintoolkit.control
 
+import io.mockk.coEvery
+import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -8,14 +10,29 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonPrimitive
 import org.koin.core.context.GlobalContext
 import org.koin.core.qualifier.named
+import org.wip.plugintoolkit.api.Capability
+import org.wip.plugintoolkit.api.DataProcessor
+import org.wip.plugintoolkit.api.DataType
+import org.wip.plugintoolkit.api.ExecutionResult
+import org.wip.plugintoolkit.api.PluginEntry
+import org.wip.plugintoolkit.api.PluginInfo
+import org.wip.plugintoolkit.api.PluginManifest
+import org.wip.plugintoolkit.api.PluginResponse
+import org.wip.plugintoolkit.api.PrimitiveType
+import org.wip.plugintoolkit.api.Requirements
+import org.wip.plugintoolkit.control.model.CapabilityRunRequest
+import org.wip.plugintoolkit.control.model.FlowRunRequest
+import org.wip.plugintoolkit.control.model.JobDetailDto
 import org.wip.plugintoolkit.control.protocol.ToolkitErrorCode
 import org.wip.plugintoolkit.control.protocol.ToolkitException
 import org.wip.plugintoolkit.core.PortableSystemConfig
@@ -23,6 +40,17 @@ import org.wip.plugintoolkit.core.notification.NotificationService
 import org.wip.plugintoolkit.core.notification.NotificationType
 import org.wip.plugintoolkit.core.utils.AppLockManager
 import org.wip.plugintoolkit.core.utils.LockOwnerType
+import org.wip.plugintoolkit.features.flows.logic.FlowRepository
+import org.wip.plugintoolkit.features.flows.model.Connection
+import org.wip.plugintoolkit.features.flows.model.Flow
+import org.wip.plugintoolkit.features.flows.model.InputPort
+import org.wip.plugintoolkit.features.flows.model.Node
+import org.wip.plugintoolkit.features.flows.model.Offset
+import org.wip.plugintoolkit.features.flows.model.OutputPort
+import org.wip.plugintoolkit.features.job.model.JobStatus
+import org.wip.plugintoolkit.features.plugin.logic.PluginLoader
+import org.wip.plugintoolkit.features.plugin.logic.PluginRegistry
+import org.wip.plugintoolkit.features.plugin.model.InstalledPlugin
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
@@ -295,6 +323,176 @@ class ToolkitClientConnectorTest {
 
         val settingsFile = File(config.getAppDataDir(), config.SETTINGS_FILE_NAME)
         assertFalse(settingsFile.exists(), "safeMode=true must suppress settings.json writes to disk")
+        assertNull(GlobalContext.getOrNull())
+    }
+
+    @Test
+    fun testStandaloneExecutesCapabilityAndFlowJobsWithoutGlobalContext() = runTest {
+        assertNull(GlobalContext.getOrNull(), "GlobalContext must be null before standalone job/flow test")
+        val config = PortableSystemConfig(tempDir.absolutePath)
+        val pluginId = "org.test.standalone.runner"
+        val pluginInstallDir = File(tempDir, "plugins/$pluginId").apply { mkdirs() }
+
+        val capability = Capability(
+            name = "echo_text",
+            description = "Echoes input text",
+            returnType = DataType.Primitive(PrimitiveType.STRING)
+        )
+        val manifest = PluginManifest(
+            manifestVersion = "1.0",
+            plugin = PluginInfo(
+                id = pluginId,
+                name = "Standalone Runner Plugin",
+                version = "1.0.0",
+                description = "Test plugin for isolated Koin execution"
+            ),
+            capabilities = listOf(capability),
+            requirements = Requirements(minMemoryMb = 64, minExecutionTimeMs = 100)
+        )
+        val processor = mockk<DataProcessor>(relaxed = true)
+        every { processor.observeProgress() } returns null
+        coEvery { processor.process(any(), any()) } answers {
+            ExecutionResult.Success(PluginResponse(result = JsonPrimitive("isolated-ok")))
+        }
+        val entry = mockk<PluginEntry>(relaxed = true)
+        every { entry.getManifest() } returns Result.success(manifest)
+        every { entry.getProcessor() } returns Result.success(processor)
+
+        PluginLoader.registerPlugin(entry, pluginInstallDir.absolutePath)
+        var capturedRegistry: PluginRegistry? = null
+        var capturedFlowRepo: FlowRepository? = null
+
+        val session = ToolkitClientConnector.connectWithHooks(
+            options = ConnectionOptions(
+                systemConfig = config,
+                mode = ConnectionMode.STANDALONE,
+                initProfile = StandaloneInitProfile.PLUGINS_METADATA,
+                safeMode = false
+            ),
+            afterKoinCreated = { koin ->
+                capturedRegistry = koin.get()
+                capturedFlowRepo = koin.get()
+            }
+        )
+        try {
+            assertNull(GlobalContext.getOrNull(), "GlobalContext must remain null after standalone connect")
+            val registry = requireNotNull(capturedRegistry)
+            val flowRepo = requireNotNull(capturedFlowRepo)
+
+            registry.addOrUpdatePlugin(
+                InstalledPlugin(
+                    pkg = pluginId,
+                    name = "Standalone Runner Plugin",
+                    version = "1.0.0",
+                    installPath = pluginInstallDir.absolutePath,
+                    isEnabled = true,
+                    isValidated = true,
+                    isSetupCompleted = true
+                )
+            )
+
+            // 1. Execute a real capability job via standalone JobManager/JobWorker without GlobalContext
+            val capJob = session.client.runCapability(
+                CapabilityRunRequest(
+                    pkg = pluginId,
+                    capabilityName = "echo_text",
+                    saveResults = true
+                )
+            )
+            val completedCapJob: JobDetailDto = withContext(Dispatchers.Default) {
+                withTimeout(10_000L) {
+                    var done: JobDetailDto? = null
+                    while (done == null) {
+                        val current = session.client.getJob(capJob.summary.id)
+                        if (current.summary.status == JobStatus.Completed || current.summary.status == JobStatus.Failed) {
+                            done = current
+                        } else {
+                            delay(20L)
+                        }
+                    }
+                    done
+                }
+            }
+            assertEquals(
+                JobStatus.Completed,
+                completedCapJob.summary.status,
+                "Capability job failed without GlobalContext: ${completedCapJob.summary.errorMessage}"
+            )
+            assertEquals("\"isolated-ok\"", completedCapJob.result)
+            assertNull(GlobalContext.getOrNull(), "Capability job execution must never populate GlobalContext")
+
+            // 2. Execute a real flow job via standalone JobWorker/FlowEngine without GlobalContext
+            val flowName = "isolated_flow"
+            val inputNode = Node.FlowInputNode(
+                id = 1L,
+                position = Offset.Zero,
+                outputs = listOf(OutputPort(id = "output_data", name = "out", dataType = DataType.Primitive(PrimitiveType.STRING))),
+                defaultValue = "hello"
+            )
+            val capNode = Node.CapabilityNode(
+                id = 2L,
+                position = Offset.Zero,
+                pluginInfo = manifest.plugin,
+                capability = capability,
+                inputs = listOf(InputPort(id = "input", name = "input", dataType = DataType.Primitive(PrimitiveType.STRING))),
+                outputs = listOf(OutputPort(id = "result", name = "result", dataType = DataType.Primitive(PrimitiveType.STRING)))
+            )
+            val outputNode = Node.FlowOutputNode(
+                id = 3L,
+                position = Offset.Zero,
+                inputs = listOf(InputPort(id = "input_data", name = "in", dataType = DataType.Primitive(PrimitiveType.STRING)))
+            )
+            flowRepo.saveFlow(
+                Flow(
+                    name = flowName,
+                    nodes = listOf(inputNode, capNode, outputNode),
+                    connections = listOf(
+                        Connection(1L, "output_data", 2L, "input"),
+                        Connection(2L, "result", 3L, "input_data")
+                    )
+                )
+            )
+            withContext(Dispatchers.Default) {
+                withTimeout(5_000L) {
+                    flowRepo.flows.first { flows -> flows.any { it.name == flowName } }
+                }
+            }
+
+            val flowJob = session.client.runFlow(
+                FlowRunRequest(
+                    flowName = flowName,
+                    saveResults = true
+                )
+            )
+            val completedFlowJob: JobDetailDto = withContext(Dispatchers.Default) {
+                withTimeout(10_000L) {
+                    var done: JobDetailDto? = null
+                    while (done == null) {
+                        val current = session.client.getJob(flowJob.summary.id)
+                        if (current.summary.status == JobStatus.Completed || current.summary.status == JobStatus.Failed) {
+                            done = current
+                        } else {
+                            delay(20L)
+                        }
+                    }
+                    done
+                }
+            }
+            assertEquals(
+                JobStatus.Completed,
+                completedFlowJob.summary.status,
+                "Flow job failed without GlobalContext: ${completedFlowJob.summary.errorMessage}"
+            )
+            assertTrue(
+                completedFlowJob.result?.contains("isolated-ok") == true,
+                "Expected flow output to contain 'isolated-ok', got: ${completedFlowJob.result}"
+            )
+            assertNull(GlobalContext.getOrNull(), "Flow job execution must never populate GlobalContext")
+        } finally {
+            session.closeAsync()
+            PluginLoader.unloadAll()
+        }
+
         assertNull(GlobalContext.getOrNull())
     }
 }

@@ -700,23 +700,24 @@ class FlowFileSecurityRegressionTest {
             }
             val settingsRepo = SettingsRepository(persistence, backgroundScope)
             settingsRepo.updateSettings { persistence.settings }
-            val jobManager = JobManager(backgroundScope, settingsRepo)
             val scratchDiskManager = ScratchDiskManager(settingsRepo, persistence)
             val mockPluginManager = mockk<PluginManager>(relaxed = true)
             val mockLifecycleCoordinator = mockk<PluginLifecycleCoordinator>(relaxed = true)
             val cleanupManager = SandboxCleanupManager()
-
-            startKoin {
-                modules(module {
-                    single<SettingsPersistence> { persistence }
-                    single { settingsRepo }
-                    single { scratchDiskManager }
-                    single { cleanupManager }
-                    single { mockPluginManager }
-                    single { mockLifecycleCoordinator }
-                    single<SemanticRegistry> { DefaultSemanticRegistry() }
-                })
-            }
+            val workerDeps = JobWorkerDependencies(
+                settingsRepository = settingsRepo,
+                settingsPersistence = persistence,
+                scratchDiskManager = scratchDiskManager,
+                sandboxCleanupManager = cleanupManager,
+                pluginManagerProvider = { mockPluginManager },
+                lifecycleCoordinatorProvider = { mockLifecycleCoordinator }
+            )
+            val jobManager = JobManager(
+                scope = backgroundScope,
+                settingsRepository = settingsRepo,
+                scratchDiskManager = scratchDiskManager,
+                workerDependencies = workerDeps
+            )
 
             mockkObject(PluginLoader)
             val mockPluginEntry = mockk<PluginEntry>(relaxed = true)

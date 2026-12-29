@@ -184,7 +184,6 @@ class GuiModuleVerificationTest {
                 module {
                     single<SystemConfig> { fakeSystemConfig() }
                     single<PluginEntry> { defaultEntry }
-                    // Avoid initializing PlatformPathUtils' JVM-global lazy Koin delegate
                     single<NotificationService> { mockk(relaxed = true) }
                     single<SettingsPersistence> { fakeSettingsPersistence() }
                 }
@@ -246,7 +245,6 @@ class GuiModuleVerificationTest {
                 guiModule,
                 module {
                     single<SystemConfig> { fakeSystemConfig() }
-                    // Avoid initializing PlatformPathUtils' JVM-global lazy Koin delegate
                     single<NotificationService> { mockk(relaxed = true) }
                     single<SettingsPersistence> { fakeSettingsPersistence() }
                 }

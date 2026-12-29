@@ -110,7 +110,10 @@ class AppUpdateStore(
                     _updateState.value = UpdateState.NeedsConfirmation(outcome.update, outcome.runningJobCount)
                 }
                 is UpdateDownloadOutcome.ReadyToInstall -> {
-                    PlatformUtils.installUpdate(outcome.filePath)
+                    PlatformUtils.installUpdate(
+                        path = outcome.filePath,
+                        verifiedUpdateDir = repository.persistence.getSettingsDir()
+                    )
                     isDownloadingUpdate = false
                 }
                 is UpdateDownloadOutcome.Failed -> {

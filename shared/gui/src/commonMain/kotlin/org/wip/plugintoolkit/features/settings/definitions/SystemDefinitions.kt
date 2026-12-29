@@ -67,7 +67,11 @@ fun SettingsRegistryBuilder.systemDefinitions(
                     },
                     enabled = { !appConfig.isPortable },
                     sideEffect = { s ->
-                        StartupManager.setLaunchAtStartup(s.general.launchAtStartup, s.general.launchMinimizedAtStartup)
+                        StartupManager.setLaunchAtStartup(
+                            appConfig,
+                            s.general.launchAtStartup,
+                            s.general.launchMinimizedAtStartup
+                        )
                     }
                 ) { copy(launchAtStartup = it) }
 
@@ -78,7 +82,11 @@ fun SettingsRegistryBuilder.systemDefinitions(
                     subtitle = SettingText.Resource(Res.string.setting_launch_minimized_at_startup_subtitle),
                     enabled = { !appConfig.isPortable && it.general.launchAtStartup },
                     sideEffect = { s ->
-                        StartupManager.setLaunchAtStartup(s.general.launchAtStartup, s.general.launchMinimizedAtStartup)
+                        StartupManager.setLaunchAtStartup(
+                            appConfig,
+                            s.general.launchAtStartup,
+                            s.general.launchMinimizedAtStartup
+                        )
                     }
                 ) { copy(launchMinimizedAtStartup = it) }
 

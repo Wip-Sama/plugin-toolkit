@@ -58,7 +58,6 @@ import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.stringResource
 import org.wip.plugintoolkit.core.notification.NotificationService
 import org.wip.plugintoolkit.core.theme.ToolkitTheme
-import org.wip.plugintoolkit.core.utils.PlatformPathUtils
 import org.wip.plugintoolkit.core.utils.PlatformUtils
 import org.wip.plugintoolkit.features.job.logic.ScratchDiskManager
 import org.wip.plugintoolkit.features.settings.model.AppSettings
@@ -155,7 +154,7 @@ fun ScratchDisksDialog(
     }
     val scope = rememberCoroutineScope()
     val lazyListState = rememberLazyListState()
-    val fallbackAppData = remember { PlatformPathUtils.getAppDataDir() }
+    val fallbackAppData = remember(scratchDiskManager) { scratchDiskManager.getDefaultScratchDir() }
 
     val isInputPathValid = remember(manualPathInput) {
         manualPathInput.trim().isNotBlank()

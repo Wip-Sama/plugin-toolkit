@@ -10,22 +10,19 @@ import kotlinx.io.readString
 import kotlinx.io.writeString
 import kotlinx.serialization.json.Json
 import org.wip.plugintoolkit.core.SystemConfig
-import org.wip.plugintoolkit.core.utils.PlatformPathUtils
-import org.koin.core.component.KoinComponent
-import org.koin.core.component.inject
 import org.wip.plugintoolkit.features.settings.model.AppSettings
 
 class JvmSettingsPersistence(
+    private val appConfig: SystemConfig,
     private val isTransient: Boolean = false
-) : SettingsPersistence, KoinComponent {
-    private val appConfig: SystemConfig by inject()
+) : SettingsPersistence {
     private val json = Json {
         prettyPrint = true
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
 
-    private val settingsDirPath by lazy { PlatformPathUtils.getAppDataDir() }
+    private val settingsDirPath by lazy { appConfig.getAppDataDir() }
     private val settingsDir by lazy { Path(settingsDirPath) }
     private val settingsFile by lazy { Path("$settingsDirPath/${appConfig.SETTINGS_FILE_NAME}") }
 

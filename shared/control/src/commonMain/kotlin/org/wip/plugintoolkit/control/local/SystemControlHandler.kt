@@ -341,7 +341,11 @@ internal class SystemControlHandler(
             (path.equals("general.launchAtStartup", ignoreCase = true) ||
                 path.equals("general.launchMinimizedAtStartup", ignoreCase = true))
         ) {
-            StartupManager.setLaunchAtStartup(next.general.launchAtStartup, next.general.launchMinimizedAtStartup)
+            StartupManager.setLaunchAtStartup(
+                systemConfig,
+                next.general.launchAtStartup,
+                next.general.launchMinimizedAtStartup
+            )
         }
         settingsRepository.flush()
         return SettingsPathAccessor.get(next, path).getOrThrow()
@@ -395,7 +399,7 @@ internal class SystemControlHandler(
     suspend fun getStartupConfig(): StartupConfigDto {
         val gen = settingsRepository.settings.value.general
         return StartupConfigDto(
-            enabled = if (systemConfig.isPortable) false else StartupManager.isLaunchAtStartupEnabled(),
+            enabled = if (systemConfig.isPortable) false else StartupManager.isLaunchAtStartupEnabled(systemConfig),
             minimized = gen.launchMinimizedAtStartup,
             supported = !systemConfig.isPortable
         )
@@ -405,7 +409,7 @@ internal class SystemControlHandler(
         if (systemConfig.isPortable) {
             throw ToolkitException(ToolkitErrorCode.UNSUPPORTED, "Launch-at-startup is disabled in portable mode.")
         }
-        StartupManager.setLaunchAtStartup(enabled, minimized)
+        StartupManager.setLaunchAtStartup(systemConfig, enabled, minimized)
         settingsRepository.updateSettings { current ->
             current.copy(general = current.general.copy(launchAtStartup = enabled, launchMinimizedAtStartup = minimized))
         }

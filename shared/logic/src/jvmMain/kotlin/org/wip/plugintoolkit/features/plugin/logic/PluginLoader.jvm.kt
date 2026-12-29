@@ -87,15 +87,20 @@ actual object PluginLoader {
                 val file = File(normalizedPath)
                 val currentLastModified = if (file.exists()) file.lastModified() else 0L
 
+                val normalizedInstallPath = installPath?.trim()?.takeIf { it.isNotEmpty() }
+
                 if (forceReload) {
                     Logger.i { "Force reloading plugin: $normalizedPath" }
                     unloadPluginLocked(normalizedPath)
                 } else {
                     // If already loaded, return it (unless it was modified)
-                    loadedPlugins[normalizedPath]?.let {
-                        if (it.lastModified == currentLastModified) {
+                    loadedPlugins[normalizedPath]?.let { existing ->
+                        if (existing.lastModified == currentLastModified) {
+                            if (normalizedInstallPath != null && existing.installPath != normalizedInstallPath) {
+                                loadedPlugins[normalizedPath] = existing.copy(installPath = normalizedInstallPath)
+                            }
                             Logger.d { "Plugin already loaded and up to date: $normalizedPath" }
-                            return@synchronized Result.success(it.entry)
+                            return@synchronized Result.success(existing.entry)
                         } else {
                             Logger.i { "Plugin jar was modified, reloading: $normalizedPath" }
                             unloadPluginLocked(normalizedPath) // Unload the old version first
@@ -174,7 +179,7 @@ actual object PluginLoader {
                         classLoader = classLoader,
                         koinApp = createdKoinApp,
                         lastModified = currentLastModified,
-                        installPath = installPath?.takeIf { it.isNotBlank() }
+                        installPath = normalizedInstallPath
                     )
                     loadedPlugins[normalizedPath] = loadedPlugin
                     val previousJarPath = idToJarPath.put(pluginId, normalizedPath)
@@ -233,8 +238,11 @@ actual object PluginLoader {
         val pluginId = entry.getManifest().getOrNull()?.plugin?.id
             ?: throw IllegalArgumentException("Cannot register plugin without a valid manifest or plugin ID")
         directPlugins[pluginId] = entry
-        if (installPath != null) {
-            directPluginsInstallPath[pluginId] = installPath
+        val normalizedInstallPath = installPath?.trim()?.takeIf { it.isNotEmpty() }
+        if (normalizedInstallPath != null) {
+            directPluginsInstallPath[pluginId] = normalizedInstallPath
+        } else {
+            directPluginsInstallPath.remove(pluginId)
         }
         Logger.i { "Registered direct plugin in PluginLoader: $pluginId" }
     }
@@ -309,7 +317,9 @@ actual object PluginLoader {
         return loadedPlugins[jarPath]?.entry
     }
 
-    actual fun getPluginInstallPath(pluginId: String): String? {
+    actual fun getPluginInstallPath(pluginId: String, explicitInstallDir: String?): String? {
+        val normalizedExplicit = explicitInstallDir?.trim()?.takeIf { it.isNotEmpty() }
+        if (normalizedExplicit != null) return normalizedExplicit
         val directPath = directPluginsInstallPath[pluginId]
         if (directPath != null) return directPath
         val jarPath = idToJarPath[pluginId] ?: return null

@@ -1,6 +1,7 @@
 package org.wip.plugintoolkit.core.utils
 
 import java.io.BufferedReader
+import java.io.BufferedWriter
 import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
@@ -599,6 +600,57 @@ class AppLockManagerTest {
         }
         assertTrue(latch.await(2, TimeUnit.SECONDS))
         assertEquals("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"rpc.ping\"}", secondLineRef.get())
+    }
+
+    @Test
+    fun testJsonRpcHandlerReceivesUnderlyingSocketForNativeTimeout() {
+        val acquired = AppLockManager.acquireLock(tempDir, ownerType = LockOwnerType.DESKTOP)
+        assertIs<LockResult.Acquired>(acquired)
+
+        val receivedSocketRef = AtomicReference<Socket?>(null)
+        val configuredSoTimeoutRef = AtomicReference<Int?>(null)
+        val latch = CountDownLatch(1)
+        AppLockManager.setJsonRpcHandler(object : AppLockManager.JsonRpcConnectionHandler {
+            override fun handle(
+                firstLine: String,
+                reader: BufferedReader,
+                writer: BufferedWriter,
+                expectedToken: String
+            ) {
+                error("Socket-aware overload must be invoked by AppLockManager")
+            }
+
+            override fun handle(
+                firstLine: String,
+                reader: BufferedReader,
+                writer: BufferedWriter,
+                expectedToken: String,
+                socket: Socket?
+            ) {
+                receivedSocketRef.set(socket)
+                if (socket != null) {
+                    socket.soTimeout = 250
+                    configuredSoTimeoutRef.set(socket.soTimeout)
+                }
+                writer.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"socketForwarded\":true}}\n")
+                writer.flush()
+                latch.countDown()
+            }
+        })
+
+        val port = AppLockManager.getCurrentIpcPort()!!
+        Socket(InetAddress.getLoopbackAddress(), port).use { socket ->
+            socket.soTimeout = 2000
+            val writer = OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8)
+            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+            writer.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"rpc.authenticate\"}\n")
+            writer.flush()
+            val response = reader.readLine()
+            assertTrue(response?.contains("\"socketForwarded\":true") == true)
+        }
+        assertTrue(latch.await(2, TimeUnit.SECONDS))
+        assertNotNull(receivedSocketRef.get(), "AppLockManager must forward non-null Socket to JsonRpcConnectionHandler")
+        assertEquals(250, configuredSoTimeoutRef.get(), "Handler must be able to configure native socket.soTimeout")
     }
 
     private fun findDeadPid(): Long {

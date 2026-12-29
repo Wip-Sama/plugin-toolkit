@@ -24,7 +24,7 @@ expect object PlatformUtils {
     fun writeFile(path: String, content: String)
     fun readFileFromZip(zipPath: String, fileName: String): String?
     fun readBytesFromZip(zipPath: String, fileName: String): ByteArray?
-    suspend fun installUpdate(path: String)
+    suspend fun installUpdate(path: String, verifiedUpdateDir: String? = null)
     suspend fun saveFile(baseName: String, extension: String, bytes: ByteArray): String?
     suspend fun pickFile(title: String, allowedExtensions: List<String>): String?
     suspend fun pickFiles(title: String, allowedExtensions: List<String> = emptyList()): List<String>

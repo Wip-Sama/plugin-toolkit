@@ -419,8 +419,53 @@ class W2B2AuditRegressionTest {
                 PluginLoader.getPluginInstallPath("org.wip.w2b2.relocatable"),
                 "getPluginInstallPath must return the explicit install directory, not the staged JAR parent"
             )
+            val explicitOverrideDir = File(tempDir, "explicit_override_dir").apply { mkdirs() }
+            assertEquals(
+                explicitOverrideDir.absolutePath,
+                PluginLoader.getPluginInstallPath("org.wip.w2b2.relocatable", explicitOverrideDir.absolutePath),
+                "getPluginInstallPath must honor an explicit install directory when supplied"
+            )
+            assertEquals(
+                realInstallDir.absolutePath,
+                PluginLoader.getPluginInstallPath("org.wip.w2b2.relocatable", "   "),
+                "Blank explicit install directory must fall back to stored plugin install directory"
+            )
+
+            // Cache-hit loadPlugin(forceReload = false) with updated installPath must update stored install dir
+            val activeJar = requireNotNull(PluginLoader.getPluginJarPath("org.wip.w2b2.relocatable"))
+            val updatedInstallDir = File(tempDir, "updated_install_dir").apply { mkdirs() }
+            val cachedRes = PluginLoader.loadPlugin(
+                jarPath = activeJar,
+                forceReload = false,
+                installPath = updatedInstallDir.absolutePath
+            )
+            assertTrue(cachedRes.isSuccess)
+            assertEquals(
+                updatedInstallDir.absolutePath,
+                PluginLoader.getPluginInstallPath("org.wip.w2b2.relocatable"),
+                "Cache-hit loadPlugin must persist newly supplied explicit installPath"
+            )
+
             PluginLoader.unloadPluginById("org.wip.w2b2.relocatable")
             assertNull(PluginLoader.getPluginById("org.wip.w2b2.relocatable"))
+
+            // Direct plugin registration must trim/ignore blank installPath and clear stale path on re-registration
+            val directEntry = W2B2RelocatablePluginEntry()
+            PluginLoader.registerPlugin(directEntry, "  ${realInstallDir.absolutePath}  ")
+            assertEquals(
+                realInstallDir.absolutePath,
+                PluginLoader.getPluginInstallPath("org.wip.w2b2.relocatable")
+            )
+            PluginLoader.registerPlugin(directEntry, "   ")
+            assertNull(
+                PluginLoader.getPluginInstallPath("org.wip.w2b2.relocatable"),
+                "Blank installPath on registerPlugin must clear stale direct install path"
+            )
+            assertEquals(
+                explicitOverrideDir.absolutePath,
+                PluginLoader.getPluginInstallPath("org.wip.w2b2.relocatable", explicitOverrideDir.absolutePath)
+            )
+            PluginLoader.unloadAll()
         }
 
     // --- P0-9: Owner-only permissions on secrets.json and settings.json ---
