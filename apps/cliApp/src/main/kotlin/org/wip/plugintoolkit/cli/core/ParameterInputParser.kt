@@ -31,6 +31,12 @@ object ParameterInputParser {
                 )
             }
             val key = entry.substring(0, eqIndex).trim()
+            if (key.isEmpty()) {
+                throw ToolkitException(
+                    ToolkitErrorCode.INVALID_PARAMS,
+                    "Invalid parameter '$entry'. Parameter key must not be blank."
+                )
+            }
             val rawValue = entry.substring(eqIndex + 1)
             val resolvedValue = if (rawValue.startsWith("@") && rawValue.length > 1) {
                 val file = File(rawValue.substring(1))

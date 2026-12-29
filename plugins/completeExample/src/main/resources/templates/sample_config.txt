@@ -1,0 +1,4 @@
+# Complete Example bundled template resource
+# Extracted at runtime via PluginFileSystem.extractResource(...)
+mode=showcase
+version=2.2.0

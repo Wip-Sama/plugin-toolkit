@@ -12,6 +12,8 @@ import com.github.ajalt.clikt.parameters.options.multiple
 import com.github.ajalt.clikt.parameters.options.option
 import com.github.ajalt.clikt.parameters.options.required
 import com.github.ajalt.clikt.parameters.types.int
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.wip.plugintoolkit.cli.core.CliExitCodes
 import org.wip.plugintoolkit.cli.core.JobStreamRenderer
 import org.wip.plugintoolkit.cli.core.OutputMode
@@ -22,6 +24,7 @@ import org.wip.plugintoolkit.control.model.FlowImportRequest
 import org.wip.plugintoolkit.control.model.FlowRunRequest
 import org.wip.plugintoolkit.control.model.GuiNavigationTarget
 import org.wip.plugintoolkit.control.protocol.ToolkitErrorCode
+import org.wip.plugintoolkit.control.protocol.ToolkitException
 import org.wip.plugintoolkit.features.flows.logic.FlowConflictPolicy
 import java.io.File
 import kotlin.io.encoding.Base64
@@ -137,7 +140,9 @@ private class FlowRunCommand : ToolkitSubcommand("run", "Execute a flow and stre
     private val out by option("--out", help = "Write job result output to file")
 
     override fun run() {
-        val merged = ParameterInputParser.mergeParams(paramsFile, paramsJson, stdinParams, params)
+        val merged = cliCtx.runHandled {
+            ParameterInputParser.mergeParams(paramsFile, paramsJson, stdinParams, params)
+        }
         cliCtx.withClient(initProfile = StandaloneInitProfile.FULL_RUNTIME) { session ->
             val job = session.client.runFlow(FlowRunRequest(flowName = name, parameters = merged, saveResults = !noSaveResult))
             if (async) {
@@ -167,11 +172,13 @@ private class FlowRestartCommand : ToolkitSubcommand("restart", "Cancel any paus
     private val async by option("--async", help = "Detach immediately").flag()
 
     override fun run() {
-        val parsed = ParameterInputParser.parseKeyValuePairs(params)
+        val parsed = cliCtx.runHandled {
+            ParameterInputParser.parseKeyValuePairs(params)
+        }
         cliCtx.withClient(initProfile = StandaloneInitProfile.FULL_RUNTIME) { session ->
             val job = session.client.restartFlow(FlowRunRequest(flowName = name, parameters = parsed))
             if (async) {
-                if (cliCtx.config.outputMode == OutputMode.JSON) cliCtx.renderer.emitJson(job)
+                if (cliCtx.renderer.isMachineOutput) cliCtx.renderer.emitJson(job)
                 else cliCtx.renderer.emitInfo("Restarted flow as job: ${job.summary.id}")
             } else {
                 val exitCode = JobStreamRenderer.watchAndRender(cliCtx, session.client, job.summary.id)
@@ -189,7 +196,7 @@ private class FlowCreateCommand : ToolkitSubcommand("create", "Create a new empt
     override fun run() {
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
             val summary = session.client.createFlow(name, version, description)
-            if (cliCtx.config.outputMode == OutputMode.JSON) cliCtx.renderer.emitJson(summary)
+            if (cliCtx.renderer.isMachineOutput) cliCtx.renderer.emitJson(summary)
             else cliCtx.renderer.emitInfo("Created flow '${summary.name}'.")
         }
     }
@@ -202,7 +209,7 @@ private class FlowRenameCommand : ToolkitSubcommand("rename", "Rename an existin
     override fun run() {
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
             val summary = session.client.renameFlow(oldName, newName)
-            if (cliCtx.config.outputMode == OutputMode.JSON) cliCtx.renderer.emitJson(summary)
+            if (cliCtx.renderer.isMachineOutput) cliCtx.renderer.emitJson(summary)
             else cliCtx.renderer.emitInfo("Renamed flow '$oldName' -> '${summary.name}'.")
         }
     }
@@ -218,7 +225,7 @@ private class FlowDeleteCommand : ToolkitSubcommand("delete", "Delete a flow and
         }
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
             session.client.deleteFlow(name)
-            if (cliCtx.config.outputMode == OutputMode.JSON) cliCtx.renderer.emitJson(mapOf("deleted" to name))
+            if (cliCtx.renderer.isMachineOutput) cliCtx.renderer.emitJson(mapOf("deleted" to name))
             else cliCtx.renderer.emitInfo("Deleted flow '$name'.")
         }
     }
@@ -232,7 +239,7 @@ private class FlowMetaCommand : ToolkitSubcommand("meta", "Update flow version a
     override fun run() {
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
             val summary = session.client.updateFlowMetadata(name, version, description)
-            if (cliCtx.config.outputMode == OutputMode.JSON) cliCtx.renderer.emitJson(summary)
+            if (cliCtx.renderer.isMachineOutput) cliCtx.renderer.emitJson(summary)
             else cliCtx.renderer.emitInfo("Updated metadata for flow '${summary.name}'.")
         }
     }
@@ -244,9 +251,21 @@ private class FlowConcurrencyCommand : ToolkitSubcommand("concurrency", "Set or 
     private val reset by option("--reset", help = "Remove concurrency limit").flag()
 
     override fun run() {
+        if (max == null && !reset) {
+            cliCtx.renderer.emitError("Specify a positive concurrency limit or pass --reset.", ToolkitErrorCode.INVALID_PARAMS)
+            throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
+        }
+        if (max != null && reset) {
+            cliCtx.renderer.emitError("Cannot specify both a concurrency limit and --reset.", ToolkitErrorCode.INVALID_PARAMS)
+            throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
+        }
+        if (!reset && max != null && max!! <= 0) {
+            cliCtx.renderer.emitError("Concurrency limit must be a positive integer.", ToolkitErrorCode.INVALID_PARAMS)
+            throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
+        }
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
             val summary = session.client.setFlowMaxConcurrency(name, if (reset) null else max)
-            if (cliCtx.config.outputMode == OutputMode.JSON) cliCtx.renderer.emitJson(summary)
+            if (cliCtx.renderer.isMachineOutput) cliCtx.renderer.emitJson(summary)
             else cliCtx.renderer.emitInfo("Flow '${summary.name}' max concurrency: ${summary.maxConcurrentExecutions ?: "unlimited"}.")
         }
     }
@@ -278,8 +297,16 @@ private class FlowHealCommand : ToolkitSubcommand("heal", "Refresh broken capabi
     override fun run() {
         cliCtx.withClient(initProfile = StandaloneInitProfile.FULL_RUNTIME) { session ->
             val count = session.client.healBrokenNodes(name)
-            if (cliCtx.config.outputMode == OutputMode.JSON) cliCtx.renderer.emitJson(mapOf("flow" to name, "healedNodes" to count))
-            else cliCtx.renderer.emitInfo("Healed $count node(s) in flow '$name'.")
+            if (cliCtx.renderer.isMachineOutput) {
+                cliCtx.renderer.emitJson(
+                    buildJsonObject {
+                        put("flow", name)
+                        put("healedNodes", count)
+                    }
+                )
+            } else {
+                cliCtx.renderer.emitInfo("Healed $count node(s) in flow '$name'.")
+            }
         }
     }
 }
@@ -290,7 +317,16 @@ private class FlowMigrateCommand : ToolkitSubcommand("migrate", "Trigger flow mi
     override fun run() {
         cliCtx.withClient(initProfile = StandaloneInitProfile.FULL_RUNTIME) { session ->
             session.client.migrateFlowsForPlugin(plugin)
-            cliCtx.renderer.emitInfo("Migration pass triggered for plugin '$plugin'.")
+            if (cliCtx.renderer.isMachineOutput) {
+                cliCtx.renderer.emitJson(
+                    buildJsonObject {
+                        put("plugin", plugin)
+                        put("status", "OK")
+                    }
+                )
+            } else {
+                cliCtx.renderer.emitInfo("Migration pass triggered for plugin '$plugin'.")
+            }
         }
     }
 }
@@ -306,13 +342,39 @@ private class FlowExportCommand : ToolkitSubcommand("export", "Export a flow as 
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
             val exported = session.client.exportFlow(name, asZipBase64 = asZip, includeSubflows = !noSubflows)
             val file = File(out)
-            file.parentFile?.mkdirs()
             if (asZip) {
-                file.writeBytes(Base64.decode(exported.contentBase64 ?: ""))
+                val encoded = exported.contentBase64?.takeIf { it.isNotBlank() }
+                    ?: throw ToolkitException(
+                        ToolkitErrorCode.INTERNAL_ERROR,
+                        "Failed to export flow '$name' as ZIP: empty archive payload returned."
+                    )
+                val decodedBytes = try {
+                    Base64.decode(encoded)
+                } catch (e: IllegalArgumentException) {
+                    throw ToolkitException(
+                        ToolkitErrorCode.INTERNAL_ERROR,
+                        "Failed to decode exported ZIP payload for flow '$name': ${e.message}",
+                        cause = e
+                    )
+                }
+                if (decodedBytes.isEmpty()) {
+                    throw ToolkitException(
+                        ToolkitErrorCode.INTERNAL_ERROR,
+                        "Failed to export flow '$name' as ZIP: decoded archive payload is empty."
+                    )
+                }
+                file.parentFile?.mkdirs()
+                file.writeBytes(decodedBytes)
             } else {
-                file.writeText(exported.jsonContent ?: "", Charsets.UTF_8)
+                val jsonContent = exported.jsonContent?.takeIf { it.isNotBlank() }
+                    ?: throw ToolkitException(
+                        ToolkitErrorCode.INTERNAL_ERROR,
+                        "Failed to export flow '$name' as JSON: empty JSON payload returned."
+                    )
+                file.parentFile?.mkdirs()
+                file.writeText(jsonContent, Charsets.UTF_8)
             }
-            if (cliCtx.config.outputMode == OutputMode.JSON) cliCtx.renderer.emitJson(mapOf("flow" to name, "out" to file.path, "format" to exported.format))
+            if (cliCtx.renderer.isMachineOutput) cliCtx.renderer.emitJson(mapOf("flow" to name, "out" to file.path, "format" to exported.format))
             else cliCtx.renderer.emitInfo("Exported flow '$name' to '${file.path}'.")
         }
     }
@@ -350,18 +412,19 @@ private class FlowImportCommand : ToolkitSubcommand("import", "Import flow(s) fr
                 throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
             }
         }
-        val req = if (fromBase64) {
-            FlowImportRequest(fileName = "clipboard.zip", contentBase64 = source, conflictPolicy = policy)
-        } else {
-            val file = File(source)
-            if (!file.exists() || !file.isFile) {
-                cliCtx.renderer.emitError("File not found: '$source'.", ToolkitErrorCode.NOT_FOUND)
-                throw ProgramResult(CliExitCodes.NOT_FOUND)
-            }
-            if (file.name.endsWith(".zip", ignoreCase = true)) {
-                FlowImportRequest(fileName = file.name, contentBase64 = Base64.encode(file.readBytes()), conflictPolicy = policy)
+        val req = cliCtx.runHandled {
+            if (fromBase64) {
+                FlowImportRequest(fileName = "clipboard.zip", contentBase64 = source, conflictPolicy = policy)
             } else {
-                FlowImportRequest(fileName = file.name, jsonContent = file.readText(Charsets.UTF_8), conflictPolicy = policy)
+                val file = File(source)
+                if (!file.exists() || !file.isFile) {
+                    throw ToolkitException(ToolkitErrorCode.NOT_FOUND, "File not found: '$source'.")
+                }
+                if (file.name.endsWith(".zip", ignoreCase = true)) {
+                    FlowImportRequest(fileName = file.name, contentBase64 = Base64.encode(file.readBytes()), conflictPolicy = policy)
+                } else {
+                    FlowImportRequest(fileName = file.name, jsonContent = file.readText(Charsets.UTF_8), conflictPolicy = policy)
+                }
             }
         }
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
@@ -401,10 +464,12 @@ private class FlowDefaultsSetCommand : ToolkitSubcommand("set", "Save default in
     private val name by argument(name = "name", help = "Flow name")
     private val params by option("-p", "--param", help = "Parameter key=value (repeatable)").multiple()
     override fun run() {
-        val parsed = ParameterInputParser.parseKeyValuePairs(params)
+        val parsed = cliCtx.runHandled {
+            ParameterInputParser.parseKeyValuePairs(params)
+        }
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
             val updated = session.client.setFlowDefaults(name, parsed)
-            if (cliCtx.config.outputMode == OutputMode.JSON) cliCtx.renderer.emitJson(updated)
+            if (cliCtx.renderer.isMachineOutput) cliCtx.renderer.emitJson(updated)
             else cliCtx.renderer.emitInfo("Saved ${parsed.size} default(s) on flow '$name'.")
         }
     }
@@ -415,7 +480,16 @@ private class FlowDefaultsClearCommand : ToolkitSubcommand("clear", "Clear all s
     override fun run() {
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
             session.client.clearFlowDefaults(name)
-            cliCtx.renderer.emitInfo("Cleared default values for flow '$name'.")
+            if (cliCtx.renderer.isMachineOutput) {
+                cliCtx.renderer.emitJson(
+                    buildJsonObject {
+                        put("flow", name)
+                        put("cleared", true)
+                    }
+                )
+            } else {
+                cliCtx.renderer.emitInfo("Cleared default values for flow '$name'.")
+            }
         }
     }
 }
@@ -425,7 +499,16 @@ private class FlowEditCommand : ToolkitSubcommand("edit", "Open a flow in the ru
     override fun run() {
         cliCtx.withClient(initProfile = StandaloneInitProfile.MINIMAL) { session ->
             session.client.navigateGui(GuiNavigationTarget.FlowEditor(name))
-            cliCtx.renderer.emitInfo("Opened flow '$name' in Desktop Flow Editor.")
+            if (cliCtx.renderer.isMachineOutput) {
+                cliCtx.renderer.emitJson(
+                    buildJsonObject {
+                        put("flow", name)
+                        put("opened", true)
+                    }
+                )
+            } else {
+                cliCtx.renderer.emitInfo("Opened flow '$name' in Desktop Flow Editor.")
+            }
         }
     }
 }

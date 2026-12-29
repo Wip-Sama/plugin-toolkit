@@ -123,8 +123,8 @@ If a repository defines a `signPublicKey`, **all plugins and flows** downloaded 
 Extensions that fail verification will be blocked from loading or importing.
 
 ### Key Requirements
-- **Algorithm**: RSA with SHA-256.
-- **Key Format**: Base64-encoded X.509.
+- **Algorithms**: RSA (`SHA256withRSA`), EC / ECDSA (`SHA256withECDSA`), and Ed25519 / EdDSA.
+- **Key Formats**: Either an **X.509 certificate** (PEM via `keytool -exportcert -rfc` or raw Base64 DER) or a **raw SubjectPublicKeyInfo (SPKI) public key** (PEM or raw Base64 DER). See `docs/plugin_security_and_signing_guide.md` for details.
 
 ## Hosting a Repository
 

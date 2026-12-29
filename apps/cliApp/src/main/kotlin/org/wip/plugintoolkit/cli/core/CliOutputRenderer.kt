@@ -37,6 +37,12 @@ class CliOutputRenderer(
 
     private fun sanitizeDisplayText(text: String): String =
         if (utf8Output) text else text.replace(EM_DASH, "-")
+    /**
+     * Returns true when machine-readable JSON output (`--json` or `--ndjson`) is active.
+     */
+    val isMachineOutput: Boolean
+        get() = config.outputMode == OutputMode.JSON || config.outputMode == OutputMode.NDJSON
+
     val prettyJson: Json = Json {
         prettyPrint = true
         encodeDefaults = true
@@ -81,7 +87,7 @@ class CliOutputRenderer(
         code: ToolkitErrorCode = ToolkitErrorCode.INTERNAL_ERROR,
         details: String? = null
     ) {
-        if (config.outputMode == OutputMode.JSON || config.outputMode == OutputMode.NDJSON) {
+        if (isMachineOutput) {
             emitJson(CliErrorPayload(error = message, code = code.name, details = details))
         } else {
             val prefix = terminal.render(TextColors.red("Error [${code.name}]:"))

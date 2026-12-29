@@ -11,6 +11,8 @@ import com.github.ajalt.clikt.parameters.options.multiple
 import com.github.ajalt.clikt.parameters.options.option
 import com.github.ajalt.clikt.parameters.types.int
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.wip.plugintoolkit.api.CapabilityContext
 import org.wip.plugintoolkit.cli.core.CliExitCodes
 import org.wip.plugintoolkit.cli.core.JobStreamRenderer
@@ -41,12 +43,21 @@ private class CapListCommand : ToolkitSubcommand("list", "List capabilities expo
     private val search by option("--search", "-s", help = "Search by capability name or description")
 
     override fun run() {
-        val parsedContext = when (context?.lowercase()) {
+        val rawContext = context?.trim()
+        val parsedContext = when (rawContext?.lowercase()) {
             null, "", "all" -> null
             "standard", "standalone" -> CapabilityContext.STANDALONE_ONLY
             "flow" -> CapabilityContext.FLOW_ONLY
             "interactive" -> CapabilityContext.INTERACTIVE_ONLY
-            else -> CapabilityContext.entries.firstOrNull { it.name.equals(context, ignoreCase = true) }
+            else -> CapabilityContext.entries.firstOrNull { it.name.equals(rawContext, ignoreCase = true) }
+                ?: run {
+                    val allowed = CapabilityContext.entries.joinToString(", ") { it.name }
+                    cliCtx.renderer.emitError(
+                        "Invalid --context '$rawContext'. Allowed: standard, flow, interactive, all ($allowed).",
+                        ToolkitErrorCode.INVALID_PARAMS
+                    )
+                    throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
+                }
         }
         val profile = if (plugin != null) StandaloneInitProfile.FULL_RUNTIME else StandaloneInitProfile.FULL_RUNTIME
         cliCtx.withClient(initProfile = profile, targetPluginIds = setOfNotNull(plugin)) { session ->
@@ -129,7 +140,9 @@ private class CapRunCommand : ToolkitSubcommand("run", "Execute a plugin capabil
     private val out by option("--out", help = "Write job result output to file")
 
     override fun run() {
-        val merged = ParameterInputParser.mergeParams(paramsFile, paramsJson, stdinParams, params)
+        val merged = cliCtx.runHandled {
+            ParameterInputParser.mergeParams(paramsFile, paramsJson, stdinParams, params)
+        }
         cliCtx.withClient(initProfile = StandaloneInitProfile.FULL_RUNTIME, targetPluginIds = setOf(pkg)) { session ->
             val job = session.client.runCapability(
                 CapabilityRunRequest(
@@ -204,10 +217,12 @@ private class CapDefaultsSetCommand : ToolkitSubcommand("set", "Save default par
     private val params by option("-p", "--param", help = "Parameter key=value (repeatable)").multiple()
 
     override fun run() {
-        val parsed = ParameterInputParser.parseKeyValuePairs(params)
+        val parsed = cliCtx.runHandled {
+            ParameterInputParser.parseKeyValuePairs(params)
+        }
         cliCtx.withClient(initProfile = StandaloneInitProfile.FULL_RUNTIME, targetPluginIds = setOf(pkg)) { session ->
             val updated = session.client.setCapabilityDefaults(pkg, capability, parsed)
-            if (cliCtx.config.outputMode == OutputMode.JSON) cliCtx.renderer.emitJson(updated)
+            if (cliCtx.renderer.isMachineOutput) cliCtx.renderer.emitJson(updated)
             else cliCtx.renderer.emitInfo("Saved ${parsed.size} default(s) for $pkg:$capability.")
         }
     }
@@ -218,10 +233,12 @@ private class CapDefaultsSetGlobalCommand : ToolkitSubcommand("set-global", "Sav
     private val params by option("-p", "--param", help = "Parameter key=value (repeatable)").multiple()
 
     override fun run() {
-        val parsed: Map<String, JsonElement> = ParameterInputParser.mergeJsonParams(kvPairs = params)
+        val parsed: Map<String, JsonElement> = cliCtx.runHandled {
+            ParameterInputParser.mergeJsonParams(kvPairs = params)
+        }
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
             val updated = session.client.setGlobalCapabilityDefaults(pkg, parsed)
-            if (cliCtx.config.outputMode == OutputMode.JSON) cliCtx.renderer.emitJson(updated)
+            if (cliCtx.renderer.isMachineOutput) cliCtx.renderer.emitJson(updated)
             else cliCtx.renderer.emitInfo("Saved ${parsed.size} global default(s) for $pkg.")
         }
     }
@@ -235,7 +252,7 @@ private class CapDefaultsClearCommand : ToolkitSubcommand("clear", "Clear saved 
     override fun run() {
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
             val updated = session.client.clearCapabilityDefaults(pkg, capability, key)
-            if (cliCtx.config.outputMode == OutputMode.JSON) cliCtx.renderer.emitJson(updated)
+            if (cliCtx.renderer.isMachineOutput) cliCtx.renderer.emitJson(updated)
             else cliCtx.renderer.emitInfo("Cleared defaults for $pkg:$capability${key?.let { " ($it)" } ?: ""}.")
         }
     }
@@ -251,9 +268,23 @@ private class CapConcurrencyCommand : ToolkitSubcommand("concurrency", "Get, set
         if (max == null && !reset) {
             cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
                 val defaults = session.client.getCapabilityDefaults(pkg, capability)
-                cliCtx.renderer.emitRaw(defaults.maxConcurrency?.toString() ?: "default")
+                if (cliCtx.renderer.isMachineOutput) {
+                    cliCtx.renderer.emitJson(
+                        buildJsonObject {
+                            put("pkg", pkg)
+                            put("capability", capability)
+                            put("maxConcurrency", defaults.maxConcurrency)
+                        }
+                    )
+                } else {
+                    cliCtx.renderer.emitRaw(defaults.maxConcurrency?.toString() ?: "default")
+                }
             }
             return
+        }
+        if (max != null && reset) {
+            cliCtx.renderer.emitError("Cannot specify both a concurrency limit and --reset.", ToolkitErrorCode.INVALID_PARAMS)
+            throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
         }
         val value = if (reset) null else max
         if (!reset && (value == null || value <= 0)) {
@@ -262,7 +293,7 @@ private class CapConcurrencyCommand : ToolkitSubcommand("concurrency", "Get, set
         }
         cliCtx.withClient(initProfile = StandaloneInitProfile.FULL_RUNTIME, targetPluginIds = setOf(pkg)) { session ->
             val updated = session.client.setCapabilityMaxConcurrency(pkg, capability, value)
-            if (cliCtx.config.outputMode == OutputMode.JSON) cliCtx.renderer.emitJson(updated)
+            if (cliCtx.renderer.isMachineOutput) cliCtx.renderer.emitJson(updated)
             else cliCtx.renderer.emitInfo("Max concurrency for $pkg:$capability set to ${updated.maxConcurrency ?: "default"}.")
         }
     }

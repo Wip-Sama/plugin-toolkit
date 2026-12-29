@@ -10,6 +10,9 @@ import com.github.ajalt.clikt.parameters.options.flag
 import com.github.ajalt.clikt.parameters.options.multiple
 import com.github.ajalt.clikt.parameters.options.option
 import com.github.ajalt.mordant.terminal.prompt
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.wip.plugintoolkit.cli.core.CliExitCodes
 import org.wip.plugintoolkit.cli.core.JobStreamRenderer
 import org.wip.plugintoolkit.cli.core.OutputMode
@@ -56,6 +59,10 @@ private class PluginListCommand : ToolkitSubcommand("list", "List installed plug
     private val search by option("--search", "-s", help = "Filter by name, package ID, or description")
 
     override fun run() {
+        if (enabled && disabled) {
+            cliCtx.renderer.emitError("Options --enabled and --disabled are mutually exclusive.", ToolkitErrorCode.INVALID_PARAMS)
+            throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
+        }
         val enabledFilter = when {
             enabled -> true
             disabled -> false
@@ -159,7 +166,7 @@ private class PluginUninstallCommand : ToolkitSubcommand("uninstall", "Uninstall
         }
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
             session.client.uninstallPlugin(pkg)
-            if (cliCtx.config.outputMode == OutputMode.JSON) {
+            if (cliCtx.renderer.isMachineOutput) {
                 cliCtx.renderer.emitJson(mapOf("uninstalled" to pkg))
             } else {
                 cliCtx.renderer.emitInfo("Uninstalled plugin '$pkg'.")
@@ -190,7 +197,7 @@ private class PluginEnableCommand : ToolkitSubcommand("enable", "Enable an insta
     override fun run() {
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
             val summary = session.client.setPluginEnabled(pkg, true)
-            if (cliCtx.config.outputMode == OutputMode.JSON) cliCtx.renderer.emitJson(summary)
+            if (cliCtx.renderer.isMachineOutput) cliCtx.renderer.emitJson(summary)
             else cliCtx.renderer.emitInfo("Enabled plugin '${summary.pkg}'.")
         }
     }
@@ -201,7 +208,7 @@ private class PluginDisableCommand : ToolkitSubcommand("disable", "Disable an in
     override fun run() {
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
             val summary = session.client.setPluginEnabled(pkg, false)
-            if (cliCtx.config.outputMode == OutputMode.JSON) cliCtx.renderer.emitJson(summary)
+            if (cliCtx.renderer.isMachineOutput) cliCtx.renderer.emitJson(summary)
             else cliCtx.renderer.emitInfo("Disabled plugin '${summary.pkg}'.")
         }
     }
@@ -212,7 +219,7 @@ private class PluginLoadCommand : ToolkitSubcommand("load", "Load a plugin into 
     override fun run() {
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
             val summary = session.client.loadPlugin(pkg)
-            if (cliCtx.config.outputMode == OutputMode.JSON) cliCtx.renderer.emitJson(summary)
+            if (cliCtx.renderer.isMachineOutput) cliCtx.renderer.emitJson(summary)
             else cliCtx.renderer.emitInfo("Loaded plugin '${summary.pkg}'.")
         }
     }
@@ -223,7 +230,7 @@ private class PluginUnloadCommand : ToolkitSubcommand("unload", "Unload a plugin
     override fun run() {
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
             val summary = session.client.unloadPlugin(pkg)
-            if (cliCtx.config.outputMode == OutputMode.JSON) cliCtx.renderer.emitJson(summary)
+            if (cliCtx.renderer.isMachineOutput) cliCtx.renderer.emitJson(summary)
             else cliCtx.renderer.emitInfo("Unloaded plugin '${summary.pkg}'.")
         }
     }
@@ -238,14 +245,18 @@ private class PluginReloadCommand : ToolkitSubcommand("reload", "Reload a single
             cliCtx.renderer.emitError("Provide a plugin package ID or --all.", ToolkitErrorCode.INVALID_PARAMS)
             throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
         }
+        if (pkg != null && all) {
+            cliCtx.renderer.emitError("Cannot specify both a plugin package ID and --all.", ToolkitErrorCode.INVALID_PARAMS)
+            throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
+        }
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
             if (all) {
                 val plugins = session.client.reloadAllPlugins()
-                if (cliCtx.config.outputMode == OutputMode.JSON) cliCtx.renderer.emitJson(plugins)
+                if (cliCtx.renderer.isMachineOutput) cliCtx.renderer.emitJson(plugins)
                 else cliCtx.renderer.emitInfo("Reload triggered for ${plugins.size} plugin(s).")
             } else {
                 val summary = session.client.reloadPlugin(pkg!!)
-                if (cliCtx.config.outputMode == OutputMode.JSON) cliCtx.renderer.emitJson(summary)
+                if (cliCtx.renderer.isMachineOutput) cliCtx.renderer.emitJson(summary)
                 else cliCtx.renderer.emitInfo("Reloaded plugin '${summary.pkg}'.")
             }
         }
@@ -257,7 +268,7 @@ private class PluginValidateCommand : ToolkitSubcommand("validate", "Validate a 
     override fun run() {
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
             val summary = session.client.validatePlugin(pkg)
-            if (cliCtx.config.outputMode == OutputMode.JSON) cliCtx.renderer.emitJson(summary)
+            if (cliCtx.renderer.isMachineOutput) cliCtx.renderer.emitJson(summary)
             else cliCtx.renderer.emitInfo("Validated plugin '${summary.pkg}' (status=${summary.status}).")
         }
     }
@@ -276,8 +287,20 @@ private class PluginSetupCommand : ToolkitSubcommand("setup", "Run or rerun plug
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
             val job = session.client.setupPlugin(pkg, rerun = rerun)
             if (job == null || async) {
-                if (cliCtx.config.outputMode == OutputMode.JSON && job != null) cliCtx.renderer.emitJson(job)
-                else cliCtx.renderer.emitInfo("Setup job enqueued for '$pkg'${job?.let { ": ${it.summary.id}" } ?: ""}.")
+                if (cliCtx.renderer.isMachineOutput) {
+                    if (job != null) {
+                        cliCtx.renderer.emitJson(job)
+                    } else {
+                        cliCtx.renderer.emitJson(
+                            buildJsonObject {
+                                put("pkg", pkg)
+                                put("enqueued", false)
+                            }
+                        )
+                    }
+                } else {
+                    cliCtx.renderer.emitInfo("Setup job enqueued for '$pkg'${job?.let { ": ${it.summary.id}" } ?: ""}.")
+                }
             } else {
                 val code = JobStreamRenderer.watchAndRender(cliCtx, session.client, job.summary.id)
                 if (code != CliExitCodes.SUCCESS) throw ProgramResult(code)
@@ -310,7 +333,7 @@ private class PluginRescanCommand : ToolkitSubcommand("rescan", "Rescan managed 
     override fun run() {
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
             val plugins = session.client.rescanPlugins()
-            if (cliCtx.config.outputMode == OutputMode.JSON) cliCtx.renderer.emitJson(plugins)
+            if (cliCtx.renderer.isMachineOutput) cliCtx.renderer.emitJson(plugins)
             else cliCtx.renderer.emitInfo("Rescan complete (${plugins.size} plugin(s) registered).")
         }
     }
@@ -322,9 +345,18 @@ private class PluginChangelogCommand : ToolkitSubcommand("changelog", "Display t
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
             val text = session.client.getPluginChangelog(pkg)
             if (text == null) {
-                cliCtx.renderer.emitInfo("No changelog found for '$pkg'.")
+                if (cliCtx.renderer.isMachineOutput) {
+                    cliCtx.renderer.emitJson(
+                        buildJsonObject {
+                            put("pkg", pkg)
+                            put("changelog", JsonNull)
+                        }
+                    )
+                } else {
+                    cliCtx.renderer.emitInfo("No changelog found for '$pkg'.")
+                }
             } else {
-                if (cliCtx.config.outputMode == OutputMode.JSON) cliCtx.renderer.emitJson(mapOf("pkg" to pkg, "changelog" to text))
+                if (cliCtx.renderer.isMachineOutput) cliCtx.renderer.emitJson(mapOf("pkg" to pkg, "changelog" to text))
                 else cliCtx.renderer.emitRaw(text)
             }
         }
@@ -357,10 +389,12 @@ private class PluginActionRunCommand : ToolkitSubcommand("run-action", "Execute 
     private val paramsJson by option("--params-json", help = "Inline JSON object of parameters")
 
     override fun run() {
-        val merged = ParameterInputParser.mergeJsonParams(paramsFile, paramsJson, params)
+        val merged = cliCtx.runHandled {
+            ParameterInputParser.mergeJsonParams(paramsFile, paramsJson, params)
+        }
         cliCtx.withClient(initProfile = StandaloneInitProfile.FULL_RUNTIME, targetPluginIds = setOf(pkg)) { session ->
             session.client.runPluginAction(pkg, action, merged)
-            if (cliCtx.config.outputMode == OutputMode.JSON) cliCtx.renderer.emitJson(mapOf("pkg" to pkg, "action" to action, "status" to "OK"))
+            if (cliCtx.renderer.isMachineOutput) cliCtx.renderer.emitJson(mapOf("pkg" to pkg, "action" to action, "status" to "OK"))
             else cliCtx.renderer.emitInfo("Action '$action' executed on '$pkg'.")
         }
     }
@@ -390,7 +424,7 @@ private class PluginFoldersAddCommand : ToolkitSubcommand("add", "Add a managed 
     override fun run() {
         cliCtx.withClient(initProfile = StandaloneInitProfile.MINIMAL) { session ->
             val folders = session.client.addPluginFolder(dir)
-            if (cliCtx.config.outputMode == OutputMode.JSON) cliCtx.renderer.emitJson(folders)
+            if (cliCtx.renderer.isMachineOutput) cliCtx.renderer.emitJson(folders)
             else cliCtx.renderer.emitInfo("Added managed plugin folder: $dir")
         }
     }
@@ -401,7 +435,7 @@ private class PluginFoldersRemoveCommand : ToolkitSubcommand("remove", "Remove a
     override fun run() {
         cliCtx.withClient(initProfile = StandaloneInitProfile.MINIMAL) { session ->
             val folders = session.client.removePluginFolder(dir)
-            if (cliCtx.config.outputMode == OutputMode.JSON) cliCtx.renderer.emitJson(folders)
+            if (cliCtx.renderer.isMachineOutput) cliCtx.renderer.emitJson(folders)
             else cliCtx.renderer.emitInfo("Removed managed plugin folder: $dir")
         }
     }
@@ -457,7 +491,18 @@ private class PluginSettingsGetCommand : ToolkitSubcommand("get", "Get a single 
                 throw ProgramResult(CliExitCodes.NOT_FOUND)
             }
             when (cliCtx.config.outputMode) {
-                OutputMode.JSON, OutputMode.NDJSON -> cliCtx.renderer.emitJson(entry ?: mapOf("key" to key, "value" to value.toString()))
+                OutputMode.JSON, OutputMode.NDJSON -> {
+                    if (entry != null) {
+                        cliCtx.renderer.emitJson(entry)
+                    } else {
+                        cliCtx.renderer.emitJson(
+                            buildJsonObject {
+                                put("key", key)
+                                put("value", value ?: JsonNull)
+                            }
+                        )
+                    }
+                }
                 OutputMode.QUIET, OutputMode.HUMAN -> cliCtx.renderer.emitRaw(value?.toString() ?: "")
             }
         }
@@ -473,18 +518,28 @@ private class PluginSettingsSetCommand : ToolkitSubcommand("set", "Set a plugin 
     private val noResumeSetup by option("--no-resume-setup", help = "Do not auto-resume plugin setup").flag()
 
     override fun run() {
-        val resolved = when {
-            stdin -> System.`in`.bufferedReader(Charsets.UTF_8).readText().trimEnd('\r', '\n')
-            env != null -> System.getenv(env)
-                ?: run {
-                    cliCtx.renderer.emitError("Environment variable '$env' is not set.", ToolkitErrorCode.INVALID_PARAMS)
+        val providedSources = listOf(value != null, stdin, env != null).count { it }
+        if (providedSources > 1) {
+            cliCtx.renderer.emitError(
+                "Specify at most one value source: positional value, --stdin, or --env.",
+                ToolkitErrorCode.INVALID_PARAMS
+            )
+            throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
+        }
+        val resolved = cliCtx.runHandled {
+            when {
+                stdin -> System.`in`.bufferedReader(Charsets.UTF_8).readText().trimEnd('\r', '\n')
+                env != null -> System.getenv(env)
+                    ?: run {
+                        cliCtx.renderer.emitError("Environment variable '$env' is not set.", ToolkitErrorCode.INVALID_PARAMS)
+                        throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
+                    }
+                value != null -> value!!
+                cliCtx.isInteractive() -> cliCtx.terminal.prompt("Value for $key", hideInput = false) ?: ""
+                else -> {
+                    cliCtx.renderer.emitError("Provide a value, --stdin, or --env.", ToolkitErrorCode.INVALID_PARAMS)
                     throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
                 }
-            value != null -> value!!
-            cliCtx.isInteractive() -> cliCtx.terminal.prompt("Value for $key", hideInput = false) ?: ""
-            else -> {
-                cliCtx.renderer.emitError("Provide a value, --stdin, or --env.", ToolkitErrorCode.INVALID_PARAMS)
-                throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
             }
         }
         cliCtx.withClient(initProfile = StandaloneInitProfile.FULL_RUNTIME, targetPluginIds = setOf(pkg)) { session ->
@@ -505,7 +560,7 @@ private class PluginSettingsClearCommand : ToolkitSubcommand("clear", "Clear a p
     override fun run() {
         cliCtx.withClient(initProfile = StandaloneInitProfile.FULL_RUNTIME, targetPluginIds = setOf(pkg)) { session ->
             val result = session.client.clearPluginSetting(pkg, key)
-            if (cliCtx.config.outputMode == OutputMode.JSON) cliCtx.renderer.emitJson(result)
+            if (cliCtx.renderer.isMachineOutput) cliCtx.renderer.emitJson(result)
             else cliCtx.renderer.emitInfo(result.message)
         }
     }
@@ -518,7 +573,17 @@ private class PluginSettingsOpenGuiCommand : ToolkitSubcommand("open-gui", "Open
     override fun run() {
         cliCtx.withClient(initProfile = StandaloneInitProfile.MINIMAL) { session ->
             session.client.navigateGui(GuiNavigationTarget.PluginManager(pluginId = pkg, scrollToSetting = setting))
-            cliCtx.renderer.emitInfo("Opened settings for '$pkg' in Desktop GUI.")
+            if (cliCtx.renderer.isMachineOutput) {
+                cliCtx.renderer.emitJson(
+                    buildJsonObject {
+                        put("pkg", pkg)
+                        put("setting", setting)
+                        put("opened", true)
+                    }
+                )
+            } else {
+                cliCtx.renderer.emitInfo("Opened settings for '$pkg' in Desktop GUI.")
+            }
         }
     }
 }

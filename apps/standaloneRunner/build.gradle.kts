@@ -1,15 +1,51 @@
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.tasks.OutputFile
+import org.gradle.api.tasks.TaskAction
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
     alias(libs.plugins.compose.multiplatform)
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.compose.hot.reload)
-    alias(libs.plugins.buildkonfig)
+    alias(libs.plugins.kover)
 }
 
+val jvmToolchainVersion = 21
+
+// Drive the bundled target plugin strictly via Gradle properties (-PtargetPlugin=:plugins:myPlugin)
+// rather than mutating dependencies from gradle.startParameter.taskNames (P2-8 / P2-19).
+val targetPlugin = providers.gradleProperty("targetPlugin")
+    .map { it.trim() }
+    .filter { it.isNotEmpty() }
+    .orElse(":plugins:completeExample")
+    .get()
+
+val targetPluginShortName = targetPlugin.substringAfterLast(":")
+
+val appName = providers.gradleProperty("appName")
+    .map { it.trim() }
+    .filter { it.isNotEmpty() }
+    .orElse(
+        when (targetPluginShortName) {
+            "completeExample" -> "CompleteExample"
+            "minimalExample" -> "MinimalExample"
+            else -> targetPluginShortName.replaceFirstChar {
+                if (it.isLowerCase()) it.titlecase() else it.toString()
+            }
+        }
+    )
+    .get()
+
 kotlin {
-    jvm()
+    jvmToolchain(jvmToolchainVersion)
+    jvm {
+        compilerOptions {
+            jvmTarget.set(JvmTarget.JVM_21)
+        }
+    }
 
     sourceSets {
         jvmMain.dependencies {
@@ -30,48 +66,15 @@ kotlin {
             implementation(libs.kotlinx.serialization.json)
             implementation(libs.androidx.lifecycle.viewmodel)
             implementation(libs.androidx.lifecycle.viewmodel.compose)
-
-            // Dynamic target plugin support: defaults to completeExample, customizable via -PtargetPlugin=:plugins:myPlugin or by invoking plugin tasks
-            val invokedPluginTask = gradle.startParameter.taskNames.firstOrNull { it.startsWith(":plugins:") }
-            val detectedPlugin = invokedPluginTask?.let { taskName ->
-                val parts = taskName.split(":")
-                if (parts.size >= 3) ":${parts[1]}:${parts[2]}" else null
-            }
-            val targetPlugin = findProperty("targetPlugin")?.toString() ?: detectedPlugin ?: ":plugins:completeExample"
             implementation(project(targetPlugin))
         }
 
         jvmTest.dependencies {
             implementation(libs.compose.ui.test.junit4)
             implementation(libs.kotlin.test)
+            implementation(libs.kotlinx.coroutines.test)
+            implementation(libs.koin.test)
         }
-    }
-}
-
-val targetPluginShortName = (findProperty("targetPlugin")?.toString()
-    ?: gradle.startParameter.taskNames.firstOrNull { it.startsWith(":plugins:") }?.let { taskName ->
-        val parts = taskName.split(":")
-        if (parts.size >= 3) parts[2] else null
-    }
-    ?: "completeExample").substringAfterLast(":")
-
-val customAppName = findProperty("appName")?.toString()
-val appName = customAppName ?: when (targetPluginShortName) {
-    "completeExample" -> "CompleteExample"
-    "minimalExample" -> "MinimalExample"
-    else -> targetPluginShortName.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
-}
-
-buildkonfig {
-    packageName = "org.wip.plugintoolkit.standalone"
-    objectName = "StandaloneAppConfig"
-
-    defaultConfigs {
-        buildConfigField(
-            com.codingfeline.buildkonfig.compiler.FieldSpec.Type.STRING,
-            "VERSION",
-            libs.versions.app.get()
-        )
     }
 }
 
@@ -85,7 +88,6 @@ compose.desktop {
             packageVersion = libs.versions.app.get().substringBefore("-")
             vendor = "Wip-Sama"
             description = "$appName Standalone Application"
-            includeAllModules = true
 
             windows {
                 upgradeUuid = "a6873dc2-4e4b-4c07-b2e1-872f9011de9a"
@@ -103,18 +105,27 @@ compose.desktop {
                 "java.naming",
                 "java.sql",
                 "java.management",
+                "jdk.management",
+                "jdk.net",
+                "jdk.security.auth",
+                "java.prefs",
                 "jdk.crypto.ec",
+                "jdk.crypto.cryptoki",
                 "java.desktop",
                 "java.xml",
                 "java.scripting",
                 "java.logging",
-                "jdk.charsets"
+                "jdk.charsets",
+                "jdk.localedata",
+                "jdk.zipfs"
             )
         }
 
-        val pluginJarProp = findProperty("pluginJar")?.toString()
-        val extraJvmArgs = mutableListOf("-Dcompose.desktop.verbose=true", "-Xmx2G")
-        if (!pluginJarProp.isNullOrBlank()) {
+        val pluginJarProp = providers.gradleProperty("pluginJar")
+            .map { it.trim() }
+            .orNull
+        val extraJvmArgs = mutableListOf("-Xmx2G")
+        if (!pluginJarProp.isNullOrEmpty()) {
             extraJvmArgs.add("-Dplugin.jar=$pluginJarProp")
         }
         jvmArgs(*extraJvmArgs.toTypedArray())
@@ -126,20 +137,42 @@ compose.desktop {
     }
 }
 
-val packagePortableZip by tasks.registering(Zip::class) {
+abstract class GeneratePortableMarkerTask : DefaultTask() {
+    @get:OutputFile
+    abstract val markerFile: RegularFileProperty
+
+    @TaskAction
+    fun generate() {
+        val file = markerFile.get().asFile
+        file.parentFile.mkdirs()
+        file.writeText("portable=true\n", Charsets.UTF_8)
+    }
+}
+
+val generatePortableMarker = tasks.register<GeneratePortableMarkerTask>("generatePortableMarker") {
+    group = "compose desktop"
+    description = "Generates the .portable marker file for portable ZIP distributions."
+    markerFile.set(layout.buildDirectory.file("tmp/portable-marker/.portable"))
+}
+
+val platformNameProvider = providers.systemProperty("os.name")
+    .orElse("")
+    .map { raw ->
+        val osName = raw.lowercase()
+        when {
+            osName.contains("win") -> "windows"
+            osName.contains("mac") -> "macos"
+            else -> "linux"
+        }
+    }
+
+tasks.register<Zip>("packagePortableZip") {
     group = "compose desktop"
     description = "Packages a portable zip distribution containing the standalone plugin application and a .portable marker file."
 
-    dependsOn(tasks.named("createDistributable"))
+    dependsOn(tasks.named("createDistributable"), generatePortableMarker)
 
-    val osName = System.getProperty("os.name", "").lowercase()
-    val platformName = when {
-        osName.contains("win") -> "windows"
-        osName.contains("mac") -> "macos"
-        else -> "linux"
-    }
-
-    archiveBaseName.set("$appName-$platformName-portable")
+    archiveBaseName.set(platformNameProvider.map { "$appName-$it-portable" })
     archiveVersion.set(libs.versions.app.get())
     destinationDirectory.set(layout.buildDirectory.dir("compose/binaries/main/portable"))
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
@@ -148,14 +181,7 @@ val packagePortableZip by tasks.registering(Zip::class) {
         into(appName)
     }
 
-    val markerDir = layout.buildDirectory.dir("tmp/portable-marker")
-    doFirst {
-        val markerFile = markerDir.get().asFile.resolve(".portable")
-        markerFile.parentFile.mkdirs()
-        markerFile.writeText("portable=true\n")
-    }
-    from(markerDir) {
+    from(generatePortableMarker.flatMap { it.markerFile }) {
         into(appName)
-        include(".portable")
     }
 }

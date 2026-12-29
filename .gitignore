@@ -25,3 +25,5 @@ __pycache__/
 ignore
 scratch
 audit-reports/
+apps/standaloneRunner/settings.json
+apps/standaloneRunner/storage.json

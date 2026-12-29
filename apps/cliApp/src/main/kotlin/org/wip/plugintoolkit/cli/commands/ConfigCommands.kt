@@ -11,6 +11,7 @@ import com.github.ajalt.clikt.parameters.options.flag
 import com.github.ajalt.clikt.parameters.options.option
 import com.github.ajalt.clikt.parameters.types.int
 import org.wip.plugintoolkit.cli.core.CliExitCodes
+import org.wip.plugintoolkit.cli.core.CliRuntimeContext
 import org.wip.plugintoolkit.cli.core.OutputMode
 import org.wip.plugintoolkit.cli.core.ToolkitSubcommand
 import org.wip.plugintoolkit.control.StandaloneInitProfile
@@ -104,6 +105,10 @@ private class ConfigResetCommand : ToolkitSubcommand("reset", "Reset a single se
             cliCtx.renderer.emitError("Specify a setting path or pass --all.", ToolkitErrorCode.INVALID_PARAMS)
             throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
         }
+        if (path != null && all) {
+            cliCtx.renderer.emitError("Cannot specify both a setting path and --all.", ToolkitErrorCode.INVALID_PARAMS)
+            throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
+        }
         val targetLabel = if (all) "ALL settings" else "setting '$path'"
         if (!cliCtx.confirmAction("Reset $targetLabel to defaults?")) {
             cliCtx.renderer.emitInfo("Aborted.")
@@ -173,22 +178,41 @@ private class FileAccessModeCommand : ToolkitSubcommand("mode", "Set file access
     }
 }
 
+private enum class FileAccessListTarget {
+    WHITELIST,
+    BLACKLIST
+}
+
+private fun parseFileAccessListTarget(raw: String, cliCtx: CliRuntimeContext): FileAccessListTarget =
+    when (raw.trim().lowercase()) {
+        "whitelist", "allow" -> FileAccessListTarget.WHITELIST
+        "blacklist", "deny" -> FileAccessListTarget.BLACKLIST
+        else -> {
+            cliCtx.renderer.emitError(
+                "Invalid --list '$raw'. Allowed: blacklist, whitelist.",
+                ToolkitErrorCode.INVALID_PARAMS
+            )
+            throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
+        }
+    }
+
 private class FileAccessAddCommand : ToolkitSubcommand("add", "Add a directory to the blacklist or whitelist.") {
     private val directory by argument(name = "dir", help = "Directory path")
     private val list by option("--list", help = "Target list: blacklist or whitelist").default("blacklist")
 
     override fun run() {
+        val target = parseFileAccessListTarget(list, cliCtx)
         cliCtx.withClient(initProfile = StandaloneInitProfile.MINIMAL) { session ->
             val current = session.client.getFileAccessConfig()
-            val next = when (list.lowercase()) {
-                "whitelist", "allow" -> current.copy(allowedDirectories = (current.allowedDirectories + directory).distinct())
-                else -> current.copy(blacklistedDirectories = (current.blacklistedDirectories + directory).distinct())
+            val next = when (target) {
+                FileAccessListTarget.WHITELIST -> current.copy(allowedDirectories = (current.allowedDirectories + directory).distinct())
+                FileAccessListTarget.BLACKLIST -> current.copy(blacklistedDirectories = (current.blacklistedDirectories + directory).distinct())
             }
             val updated = session.client.setFileAccessConfig(next)
             when (cliCtx.config.outputMode) {
                 OutputMode.JSON, OutputMode.NDJSON -> cliCtx.renderer.emitJson(updated)
                 OutputMode.QUIET -> cliCtx.renderer.emitRaw(directory)
-                OutputMode.HUMAN -> cliCtx.renderer.emitInfo("Added '$directory' to $list.")
+                OutputMode.HUMAN -> cliCtx.renderer.emitInfo("Added '$directory' to ${target.name.lowercase()}.")
             }
         }
     }
@@ -199,17 +223,18 @@ private class FileAccessRemoveCommand : ToolkitSubcommand("remove", "Remove a di
     private val list by option("--list", help = "Target list: blacklist or whitelist").default("blacklist")
 
     override fun run() {
+        val target = parseFileAccessListTarget(list, cliCtx)
         cliCtx.withClient(initProfile = StandaloneInitProfile.MINIMAL) { session ->
             val current = session.client.getFileAccessConfig()
-            val next = when (list.lowercase()) {
-                "whitelist", "allow" -> current.copy(allowedDirectories = current.allowedDirectories.filterNot { it == directory })
-                else -> current.copy(blacklistedDirectories = current.blacklistedDirectories.filterNot { it == directory })
+            val next = when (target) {
+                FileAccessListTarget.WHITELIST -> current.copy(allowedDirectories = current.allowedDirectories.filterNot { it == directory })
+                FileAccessListTarget.BLACKLIST -> current.copy(blacklistedDirectories = current.blacklistedDirectories.filterNot { it == directory })
             }
             val updated = session.client.setFileAccessConfig(next)
             when (cliCtx.config.outputMode) {
                 OutputMode.JSON, OutputMode.NDJSON -> cliCtx.renderer.emitJson(updated)
                 OutputMode.QUIET -> cliCtx.renderer.emitRaw(directory)
-                OutputMode.HUMAN -> cliCtx.renderer.emitInfo("Removed '$directory' from $list.")
+                OutputMode.HUMAN -> cliCtx.renderer.emitInfo("Removed '$directory' from ${target.name.lowercase()}.")
             }
         }
     }
@@ -250,6 +275,10 @@ private class ScratchDisksAddCommand : ToolkitSubcommand("add", "Add a scratch d
     private val disabled by option("--disabled", help = "Add in disabled state").flag()
 
     override fun run() {
+        if (priority <= 0) {
+            cliCtx.renderer.emitError("Option --priority must be a positive integer.", ToolkitErrorCode.INVALID_PARAMS)
+            throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
+        }
         cliCtx.withClient(initProfile = StandaloneInitProfile.MINIMAL) { session ->
             val existing = session.client.listScratchDisks().map {
                 ScratchDiskConfig(id = it.id, path = it.path, priority = it.priority, enabled = it.enabled)

@@ -6,6 +6,7 @@ import co.touchlab.kermit.Severity
 import com.github.ajalt.clikt.completion.completionOption
 import com.github.ajalt.clikt.core.CliktCommand
 import com.github.ajalt.clikt.core.Context
+import com.github.ajalt.clikt.core.ProgramResult
 import com.github.ajalt.clikt.core.findOrSetObject
 import com.github.ajalt.clikt.core.main
 import com.github.ajalt.clikt.core.subcommands
@@ -24,6 +25,7 @@ import org.wip.plugintoolkit.cli.commands.JobCommand
 import org.wip.plugintoolkit.cli.commands.PluginCommand
 import org.wip.plugintoolkit.cli.commands.RepoCommand
 import org.wip.plugintoolkit.cli.commands.SystemCommand
+import org.wip.plugintoolkit.cli.core.CliExitCodes
 import org.wip.plugintoolkit.cli.core.CliGlobalConfig
 import org.wip.plugintoolkit.cli.core.CliRuntimeContext
 import org.wip.plugintoolkit.cli.core.CliRuntimeContextHolder
@@ -31,6 +33,7 @@ import org.wip.plugintoolkit.cli.core.OutputMode
 import org.wip.plugintoolkit.cli.core.ToolkitSessionFactory
 import org.wip.plugintoolkit.control.ConnectionMode
 import org.wip.plugintoolkit.control.ToolkitClientConnector
+import org.wip.plugintoolkit.control.protocol.ToolkitErrorCode
 
 /**
  * Kermit log writer strictly targeting `stderr` so CLI `stdout` stays pure for
@@ -140,6 +143,42 @@ class PluginToolkitCli(
         )
         val holder = currentContext.findOrSetObject { CliRuntimeContextHolder(runtime) }
         holder.runtime = runtime
+
+        if (json && ndjson) {
+            runtime.renderer.emitError(
+                "Options --json and --ndjson are mutually exclusive.",
+                ToolkitErrorCode.INVALID_PARAMS
+            )
+            throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
+        }
+        if ((json || ndjson) && quiet) {
+            runtime.renderer.emitError(
+                "Option --quiet cannot be combined with --json or --ndjson.",
+                ToolkitErrorCode.INVALID_PARAMS
+            )
+            throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
+        }
+        if (attach && standalone) {
+            runtime.renderer.emitError(
+                "Options --attach and --standalone are mutually exclusive.",
+                ToolkitErrorCode.INVALID_PARAMS
+            )
+            throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
+        }
+        if (timeout != null && timeout!! <= 0) {
+            runtime.renderer.emitError(
+                "Option --timeout must be a positive integer (seconds).",
+                ToolkitErrorCode.INVALID_PARAMS
+            )
+            throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
+        }
+        if (lockWait < 0) {
+            runtime.renderer.emitError(
+                "Option --lock-wait must be a non-negative integer (seconds).",
+                ToolkitErrorCode.INVALID_PARAMS
+            )
+            throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
+        }
     }
 }
 

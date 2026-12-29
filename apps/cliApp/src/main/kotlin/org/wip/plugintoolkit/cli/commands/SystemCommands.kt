@@ -91,6 +91,10 @@ private class SystemLogsCommand : ToolkitSubcommand("logs", "List or tail applic
     private val list by option("--list", help = "List available log files").flag()
 
     override fun run() {
+        if (tail <= 0) {
+            cliCtx.renderer.emitError("Option --tail must be a positive integer.", ToolkitErrorCode.INVALID_PARAMS)
+            throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
+        }
         cliCtx.withClient(initProfile = StandaloneInitProfile.MINIMAL) { session ->
             if (list) {
                 val files = session.client.listLogFiles()
@@ -247,7 +251,10 @@ private class SystemCompletionsCommand : ToolkitSubcommand("completions", "Print
             "fish" -> "plugin-toolkit --generate-completion fish | source"
             "powershell", "pwsh" -> "plugin-toolkit --generate-completion powershell | Out-String | Invoke-Expression"
             else -> {
-                cliCtx.renderer.emitError("Unsupported shell '$shell'. Choose one of: bash, zsh, fish, powershell.")
+                cliCtx.renderer.emitError(
+                    "Unsupported shell '$shell'. Choose one of: bash, zsh, fish, powershell.",
+                    ToolkitErrorCode.INVALID_PARAMS
+                )
                 throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
             }
         }
@@ -268,7 +275,15 @@ private class SystemInstallCliCommand : ToolkitSubcommand("install-cli", "Add th
             )
             throw ProgramResult(CliExitCodes.NOT_FOUND)
         }
-        val plan = CliPathInstaller.buildInstallPlan(resolvedDir)
+        val plan = try {
+            CliPathInstaller.buildInstallPlan(resolvedDir)
+        } catch (e: IllegalArgumentException) {
+            cliCtx.renderer.emitError(
+                e.message ?: "Invalid --bin-dir path.",
+                ToolkitErrorCode.INVALID_PARAMS
+            )
+            throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
+        }
         if (printOnly) {
             when (cliCtx.config.outputMode) {
                 OutputMode.JSON, OutputMode.NDJSON -> cliCtx.renderer.emitJson(
@@ -293,6 +308,10 @@ private class SystemInstallCliCommand : ToolkitSubcommand("install-cli", "Add th
                 OutputMode.HUMAN -> cliCtx.renderer.emitInfo(message)
             }
         }.onFailure { err ->
+            if (err is IllegalArgumentException) {
+                cliCtx.renderer.emitError(err.message ?: "Invalid --bin-dir path.", ToolkitErrorCode.INVALID_PARAMS)
+                throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
+            }
             cliCtx.renderer.emitError(err.message ?: "Failed to update user PATH.", ToolkitErrorCode.INTERNAL_ERROR)
             throw ProgramResult(CliExitCodes.GENERAL_ERROR)
         }

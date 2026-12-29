@@ -54,6 +54,8 @@ import org.wip.plugintoolkit.api.sdui.CodeBlockNode
 import org.wip.plugintoolkit.api.sdui.ColorPickerNode
 import org.wip.plugintoolkit.api.sdui.ColumnNode
 import org.wip.plugintoolkit.api.sdui.DialogNode
+import org.wip.plugintoolkit.api.sdui.DividerNode
+import org.wip.plugintoolkit.api.sdui.ErrorBoundaryNode
 import org.wip.plugintoolkit.api.sdui.FilePickerNode
 import org.wip.plugintoolkit.api.sdui.FloatingAnchor
 import org.wip.plugintoolkit.api.sdui.FlowRowNode
@@ -165,7 +167,59 @@ class CompleteExampleTest {
             return Result.success(Unit)
         }
         override fun getBasePath(): String = "/virtual-plugin"
-        override suspend fun extractResource(resourcePath: String, targetRelativePath: RelativePath): Result<Unit> = Result.success(Unit)
+        override suspend fun extractResource(resourcePath: String, targetRelativePath: RelativePath): Result<Unit> {
+            val stream = CompleteExamplePlugin::class.java.classLoader.getResourceAsStream(resourcePath)
+                ?: return Result.failure(IllegalArgumentException("Resource not found: $resourcePath"))
+            val bytes = stream.use { it.readBytes() }
+            files[targetRelativePath.value] = bytes
+            return Result.success(Unit)
+        }
+    }
+
+    private class FakeExecutionFileSystem : ExecutionFileSystem {
+        val files = mutableMapOf<String, ByteArray>()
+        override suspend fun readFile(relativePath: RelativePath): ByteArray? = files[relativePath.value]
+        override suspend fun readTextFile(relativePath: RelativePath): String? = files[relativePath.value]?.decodeToString()
+        override suspend fun writeFile(relativePath: RelativePath, data: ByteArray): Result<Unit> {
+            files[relativePath.value] = data
+            return Result.success(Unit)
+        }
+        override suspend fun writeTextFile(relativePath: RelativePath, text: String): Result<Unit> {
+            files[relativePath.value] = text.encodeToByteArray()
+            return Result.success(Unit)
+        }
+        override suspend fun exists(relativePath: RelativePath): Boolean = relativePath.value in files
+        override suspend fun listFiles(relativePath: RelativePath): List<String> = files.keys.filter { it.startsWith(relativePath.value) }
+        override suspend fun deleteFile(relativePath: RelativePath): Result<Unit> {
+            files.remove(relativePath.value)
+            return Result.success(Unit)
+        }
+        override fun getBasePath(): String = "/virtual-execution-sandbox"
+    }
+
+    private class FakeHostFileSystem : HostFileSystem {
+        val files = mutableMapOf<String, ByteArray>()
+        val directories = mutableSetOf<String>()
+        override suspend fun readFile(absolutePath: String): ByteArray? = files[absolutePath]
+        override suspend fun readTextFile(absolutePath: String): String? = files[absolutePath]?.decodeToString()
+        override suspend fun writeFile(absolutePath: String, data: ByteArray): Result<Unit> {
+            files[absolutePath] = data
+            return Result.success(Unit)
+        }
+        override suspend fun writeTextFile(absolutePath: String, text: String): Result<Unit> {
+            files[absolutePath] = text.encodeToByteArray()
+            return Result.success(Unit)
+        }
+        override suspend fun exists(absolutePath: String): Boolean = absolutePath in files || absolutePath in directories
+        override suspend fun listFiles(absolutePath: String): List<String> = files.keys.filter { it.startsWith(absolutePath) }
+        override suspend fun deleteFile(absolutePath: String): Result<Unit> {
+            files.remove(absolutePath)
+            return Result.success(Unit)
+        }
+        override suspend fun createDirectory(absolutePath: String): Result<Unit> {
+            directories.add(absolutePath)
+            return Result.success(Unit)
+        }
     }
 
     private class FakeSecretStorage : PluginSecretStorage {
@@ -194,6 +248,9 @@ class CompleteExampleTest {
         override val signals: PluginSignalManager = FakePluginSignalManager(),
         override val storage: PluginStorage = FakePluginStorage(),
         override val fileSystem: PluginFileSystem = FakePluginFileSystem(),
+        val fakeCacheFileSystem: FakePluginFileSystem = FakePluginFileSystem(),
+        val fakeExecutionFileSystem: FakeExecutionFileSystem = FakeExecutionFileSystem(),
+        val fakeHostFileSystem: FakeHostFileSystem = FakeHostFileSystem(),
         val secretStorage: FakeSecretStorage = FakeSecretStorage(),
         val fakeNetworkClient: FakeNetworkClient = FakeNetworkClient(),
         initialSettings: Map<String, JsonElement> = emptyMap(),
@@ -205,9 +262,9 @@ class CompleteExampleTest {
         override val secrets: PluginSecretStorage get() = secretStorage
         override val networkClient: PluginNetworkClient get() = fakeNetworkClient
 
-        override val cacheFileSystem: PluginFileSystem get() = fileSystem
-        override val executionFileSystem: ExecutionFileSystem get() = throw UnsupportedOperationException()
-        override val hostFileSystem: HostFileSystem get() = throw UnsupportedOperationException()
+        override val cacheFileSystem: PluginFileSystem get() = fakeCacheFileSystem
+        override val executionFileSystem: ExecutionFileSystem get() = fakeExecutionFileSystem
+        override val hostFileSystem: HostFileSystem get() = fakeHostFileSystem
 
         override fun setRequiredAction(actionName: String?) {}
 
@@ -435,21 +492,20 @@ class CompleteExampleTest {
     }
 
     @Test
-    fun testCapabilityWithFileAccess() {
+    fun testCapabilityWithFileAccess() = runTest {
         val settings = CompleteExampleSettings()
         val plugin = CompleteExamplePlugin(settings)
-        val tempInput = File.createTempFile("test_input", ".txt")
-        val tempOutput = File.createTempFile("test_output", ".txt")
-        tempInput.writeText("hello world")
+        val context = TestPluginContext()
+        val inputPath = "/virtual-host/input/test_input.txt"
+        val outputPath = "/virtual-host/output/test_output.txt"
+        context.fakeHostFileSystem.writeTextFile(inputPath, "hello world")
 
-        try {
-            val result = plugin.capabilityWithFileAccess(tempInput.absolutePath, tempOutput.absolutePath)
-            assertEquals(200, result.status)
-            assertTrue(tempOutput.readText().contains("HELLO WORLD"))
-        } finally {
-            tempInput.delete()
-            tempOutput.delete()
-        }
+        val result = plugin.capabilityWithFileAccess(inputPath, outputPath, context)
+        assertEquals(200, result.status)
+        val written = context.fakeHostFileSystem.readTextFile(outputPath)
+        assertNotNull(written)
+        assertTrue(written.contains("HELLO WORLD"))
+        assertFalse(File(outputPath).exists(), "capabilityWithFileAccess must route I/O through context.hostFileSystem, not raw java.io.File")
     }
 
     @Test
@@ -566,7 +622,91 @@ class CompleteExampleTest {
         val context = TestPluginContext()
 
         val result = plugin.capabilityWithProcessWatcher("test-param", context)
-        assertTrue(result.contains("Watched process PID"))
+        assertTrue(result.contains("Watched process PID"), "Expected PID summary in '$result'")
+        assertTrue(result.contains("output=test-param"), "Expected literal helper output in '$result'")
+
+        val metacharPayload = "literal & | echo should-not-execute"
+        val safeResult = plugin.capabilityWithProcessWatcher(metacharPayload, context)
+        assertTrue(
+            safeResult.contains("output=$metacharPayload"),
+            "Expected shell metacharacters to be printed literally without shell execution, got '$safeResult'"
+        )
+    }
+
+    @Test
+    fun testCapabilityWithCombinedConditionsManifest() {
+        val plugin = CompleteExamplePlugin(CompleteExampleSettings())
+        val output = plugin.capabilityWithCombinedConditions(
+            useLocalCache = true,
+            useRemoteMirror = false,
+            retryCount = 5,
+            reconciliationMode = "PREFER_REMOTE"
+        )
+        assertTrue(output.contains("localCache=true"))
+        assertTrue(output.contains("retryCount=5"))
+
+        val manifest = CompleteExamplePluginManifest.manifest
+        val capability = manifest.capabilities.find { it.name == "capabilityWithCombinedConditions" }
+        assertNotNull(capability, "capabilityWithCombinedConditions must be present in manifest")
+
+        val retryCondition = capability.parameters?.get("retryCount")?.condition
+        assertNotNull(retryCondition, "retryCount must expose @DependsOnAny condition group")
+        assertTrue(retryCondition.isOr, "retryCount condition group must use OR logic (@DependsOnAny)")
+        assertEquals(2, retryCondition.conditions.size)
+
+        val reconcileCondition = capability.parameters?.get("reconciliationMode")?.condition
+        assertNotNull(reconcileCondition, "reconciliationMode must expose @DependsOnAll condition group")
+        assertFalse(reconcileCondition.isOr, "reconciliationMode condition group must use AND logic (@DependsOnAll)")
+        assertEquals(2, reconcileCondition.conditions.size)
+    }
+
+    @Test
+    fun testCapabilityWithScopedFileSystems() = runTest {
+        val plugin = CompleteExamplePlugin(CompleteExampleSettings())
+        val fileSystem = FakePluginFileSystem()
+        val context = TestPluginContext(fileSystem = fileSystem)
+
+        val result = plugin.capabilityWithScopedFileSystems(payload = "scoped-demo", context = context)
+        assertEquals(200, result.status, "Expected success result but got: ${result.message}")
+        assertTrue(result.message.contains("extracted=true"))
+
+        val extracted = fileSystem.readTextFile(RelativePath.from(CompleteExamplePlugin.EXTRACTED_TEMPLATE_TARGET).getOrThrow())
+        assertNotNull(extracted, "Bundled template resource should be extracted into fileSystem")
+        assertTrue(extracted.contains("mode=showcase"))
+
+        val cached = context.fakeCacheFileSystem.readTextFile(RelativePath.from(CompleteExamplePlugin.CACHE_SNAPSHOT_PATH).getOrThrow())
+        assertEquals("cached:scoped-demo", cached)
+        assertNull(
+            fileSystem.readTextFile(RelativePath.from(CompleteExamplePlugin.CACHE_SNAPSHOT_PATH).getOrThrow()),
+            "cacheFileSystem writes must stay isolated from persistent fileSystem"
+        )
+
+        val scratch = context.fakeExecutionFileSystem.readTextFile(RelativePath.from(CompleteExamplePlugin.EXECUTION_SCRATCH_PATH).getOrThrow())
+        assertEquals("scratch:scoped-demo", scratch)
+    }
+
+    @Test
+    fun testCapabilityWithMultipartUpload() = runTest {
+        val plugin = CompleteExamplePlugin(CompleteExampleSettings())
+        val context = TestPluginContext()
+
+        val result = plugin.capabilityWithMultipartUpload(
+            endpointUrl = "https://example.org/upload",
+            fileContent = "hello-multipart",
+            context = context
+        )
+        assertTrue(result is ExecutionResult.Success, "Expected ExecutionResult.Success but got $result")
+        assertEquals(1, context.fakeNetworkClient.requests.size)
+
+        val request = context.fakeNetworkClient.requests.single()
+        assertEquals(HttpMethod.POST, request.method)
+        assertEquals("https://example.org/upload", request.url)
+        assertEquals(2, request.multipartParts.size)
+        assertEquals("metadata", request.multipartParts[0].name)
+        assertEquals("application/json", request.multipartParts[0].contentType)
+        assertEquals("attachment", request.multipartParts[1].name)
+        assertEquals("sample.txt", request.multipartParts[1].filename)
+        assertEquals("hello-multipart", request.multipartParts[1].data.decodeToString())
     }
 
     @Test
@@ -1276,6 +1416,13 @@ class CompleteExampleTest {
             assertEquals(3, pagerNode.currentPage)
             assertEquals(25, pagerNode.pageSize)
             assertEquals(2, batch4Nodes.filterIsInstance<MenuNode>().first { it.id == "cfg_matrix_menu" }.items.size)
+            assertTrue(
+                batch4Nodes.filterIsInstance<DividerNode>().any { it.id == "cfg_diagnostics_divider" },
+                "Expected DividerNode in publisher settings diagnostics section"
+            )
+            val errorBoundary = batch4Nodes.filterIsInstance<ErrorBoundaryNode>()
+                .first { it.id == "cfg_diagnostics_error_boundary" }
+            assertEquals("PreviewWidgetNode", errorBoundary.failedNodeType)
         } finally {
             job.cancel()
         }

@@ -8,6 +8,8 @@ import com.github.ajalt.clikt.parameters.arguments.argument
 import com.github.ajalt.clikt.parameters.arguments.optional
 import com.github.ajalt.clikt.parameters.options.multiple
 import com.github.ajalt.clikt.parameters.options.option
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.wip.plugintoolkit.cli.core.CliExitCodes
 import org.wip.plugintoolkit.cli.core.OutputMode
 import org.wip.plugintoolkit.cli.core.ParameterInputParser
@@ -50,10 +52,22 @@ private class InteractiveLaunchCommand : ToolkitSubcommand("launch", "Open an in
     private val paramsJson by option("--params-json", help = "Inline JSON object of initial parameters")
 
     override fun run() {
-        val initParams = ParameterInputParser.mergeJsonParams(paramsJson = paramsJson, kvPairs = params)
+        val initParams = cliCtx.runHandled {
+            ParameterInputParser.mergeJsonParams(paramsJson = paramsJson, kvPairs = params)
+        }
         cliCtx.withClient(initProfile = StandaloneInitProfile.MINIMAL) { session ->
             session.client.launchInteractiveTool(pkg, capability, initParams)
-            cliCtx.renderer.emitInfo("Opened interactive tool '$pkg${capability?.let { ":$it" } ?: ""}' in Desktop GUI.")
+            if (cliCtx.renderer.isMachineOutput) {
+                cliCtx.renderer.emitJson(
+                    buildJsonObject {
+                        put("pkg", pkg)
+                        put("capability", capability)
+                        put("launched", true)
+                    }
+                )
+            } else {
+                cliCtx.renderer.emitInfo("Opened interactive tool '$pkg${capability?.let { ":$it" } ?: ""}' in Desktop GUI.")
+            }
         }
     }
 }
@@ -72,7 +86,11 @@ private class GuiStatusCommand : ToolkitSubcommand("status", "Check whether the 
             val status = session.client.getSystemStatus()
             when (cliCtx.config.outputMode) {
                 OutputMode.JSON, OutputMode.NDJSON -> cliCtx.renderer.emitJson(
-                    mapOf("guiAvailable" to status.guiAvailable, "attached" to session.isAttached, "ownerType" to session.hostOwnerType.name)
+                    buildJsonObject {
+                        put("guiAvailable", status.guiAvailable)
+                        put("attached", session.isAttached)
+                        put("ownerType", session.hostOwnerType.name)
+                    }
                 )
                 OutputMode.QUIET -> cliCtx.renderer.emitRaw(status.guiAvailable.toString())
                 OutputMode.HUMAN -> cliCtx.renderer.emitInfo(
@@ -88,7 +106,11 @@ private class GuiFocusCommand : ToolkitSubcommand("focus", "Restore and bring th
     override fun run() {
         cliCtx.withClient(initProfile = StandaloneInitProfile.MINIMAL) { session ->
             session.client.focusGui()
-            cliCtx.renderer.emitInfo("Focused Desktop GUI window.")
+            if (cliCtx.renderer.isMachineOutput) {
+                cliCtx.renderer.emitJson(buildJsonObject { put("focused", true) })
+            } else {
+                cliCtx.renderer.emitInfo("Focused Desktop GUI window.")
+            }
         }
     }
 }
@@ -121,7 +143,16 @@ private class GuiOpenCommand : ToolkitSubcommand("open", "Navigate the running D
         }
         cliCtx.withClient(initProfile = StandaloneInitProfile.MINIMAL) { session ->
             session.client.navigateGui(target)
-            cliCtx.renderer.emitInfo("Navigated Desktop GUI to ${screen ?: "home"}.")
+            if (cliCtx.renderer.isMachineOutput) {
+                cliCtx.renderer.emitJson(
+                    buildJsonObject {
+                        put("screen", screen ?: "home")
+                        put("navigated", true)
+                    }
+                )
+            } else {
+                cliCtx.renderer.emitInfo("Navigated Desktop GUI to ${screen ?: "home"}.")
+            }
         }
     }
 }

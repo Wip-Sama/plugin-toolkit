@@ -7,7 +7,10 @@ import com.github.ajalt.clikt.core.findOrSetObject
 import com.github.ajalt.mordant.rendering.AnsiLevel
 import com.github.ajalt.mordant.terminal.Terminal
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.wip.plugintoolkit.cli.CliAppConfig
 import org.wip.plugintoolkit.control.ConnectedToolkitSession
@@ -95,6 +98,32 @@ class CliRuntimeContext(val config: CliGlobalConfig) {
     }
 
     /**
+     * Executes a local synchronous operation (such as CLI argument/file parsing) with unified
+     * structured error rendering and POSIX exit-code translation before opening a toolkit session.
+     */
+    fun <T> runHandled(block: () -> T): T = try {
+        block()
+    } catch (pr: ProgramResult) {
+        throw pr
+    } catch (ex: ToolkitException) {
+        renderer.emitError(ex.message, ex.code, ex.details)
+        throw ProgramResult(CliExitCodes.fromErrorCode(ex.code))
+    } catch (_: TimeoutCancellationException) {
+        val detail = config.timeoutSeconds?.let { " after ${it}s" } ?: ""
+        renderer.emitError("Operation timed out$detail.", ToolkitErrorCode.JOB_CANCELLED)
+        throw ProgramResult(CliExitCodes.JOB_CANCELLED)
+    } catch (_: CancellationException) {
+        renderer.emitError("Operation interrupted.", ToolkitErrorCode.JOB_CANCELLED)
+        throw ProgramResult(CliExitCodes.INTERRUPTED)
+    } catch (_: InterruptedException) {
+        renderer.emitError("Operation interrupted.", ToolkitErrorCode.JOB_CANCELLED)
+        throw ProgramResult(CliExitCodes.INTERRUPTED)
+    } catch (t: Throwable) {
+        renderer.emitError(t.message ?: t::class.simpleName ?: "Unexpected error", ToolkitErrorCode.INTERNAL_ERROR)
+        throw ProgramResult(CliExitCodes.GENERAL_ERROR)
+    }
+
+    /**
      * Connects to PluginToolkit (attaching to a running instance or starting standalone),
      * invokes [block], always releases resources cleanly, and translates exceptions to exit codes.
      */
@@ -102,46 +131,47 @@ class CliRuntimeContext(val config: CliGlobalConfig) {
         initProfile: StandaloneInitProfile = StandaloneInitProfile.PLUGINS_METADATA,
         targetPluginIds: Set<String> = emptySet(),
         block: suspend (ConnectedToolkitSession) -> T
-    ): T = runBlocking {
-        var session: ConnectedToolkitSession? = null
-        try {
-            val systemConfig = SystemConfigDetector.detect(
-                explicitPortable = config.portable,
-                explicitPortableDir = config.portableDir
-            )
-            val options = ConnectionOptions(
-                systemConfig = systemConfig,
-                mode = config.connectionMode,
-                initProfile = initProfile,
-                safeMode = config.safeMode,
-                forceLock = config.forceLock,
-                lockWaitSeconds = config.lockWaitSeconds,
-                clientName = "ptk-cli",
-                clientVersion = CliAppConfig.VERSION,
-                targetPluginIds = targetPluginIds,
-                notificationSink = { msg -> renderer.emitInfo(msg) }
-            )
-            session = config.sessionFactory(options)
-            val activeSession = session
+    ): T = runHandled {
+        runBlocking {
             val timeoutSec = config.timeoutSeconds
-            if (timeoutSec != null && timeoutSec > 0) {
-                withTimeout(timeoutSec * 1000L) { block(activeSession) }
-            } else {
-                block(activeSession)
+            if (timeoutSec != null && timeoutSec <= 0) {
+                throw ToolkitException(
+                    ToolkitErrorCode.INVALID_PARAMS,
+                    "Command timeout must be a positive integer (seconds), got $timeoutSec."
+                )
             }
-        } catch (pr: ProgramResult) {
-            throw pr
-        } catch (ex: ToolkitException) {
-            renderer.emitError(ex.message, ex.code, ex.details)
-            throw ProgramResult(CliExitCodes.fromErrorCode(ex.code))
-        } catch (ce: CancellationException) {
-            renderer.emitError("Operation cancelled or timed out.", ToolkitErrorCode.JOB_CANCELLED)
-            throw ProgramResult(CliExitCodes.JOB_CANCELLED)
-        } catch (t: Throwable) {
-            renderer.emitError(t.message ?: t::class.simpleName ?: "Unexpected error", ToolkitErrorCode.INTERNAL_ERROR)
-            throw ProgramResult(CliExitCodes.GENERAL_ERROR)
-        } finally {
-            session?.let { runCatching { it.closeAsync() } }
+            var session: ConnectedToolkitSession? = null
+            try {
+                val systemConfig = SystemConfigDetector.detect(
+                    explicitPortable = config.portable,
+                    explicitPortableDir = config.portableDir
+                )
+                val options = ConnectionOptions(
+                    systemConfig = systemConfig,
+                    mode = config.connectionMode,
+                    initProfile = initProfile,
+                    safeMode = config.safeMode,
+                    forceLock = config.forceLock,
+                    lockWaitSeconds = config.lockWaitSeconds,
+                    clientName = "ptk-cli",
+                    clientVersion = CliAppConfig.VERSION,
+                    targetPluginIds = targetPluginIds,
+                    notificationSink = { msg -> renderer.emitInfo(msg) }
+                )
+                session = config.sessionFactory(options)
+                val activeSession = session
+                if (timeoutSec != null) {
+                    withTimeout(timeoutSec * 1000L) { block(activeSession) }
+                } else {
+                    block(activeSession)
+                }
+            } finally {
+                session?.let { activeSession ->
+                    withContext(NonCancellable) {
+                        runCatching { activeSession.closeAsync() }
+                    }
+                }
+            }
         }
     }
 }

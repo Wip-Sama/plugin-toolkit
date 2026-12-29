@@ -9,6 +9,8 @@ import com.github.ajalt.clikt.parameters.arguments.optional
 import com.github.ajalt.clikt.parameters.options.default
 import com.github.ajalt.clikt.parameters.options.flag
 import com.github.ajalt.clikt.parameters.options.option
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.wip.plugintoolkit.cli.core.CliExitCodes
 import org.wip.plugintoolkit.cli.core.JobStreamRenderer
 import org.wip.plugintoolkit.cli.core.OutputMode
@@ -37,12 +39,24 @@ class RepoCommand : NoOpCliktCommand(name = "repo") {
     }
 }
 
+private val ALLOWED_REPO_TYPES = setOf("all", "remote", "local")
+private val ALLOWED_REPO_PLUGIN_FILTERS = setOf("all", "installed", "updates", "not-installed", "incompatible")
+private val ALLOWED_REPO_FLOW_FILTERS = setOf("all", "installed", "not-installed", "incompatible")
+
 private class RepoListCommand : ToolkitSubcommand("list", "List configured repositories.") {
     private val type by option("--type", help = "all, remote, or local").default("all")
 
     override fun run() {
+        val normalizedType = type.trim().lowercase()
+        if (normalizedType !in ALLOWED_REPO_TYPES) {
+            cliCtx.renderer.emitError(
+                "Invalid --type '$type'. Allowed: all, remote, local.",
+                ToolkitErrorCode.INVALID_PARAMS
+            )
+            throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
+        }
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
-            val repos = session.client.listRepos(type)
+            val repos = session.client.listRepos(normalizedType)
             when (cliCtx.config.outputMode) {
                 OutputMode.JSON, OutputMode.NDJSON -> cliCtx.renderer.emitJson(repos)
                 OutputMode.QUIET -> repos.forEach { cliCtx.renderer.emitRaw(it.url) }
@@ -64,7 +78,7 @@ private class RepoAddCommand : ToolkitSubcommand("add", "Add a remote repository
     override fun run() {
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
             val added = session.client.addRepo(target)
-            if (cliCtx.config.outputMode == OutputMode.JSON) cliCtx.renderer.emitJson(added)
+            if (cliCtx.renderer.isMachineOutput) cliCtx.renderer.emitJson(added)
             else cliCtx.renderer.emitInfo("Added repository '${added.name}' (${added.url}).")
         }
     }
@@ -76,7 +90,11 @@ private class RepoRemoveCommand : ToolkitSubcommand("remove", "Remove a configur
     override fun run() {
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
             session.client.removeRepo(target)
-            cliCtx.renderer.emitInfo("Removed repository '$target'.")
+            if (cliCtx.renderer.isMachineOutput) {
+                cliCtx.renderer.emitJson(buildJsonObject { put("removed", target) })
+            } else {
+                cliCtx.renderer.emitInfo("Removed repository '$target'.")
+            }
         }
     }
 }
@@ -108,13 +126,25 @@ private class RepoRefreshCommand : ToolkitSubcommand("refresh", "Refresh one rep
     private val all by option("--all", help = "Refresh all repositories").flag()
 
     override fun run() {
+        if (target != null && all) {
+            cliCtx.renderer.emitError("Cannot specify both a repository target and --all.", ToolkitErrorCode.INVALID_PARAMS)
+            throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
+        }
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
             if (target == null || all) {
                 session.client.refreshAllRepos()
-                cliCtx.renderer.emitInfo("Refreshed all repositories.")
+                if (cliCtx.renderer.isMachineOutput) {
+                    cliCtx.renderer.emitJson(buildJsonObject { put("refreshedAll", true) })
+                } else {
+                    cliCtx.renderer.emitInfo("Refreshed all repositories.")
+                }
             } else {
                 session.client.refreshRepo(target!!)
-                cliCtx.renderer.emitInfo("Refreshed repository '$target'.")
+                if (cliCtx.renderer.isMachineOutput) {
+                    cliCtx.renderer.emitJson(buildJsonObject { put("refreshed", target!!) })
+                } else {
+                    cliCtx.renderer.emitInfo("Refreshed repository '$target'.")
+                }
             }
         }
     }
@@ -126,8 +156,16 @@ private class RepoPluginsCommand : ToolkitSubcommand("plugins", "Browse plugins 
     private val filter by option("--filter", help = "all, installed, updates, not-installed, incompatible").default("all")
 
     override fun run() {
+        val normalizedFilter = filter.trim().lowercase()
+        if (normalizedFilter !in ALLOWED_REPO_PLUGIN_FILTERS) {
+            cliCtx.renderer.emitError(
+                "Invalid --filter '$filter'. Allowed: all, installed, updates, not-installed, incompatible.",
+                ToolkitErrorCode.INVALID_PARAMS
+            )
+            throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
+        }
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
-            val items = session.client.listRemotePlugins(repo, search, filter)
+            val items = session.client.listRemotePlugins(repo, search, normalizedFilter)
             when (cliCtx.config.outputMode) {
                 OutputMode.JSON, OutputMode.NDJSON -> cliCtx.renderer.emitJson(items)
                 OutputMode.QUIET -> items.forEach { cliCtx.renderer.emitRaw(it.pkg) }
@@ -149,8 +187,16 @@ private class RepoFlowsCommand : ToolkitSubcommand("flows", "Browse flows offere
     private val filter by option("--filter", help = "all, installed, not-installed, incompatible").default("all")
 
     override fun run() {
+        val normalizedFilter = filter.trim().lowercase()
+        if (normalizedFilter !in ALLOWED_REPO_FLOW_FILTERS) {
+            cliCtx.renderer.emitError(
+                "Invalid --filter '$filter'. Allowed: all, installed, not-installed, incompatible.",
+                ToolkitErrorCode.INVALID_PARAMS
+            )
+            throw ProgramResult(CliExitCodes.USAGE_OR_VALIDATION)
+        }
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
-            val items = session.client.listRemoteFlows(repo, search, filter)
+            val items = session.client.listRemoteFlows(repo, search, normalizedFilter)
             when (cliCtx.config.outputMode) {
                 OutputMode.JSON, OutputMode.NDJSON -> cliCtx.renderer.emitJson(items)
                 OutputMode.QUIET -> items.forEach { cliCtx.renderer.emitRaw(it.name) }
@@ -192,7 +238,16 @@ private class RepoOverrideCommand : ToolkitSubcommand("override", "Pin a package
     override fun run() {
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
             session.client.setPackageSourceOverride(pkg, repoUrl)
-            cliCtx.renderer.emitInfo("Set repository source override for '$pkg' -> $repoUrl")
+            if (cliCtx.renderer.isMachineOutput) {
+                cliCtx.renderer.emitJson(
+                    buildJsonObject {
+                        put("pkg", pkg)
+                        put("repoUrl", repoUrl)
+                    }
+                )
+            } else {
+                cliCtx.renderer.emitInfo("Set repository source override for '$pkg' -> $repoUrl")
+            }
         }
     }
 }
@@ -207,7 +262,7 @@ private class RepoInstallPluginCommand : ToolkitSubcommand("install-plugin", "In
         cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
             val job = session.client.installRemotePlugin(pkg, repo, folder)
             if (async) {
-                if (cliCtx.config.outputMode == OutputMode.JSON) cliCtx.renderer.emitJson(job)
+                if (cliCtx.renderer.isMachineOutput) cliCtx.renderer.emitJson(job)
                 else cliCtx.renderer.emitInfo("Enqueued install job: ${job.summary.id}")
             } else {
                 val exitCode = JobStreamRenderer.watchAndRender(cliCtx, session.client, job.summary.id)
