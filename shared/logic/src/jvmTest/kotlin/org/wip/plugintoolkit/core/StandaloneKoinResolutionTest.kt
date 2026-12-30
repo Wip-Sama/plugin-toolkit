@@ -18,6 +18,7 @@ import org.wip.plugintoolkit.features.job.logic.JobManager
 import org.wip.plugintoolkit.features.job.logic.SandboxCleanupManager
 import org.wip.plugintoolkit.features.job.logic.ScratchDiskManager
 import org.wip.plugintoolkit.features.job.logic.SystemNodeExecutorRegistry
+import org.wip.plugintoolkit.features.job.logic.TimeEstimationService
 import org.wip.plugintoolkit.features.job.logic.TimingHistoryRepository
 import org.wip.plugintoolkit.features.plugin.logic.CapabilityExecutionService
 import org.wip.plugintoolkit.features.plugin.logic.PluginLifecycleCoordinator
@@ -84,6 +85,7 @@ class StandaloneKoinResolutionTest : KoinTest {
         val capabilityExecutionService: CapabilityExecutionService = get()
         val pluginSettingsService: PluginSettingsService = get()
         val timingHistoryRepository: TimingHistoryRepository = get()
+        val timeEstimationService: TimeEstimationService = get()
 
         assertNotNull(jobManager)
         assertNotNull(pluginManager)
@@ -105,7 +107,9 @@ class StandaloneKoinResolutionTest : KoinTest {
         assertNotNull(capabilityExecutionService)
         assertNotNull(pluginSettingsService)
         assertNotNull(timingHistoryRepository)
+        assertNotNull(timeEstimationService)
         assertEquals(timingHistoryRepository, jobManager.workerDependencies.timingHistoryRepository)
+        assertEquals(timeEstimationService, jobManager.workerDependencies.timeEstimationService)
         httpClient.close()
 
         // Verify ScratchDiskManager is wired with SettingsRepository & SettingsPersistence (not 0-arg drift)

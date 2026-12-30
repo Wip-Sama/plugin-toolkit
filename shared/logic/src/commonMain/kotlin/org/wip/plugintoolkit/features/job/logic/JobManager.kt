@@ -31,12 +31,17 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import org.wip.plugintoolkit.api.JobHandle
 import org.wip.plugintoolkit.api.PluginLogger
+import org.wip.plugintoolkit.api.ProgressData
+import org.wip.plugintoolkit.api.ProgressDisplayMode
 import org.wip.plugintoolkit.api.RelativePath
 import org.wip.plugintoolkit.core.loomDispatcher
 import org.wip.plugintoolkit.features.job.model.BackgroundJob
+import org.wip.plugintoolkit.features.job.model.EstimateConfidence
 import org.wip.plugintoolkit.features.job.model.JobHistoryEntry
+import org.wip.plugintoolkit.features.job.model.JobProgress
 import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
+import org.wip.plugintoolkit.features.job.model.TimeEstimate
 import org.wip.plugintoolkit.core.utils.FileUtils
 import org.wip.plugintoolkit.features.plugin.logic.DefaultPluginFileSystem
 import org.wip.plugintoolkit.features.plugin.logic.PluginLoader
@@ -50,8 +55,10 @@ import org.wip.plugintoolkit.features.job.model.JobExecutionMetrics
 import org.wip.plugintoolkit.features.job.model.ResourceUsageSample
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.concurrent.Volatile
 import kotlin.math.round
 import kotlin.time.Clock
+import kotlin.time.Instant
 
 class JobManager private constructor(
     /** Injected [AppScope] for managing job lifecycles and worker coordination. */
@@ -61,7 +68,8 @@ class JobManager private constructor(
     workerDependencies: JobWorkerDependencies?,
     private val jobRepository: JobRepository,
     private val saveDebounceMs: Long,
-    private val onSaveJobs: (suspend (List<BackgroundJob>) -> Unit)?
+    private val onSaveJobs: (suspend (List<BackgroundJob>) -> Unit)?,
+    private val clock: () -> Instant
 ) {
     constructor(
         /** Injected [AppScope] for managing job lifecycles and worker coordination. */
@@ -76,7 +84,8 @@ class JobManager private constructor(
         workerDependencies = workerDependencies,
         jobRepository = JobRepository(settingsRepository.persistence),
         saveDebounceMs = DEFAULT_JOBS_SAVE_DEBOUNCE_MS,
-        onSaveJobs = null
+        onSaveJobs = null,
+        clock = { Clock.System.now() }
     )
 
     internal val scratchDiskManager: ScratchDiskManager =
@@ -143,7 +152,14 @@ class JobManager private constructor(
     private val jobsSaveChannel = Channel<Unit>(Channel.CONFLATED)
     private var lastPersistedJobs: List<BackgroundJob>? = null
 
+    private class JobLiveEtaState(
+        @Volatile var priorEstimate: TimeEstimate? = null,
+        @Volatile var lastColdStartSmoothedRemainingMs: Long? = null,
+        @Volatile var frozenSnapshot: LiveEtaSnapshot? = null
+    )
+
     private val lastLoggedProgress = ConcurrentHashMap<String, String>()
+    private val activeJobEtaStates = ConcurrentHashMap<String, JobLiveEtaState>()
     private val activeJobCapabilityMetrics = ConcurrentHashMap<String, CopyOnWriteArrayList<CapabilityExecutionMetric>>()
     private val activeJobPeakMemory = ConcurrentHashMap<String, Long>()
     private val activeJobPeakVram = ConcurrentHashMap<String, Long>()
@@ -438,7 +454,7 @@ class JobManager private constructor(
             }
             filtered + job.copy(
                 status = JobStatus.Queued,
-                enqueuedAt = Clock.System.now(),
+                enqueuedAt = clock(),
                 accumulatedActiveMs = job.accumulatedActiveMs.coerceAtLeast(0L),
                 currentSegmentStartedAt = null
             )
@@ -455,12 +471,138 @@ class JobManager private constructor(
     }
 
     /**
+     * Returns the current accumulated active execution duration in milliseconds for [jobId],
+     * excluding queued and paused idle time.
+     */
+    internal fun getActiveDurationMs(
+        jobId: String,
+        now: Instant = clock()
+    ): Long {
+        val job = _jobs.value.find { it.id == jobId }
+            ?: _endedJobs.value.find { it.id == jobId }
+            ?: return 0L
+        return computeActiveDurationMs(job, now)
+    }
+
+    /**
+     * Registers a precomputed historical [TimeEstimate] for [jobId] and publishes its initial
+     * live ETA snapshot into [jobProgress] when time estimation is enabled and the job is active.
+     */
+    fun setJobTimeEstimate(jobId: String, estimate: TimeEstimate?) {
+        if (!settingsRepository.settings.value.jobs.enableTimeEstimation) {
+            activeJobEtaStates.remove(jobId)
+            return
+        }
+        val state = activeJobEtaStates.computeIfAbsent(jobId) { JobLiveEtaState() }
+        state.priorEstimate = estimate
+        state.lastColdStartSmoothedRemainingMs = null
+
+        val job = _jobs.value.find { it.id == jobId } ?: return
+        if (job.status == JobStatus.Paused || job.status == JobStatus.PauseRequested) {
+            return
+        }
+        if (estimate != null && estimate.hasEstimate) {
+            val activeElapsedMs = computeActiveDurationMs(job, clock())
+            _jobProgress.update { curr ->
+                val currentProgress = curr[jobId] ?: JobProgress()
+                val progressArg = if (currentProgress.mainDisplayMode == ProgressDisplayMode.INDETERMINATE) {
+                    null
+                } else {
+                    currentProgress.mainProgress.takeIf { it > 0f }
+                }
+                val snapshot = LiveEtaCalculator.computeSingleStepEta(
+                    priorTotalMs = estimate.expectedMs,
+                    priorConfidence = estimate.confidence,
+                    activeElapsedMs = activeElapsedMs,
+                    progress = progressArg
+                ) ?: return@update curr
+                curr + (jobId to currentProgress.copy(
+                    estimatedRemainingMs = snapshot.estimatedRemainingMs,
+                    estimatedTotalMs = snapshot.estimatedTotalMs,
+                    estimateConfidence = snapshot.confidence
+                ))
+            }
+        }
+    }
+
+    /**
+     * Refreshes the live blended ETA snapshot for a running single-capability job at [now].
+     * Preserves the frozen ETA snapshot when the job is [JobStatus.Paused] or [JobStatus.PauseRequested].
+     */
+    fun refreshLiveEta(jobId: String, now: Instant = clock()) {
+        if (!settingsRepository.settings.value.jobs.enableTimeEstimation) return
+        val job = _jobs.value.find { it.id == jobId } ?: return
+        if (job.type != JobType.Capability) return
+        if (job.status == JobStatus.Paused || job.status == JobStatus.PauseRequested) return
+        if (job.status != JobStatus.Running) return
+
+        val existing = _jobProgress.value[jobId] ?: JobProgress()
+        val eta = computeCapabilityLiveEta(
+            job = job,
+            progress = existing.mainProgress,
+            displayMode = existing.mainDisplayMode,
+            now = now
+        ) ?: return
+
+        _jobProgress.update { curr ->
+            val currentProgress = curr[jobId] ?: JobProgress()
+            curr + (jobId to currentProgress.copy(
+                estimatedRemainingMs = eta.estimatedRemainingMs,
+                estimatedTotalMs = eta.estimatedTotalMs,
+                estimateConfidence = eta.confidence
+            ))
+        }
+    }
+
+    private fun freezeJobEtaSnapshot(jobId: String) {
+        val currentProgress = _jobProgress.value[jobId] ?: return
+        val rem = currentProgress.estimatedRemainingMs ?: return
+        val tot = currentProgress.estimatedTotalMs ?: return
+        val conf = currentProgress.estimateConfidence ?: return
+        val state = activeJobEtaStates.computeIfAbsent(jobId) { JobLiveEtaState() }
+        if (state.frozenSnapshot == null) {
+            state.frozenSnapshot = LiveEtaSnapshot(
+                estimatedRemainingMs = rem,
+                estimatedTotalMs = tot,
+                confidence = conf
+            )
+        }
+    }
+
+    private fun unfreezeJobEtaSnapshot(jobId: String) {
+        activeJobEtaStates[jobId]?.frozenSnapshot = null
+    }
+
+    private fun computeCapabilityLiveEta(
+        job: BackgroundJob,
+        progress: Float,
+        displayMode: ProgressDisplayMode,
+        now: Instant
+    ): LiveEtaSnapshot? {
+        val etaState = activeJobEtaStates.computeIfAbsent(job.id) { JobLiveEtaState() }
+        val prior = etaState.priorEstimate?.takeIf { it.hasEstimate }
+        val effectiveProgress = if (displayMode == ProgressDisplayMode.INDETERMINATE) null else progress
+        val activeElapsedMs = computeActiveDurationMs(job, now)
+        val snapshot = LiveEtaCalculator.computeSingleStepEta(
+            priorTotalMs = prior?.expectedMs,
+            priorConfidence = prior?.confidence ?: EstimateConfidence.NONE,
+            activeElapsedMs = activeElapsedMs,
+            progress = effectiveProgress,
+            previousSmoothedRemainingMs = etaState.lastColdStartSmoothedRemainingMs
+        )
+        if (prior == null && snapshot != null) {
+            etaState.lastColdStartSmoothedRemainingMs = snapshot.estimatedRemainingMs
+        }
+        return snapshot
+    }
+
+    /**
      * Computes total active execution duration for [job] as of [now], summing prior paused/completed
      * active segments with the currently running segment (if any) while excluding queued or paused idle time.
      */
     private fun computeActiveDurationMs(
         job: BackgroundJob,
-        now: kotlin.time.Instant
+        now: Instant
     ): Long {
         val accumulated = job.accumulatedActiveMs.coerceAtLeast(0L)
         val segmentStart = job.currentSegmentStartedAt
@@ -560,12 +702,13 @@ class JobManager private constructor(
                 return
             }
             cancelledJob = candidate
-            val completedAt = Clock.System.now()
+            val completedAt = clock()
             val startedAt = candidate.startedAt ?: candidate.enqueuedAt
             val activeDurationMs = computeActiveDurationMs(candidate, completedAt)
 
             try {
                 lastLoggedProgress.remove(jobId)
+                activeJobEtaStates.remove(jobId)
                 val currentMem = MemoryUtils.getCurrentMemoryUsageBytes() + ProcessMemoryUtils.getAllDescendantsMemoryBytes()
                 val metrics = createExecutionMetrics(jobId, startedAt, completedAt, currentMem, activeDurationMs)
                 val finishedJob = candidate.copy(
@@ -623,11 +766,13 @@ class JobManager private constructor(
         val queued = pausedQueuedJob
         val running = pauseRequestedJob
         if (queued != null) {
+            freezeJobEtaSnapshot(jobId)
             addHistoryEntryInternal(jobId, queued.name, "Paused")
             Logger.i { "Job $jobId (${queued.name}) paused directly from queued state" }
             saveResumeState(queued)
             jobSignal.trySend(Unit)
         } else if (running != null) {
+            freezeJobEtaSnapshot(jobId)
             val handleToPause = handlesMutex.withLock {
                 val entry = activeJobHandles[jobId]
                 if (entry != null && !entry.pauseForwarded) {
@@ -744,7 +889,7 @@ class JobManager private constructor(
             result = null,
             errorMessage = null,
             completedAt = null,
-            enqueuedAt = Clock.System.now(),
+            enqueuedAt = clock(),
             executionMetrics = null,
             accumulatedActiveMs = 0L,
             currentSegmentStartedAt = null
@@ -763,7 +908,7 @@ class JobManager private constructor(
             val job = currentList.find { it.id == jobId }
             if (job != null && job.status == JobStatus.Running) {
                 requeued = true
-                val now = Clock.System.now()
+                val now = clock()
                 val activeMs = computeActiveDurationMs(job, now)
                 currentList.map {
                     if (it.id == jobId) {
@@ -821,7 +966,7 @@ class JobManager private constructor(
                         it.id !in finalizingJobIds && isJobSchedulable(it, currentList)
                     }
                     if (candidate != null) {
-                        val now = Clock.System.now()
+                        val now = clock()
                         val running = candidate.copy(
                             status = JobStatus.Running,
                             startedAt = candidate.startedAt ?: now,
@@ -839,6 +984,7 @@ class JobManager private constructor(
 
             val claimed = claimedJob
             if (claimed != null) {
+                unfreezeJobEtaSnapshot(claimed.id)
                 // Notify caller immediately after winning CAS so cancellation during subsequent OS queries cannot strand the job.
                 onClaimed(claimed)
                 recordLivePeakMemory(
@@ -883,18 +1029,139 @@ class JobManager private constructor(
         current: Double? = null,
         total: Double? = null,
         unit: String? = null,
-        displayMode: org.wip.plugintoolkit.api.ProgressDisplayMode = org.wip.plugintoolkit.api.ProgressDisplayMode.PERCENTAGE
+        displayMode: ProgressDisplayMode = ProgressDisplayMode.PERCENTAGE
     ) {
-        val clampedProgress = progress.coerceIn(0f, 1f)
+        updateJobProgressInternal(
+            jobId = jobId,
+            progress = progress,
+            message = message,
+            current = current,
+            total = total,
+            unit = unit,
+            displayMode = displayMode,
+            etaOverride = null,
+            useEtaOverride = false
+        )
+    }
+
+    /**
+     * Updates primary job progress together with an explicit pre-blended [etaSnapshot]
+     * (used by [FlowEngine] to publish remaining topological flow ETA).
+     *
+     * Respects `jobs.enableTimeEstimation` and freezes ETA updates while the job is paused.
+     */
+    internal fun updateJobProgressWithEta(
+        jobId: String,
+        progress: Float,
+        etaSnapshot: LiveEtaSnapshot?,
+        message: String? = null,
+        current: Double? = null,
+        total: Double? = null,
+        unit: String? = null,
+        displayMode: ProgressDisplayMode = ProgressDisplayMode.PERCENTAGE,
+        ignorePauseFreeze: Boolean = false
+    ) {
+        updateJobProgressInternal(
+            jobId = jobId,
+            progress = progress,
+            message = message,
+            current = current,
+            total = total,
+            unit = unit,
+            displayMode = displayMode,
+            etaOverride = etaSnapshot,
+            useEtaOverride = true,
+            ignorePauseFreeze = ignorePauseFreeze
+        )
+    }
+
+    private fun updateJobProgressInternal(
+        jobId: String,
+        progress: Float,
+        message: String?,
+        current: Double?,
+        total: Double?,
+        unit: String?,
+        displayMode: ProgressDisplayMode,
+        etaOverride: LiveEtaSnapshot?,
+        useEtaOverride: Boolean,
+        ignorePauseFreeze: Boolean = false
+    ) {
+        val clampedProgress = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+        val effectiveDisplayMode = if (progress.isFinite()) displayMode else ProgressDisplayMode.INDETERMINATE
+        val estimationEnabled = settingsRepository.settings.value.jobs.enableTimeEstimation
+        val job = _jobs.value.find { it.id == jobId }
+        val isPaused = !ignorePauseFreeze &&
+            job != null &&
+            (job.status == JobStatus.Paused || job.status == JobStatus.PauseRequested)
+        val now = clock()
+
+        // Compute capability ETA once outside the StateFlow CAS loop so EMA smoothing state
+        // is never mutated multiple times on concurrent update retries.
+        val precomputedCapabilityEta = if (
+            estimationEnabled &&
+            !isPaused &&
+            !useEtaOverride &&
+            job != null &&
+            job.type == JobType.Capability
+        ) {
+            computeCapabilityLiveEta(
+                job = job,
+                progress = clampedProgress,
+                displayMode = effectiveDisplayMode,
+                now = now
+            )
+        } else {
+            null
+        }
+
         _jobProgress.update { curr ->
-            val currentProgress = curr[jobId] ?: org.wip.plugintoolkit.features.job.model.JobProgress()
+            val currentProgress = curr[jobId] ?: JobProgress()
+            val (nextRem, nextTotal, nextConf) = when {
+                !estimationEnabled -> Triple(null, null, null)
+
+                isPaused -> {
+                    val frozen = activeJobEtaStates[jobId]?.frozenSnapshot
+                    if (frozen != null) {
+                        Triple(frozen.estimatedRemainingMs, frozen.estimatedTotalMs, frozen.confidence)
+                    } else {
+                        Triple(
+                            currentProgress.estimatedRemainingMs,
+                            currentProgress.estimatedTotalMs,
+                            currentProgress.estimateConfidence
+                        )
+                    }
+                }
+
+                useEtaOverride -> Triple(
+                    etaOverride?.estimatedRemainingMs,
+                    etaOverride?.estimatedTotalMs,
+                    etaOverride?.confidence
+                )
+
+                job != null && job.type == JobType.Capability -> Triple(
+                    precomputedCapabilityEta?.estimatedRemainingMs,
+                    precomputedCapabilityEta?.estimatedTotalMs,
+                    precomputedCapabilityEta?.confidence
+                )
+
+                else -> Triple(
+                    currentProgress.estimatedRemainingMs,
+                    currentProgress.estimatedTotalMs,
+                    currentProgress.estimateConfidence
+                )
+            }
+
             curr + (jobId to currentProgress.copy(
                 mainProgress = clampedProgress,
                 mainMessage = message,
                 mainCurrent = current,
                 mainTotal = total,
                 mainUnit = unit,
-                mainDisplayMode = displayMode
+                mainDisplayMode = displayMode,
+                estimatedRemainingMs = nextRem,
+                estimatedTotalMs = nextTotal,
+                estimateConfidence = nextConf
             ))
         }
         val percent = clampedProgress * 100f
@@ -907,7 +1174,7 @@ class JobManager private constructor(
         }
     }
 
-    fun updateJobProgress(jobId: String, data: org.wip.plugintoolkit.api.ProgressData) {
+    fun updateJobProgress(jobId: String, data: ProgressData) {
         updateJobProgress(
             jobId = jobId,
             progress = data.fraction ?: 0f,
@@ -1135,7 +1402,7 @@ class JobManager private constructor(
     fun tryCompleteJob(
         jobId: String,
         result: String?,
-        completedAt: kotlin.time.Instant = Clock.System.now(),
+        completedAt: Instant = clock(),
         onBeforePublishCompleted: ((BackgroundJob) -> Unit)? = null
     ): Boolean {
         if (!finalizingJobIds.add(jobId)) {
@@ -1151,11 +1418,28 @@ class JobManager private constructor(
                 return false
             }
             completedJob = candidate
-            updateJobProgress(jobId, 1.0f)
             val startedAt = candidate.startedAt ?: candidate.enqueuedAt
             val activeDurationMs = computeActiveDurationMs(candidate, completedAt)
+            if (
+                settingsRepository.settings.value.jobs.enableTimeEstimation &&
+                (candidate.type == JobType.Capability || candidate.type == JobType.Flow)
+            ) {
+                updateJobProgressWithEta(
+                    jobId = jobId,
+                    progress = 1.0f,
+                    etaSnapshot = LiveEtaSnapshot(
+                        estimatedRemainingMs = 0L,
+                        estimatedTotalMs = activeDurationMs,
+                        confidence = EstimateConfidence.HIGH
+                    ),
+                    ignorePauseFreeze = true
+                )
+            } else {
+                updateJobProgress(jobId, 1.0f)
+            }
             val currentMem = MemoryUtils.getCurrentMemoryUsageBytes() + ProcessMemoryUtils.getAllDescendantsMemoryBytes()
             lastLoggedProgress.remove(jobId)
+            activeJobEtaStates.remove(jobId)
 
             val metrics = createExecutionMetrics(jobId, startedAt, completedAt, currentMem, activeDurationMs)
             val finishedJob = candidate.copy(
@@ -1195,11 +1479,12 @@ class JobManager private constructor(
                 return false
             }
             failedJob = candidate
-            val completedAt = Clock.System.now()
+            val completedAt = clock()
             val startedAt = candidate.startedAt ?: candidate.enqueuedAt
             val activeDurationMs = computeActiveDurationMs(candidate, completedAt)
             val currentMem = MemoryUtils.getCurrentMemoryUsageBytes() + ProcessMemoryUtils.getAllDescendantsMemoryBytes()
             lastLoggedProgress.remove(jobId)
+            activeJobEtaStates.remove(jobId)
 
             val metrics = createExecutionMetrics(jobId, startedAt, completedAt, currentMem, activeDurationMs)
             val finishedJob = candidate.copy(
@@ -1266,7 +1551,7 @@ class JobManager private constructor(
                 pausedJob = null
                 val job = currentList.find { it.id == jobId } ?: return@update currentList
                 if (job.status == JobStatus.Running || job.status == JobStatus.PauseRequested || job.status == JobStatus.Paused) {
-                    val now = Clock.System.now()
+                    val now = clock()
                     val accumulatedMs = computeActiveDurationMs(job, now)
                     val updated = job.copy(
                         status = JobStatus.Paused,
@@ -1287,6 +1572,7 @@ class JobManager private constructor(
 
         val paused = pausedJob
         if (paused != null) {
+            freezeJobEtaSnapshot(jobId)
             addHistoryEntryInternal(jobId, paused.name, "Paused")
             Logger.i { "Job $jobId (${paused.name}) successfully paused with state" }
 
@@ -1390,6 +1676,7 @@ class JobManager private constructor(
 
     private fun clearJobMetrics(jobId: String) {
         lastLoggedProgress.remove(jobId)
+        activeJobEtaStates.remove(jobId)
         activeJobCapabilityMetrics.remove(jobId)
         activeJobPeakMemory.remove(jobId)
         activeJobPeakVram.remove(jobId)
@@ -1484,15 +1771,18 @@ class JobManager private constructor(
             settingsRepository: SettingsRepository,
             saveDebounceMs: Long = DEFAULT_JOBS_SAVE_DEBOUNCE_MS,
             jobRepository: JobRepository = JobRepository(settingsRepository.persistence),
-            onSaveJobs: (suspend (List<BackgroundJob>) -> Unit)? = null
+            onSaveJobs: (suspend (List<BackgroundJob>) -> Unit)? = null,
+            clock: () -> Instant = { Clock.System.now() },
+            workerDependencies: JobWorkerDependencies? = null
         ): JobManager = JobManager(
             scope = scope,
             settingsRepository = settingsRepository,
             scratchDiskManager = null,
-            workerDependencies = null,
+            workerDependencies = workerDependencies,
             jobRepository = jobRepository,
             saveDebounceMs = saveDebounceMs,
-            onSaveJobs = onSaveJobs
+            onSaveJobs = onSaveJobs,
+            clock = clock
         )
     }
 }

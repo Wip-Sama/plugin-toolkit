@@ -59,6 +59,7 @@ class JobWorkerDependencies(
     val sandboxCleanupManager: SandboxCleanupManager? = null,
     val notificationService: NotificationService? = null,
     val timingHistoryRepository: TimingHistoryRepository? = null,
+    val timeEstimationService: TimeEstimationService? = null,
     val semanticRegistry: SemanticRegistry = DefaultSemanticRegistry(),
     private val pluginManagerProvider: () -> PluginManager? = { null },
     private val lifecycleCoordinatorProvider: () -> PluginLifecycleCoordinator? = { null },
@@ -83,6 +84,7 @@ class JobWorker(
     private val sandboxCleanupManager: SandboxCleanupManager? get() = dependencies.sandboxCleanupManager
     private val notificationService: NotificationService? get() = dependencies.notificationService
     private val timingHistoryRepository: TimingHistoryRepository? get() = dependencies.timingHistoryRepository
+    private val timeEstimationService: TimeEstimationService? get() = dependencies.timeEstimationService
     private val semanticRegistry: SemanticRegistry get() = dependencies.semanticRegistry
     private val lifecycleCoordinator: PluginLifecycleCoordinator? get() = dependencies.lifecycleCoordinator
     private val isWorkerActive = AtomicBoolean(true)
@@ -338,6 +340,27 @@ class JobWorker(
             parameters = mutableParams,
             resumeState = job.resumeState
         )
+
+        val estimator = timeEstimationService
+        if (estimator != null && cap != null && settingsRepository.settings.value.jobs.enableTimeEstimation) {
+            val priorEstimate = runCatching {
+                val pluginSettings = runCatching {
+                    requirePluginManager().loadPluginSettings(job.pluginId).settings
+                }.getOrDefault(emptyMap())
+                estimator.estimateCapability(
+                    pluginId = job.pluginId,
+                    capability = cap,
+                    parameters = job.parameters,
+                    manifest = manifest,
+                    effectivePluginSettings = pluginSettings
+                )
+            }.onFailure { t ->
+                Logger.w(t) {
+                    "Worker $workerId: Failed to compute prior time estimate for '${job.pluginId}:${job.capabilityName}'"
+                }
+            }.getOrNull()
+            manager.setJobTimeEstimate(job.id, priorEstimate)
+        }
 
         val progressFlow = processor.observeProgress()
         val progressJob = progressFlow?.let { flow ->
@@ -980,6 +1003,7 @@ class JobWorker(
             settingsPersistence = settingsPersistence,
             scratchDiskManager = scratchDiskManager,
             timingHistoryRepository = timingHistoryRepository,
+            timeEstimationService = timeEstimationService,
             semanticRegistry = semanticRegistry
         )
         engine.executeFlowJob(job)

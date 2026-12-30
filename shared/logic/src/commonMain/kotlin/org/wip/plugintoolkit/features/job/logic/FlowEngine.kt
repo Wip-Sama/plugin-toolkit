@@ -24,6 +24,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import kotlinx.serialization.json.longOrNull
 import org.wip.plugintoolkit.api.DataType
 import org.wip.plugintoolkit.api.ExecutionResult
 import org.wip.plugintoolkit.api.JobHandle
@@ -31,6 +32,7 @@ import org.wip.plugintoolkit.api.ParameterRole
 import org.wip.plugintoolkit.api.PluginManifest
 import org.wip.plugintoolkit.api.PluginRequest
 import org.wip.plugintoolkit.api.PrimitiveType
+import org.wip.plugintoolkit.api.ProgressDisplayMode
 import org.wip.plugintoolkit.core.utils.DefaultSemanticRegistry
 import org.wip.plugintoolkit.core.utils.SemanticRegistry
 import org.wip.plugintoolkit.features.flows.logic.PathPatternResolver
@@ -83,6 +85,7 @@ class FlowEngine(
     private val settingsPersistence: SettingsPersistence = settingsRepository.persistence,
     private val scratchDiskManager: ScratchDiskManager = manager.scratchDiskManager,
     private val timingHistoryRepository: TimingHistoryRepository? = null,
+    private val timeEstimationService: TimeEstimationService? = null,
     private val semanticRegistry: SemanticRegistry = DefaultSemanticRegistry()
 ) {
 
@@ -418,6 +421,8 @@ class FlowEngine(
             manager.registerJobHandle(job.id, flowHandle)
         }
 
+        val restoredNodeActiveElapsedMs = mutableMapOf<Long, Long>()
+
         if (resumeStateOverride != null) {
             resumeStateOverride["executedNodeIds"]?.jsonArray?.map { it.jsonPrimitive.long }
                 ?.let { executedNodeIds.addAll(it) }
@@ -436,6 +441,13 @@ class FlowEngine(
                     capabilityResumeStates[nodeId] = resumeStateJson
                 }
             }
+            resumeStateOverride["nodeActiveElapsedMs"]?.jsonObject?.forEach { (nodeIdStr, elapsedJson) ->
+                val nodeId = nodeIdStr.toLongOrNull()
+                val elapsedMs = elapsedJson.jsonPrimitive.longOrNull
+                if (nodeId != null && elapsedMs != null && elapsedMs > 0L) {
+                    restoredNodeActiveElapsedMs[nodeId] = elapsedMs
+                }
+            }
             if (isRoot) manager.addJobLog(
                 job.id,
                 "Resuming flow execution from saved state. Executed nodes: ${executedNodeIds.size}"
@@ -447,27 +459,66 @@ class FlowEngine(
             }
         }
 
-        fun buildCurrentState(): JsonObject {
-            return JsonObject(
-                mapOf(
-                    "executedNodeIds" to JsonArray(executedNodeIds.map { JsonPrimitive(it) }),
-                    "activeNodes" to JsonArray(activeNodes.map { JsonPrimitive(it) }),
-                    "computedValues" to JsonArray(computedValues.map { (key, value) ->
-                        JsonObject(
-                            mapOf(
-                                "nodeId" to JsonPrimitive(key.first),
-                                "portId" to JsonPrimitive(key.second),
-                                "value" to toJsonElement(value)
-                            )
-                        )
-                    }),
-                    "capabilityResumeStates" to JsonObject(capabilityResumeStates.mapKeys { it.key.toString() })
-                )
-            )
-        }
-
         var completedNodesCount = executedNodeIds.size
         val totalNodes = flow.nodes.size
+
+        val estimator = timeEstimationService
+        val flowEtaTracker: FlowLiveEtaTracker? = if (
+            isRoot &&
+            estimator != null &&
+            settingsRepository.settings.value.jobs.enableTimeEstimation
+        ) {
+            runCatching {
+                val preloadedSubFlows = preloadSubFlows(flow, appDataDir, initialParameters)
+                val plan = estimator.analyzeFlowForLiveEta(
+                    flow = flow,
+                    parameters = initialParameters,
+                    subFlowResolverOverride = { preloadedSubFlows[it] }
+                )
+                plan?.let { etaPlan ->
+                    FlowLiveEtaTracker(etaPlan).also { tracker ->
+                        val initialEta = tracker.initialize(
+                            alreadyExecutedNodeIds = executedNodeIds,
+                            activeNodeIds = activeNodes,
+                            currentJobActiveElapsedMs = manager.getActiveDurationMs(job.id),
+                            restoredNodeActiveElapsedMs = restoredNodeActiveElapsedMs
+                        )
+                        val initialProg = if (totalNodes > 0) completedNodesCount.toFloat() / totalNodes.toFloat() else 0f
+                        manager.updateJobProgressWithEta(job.id, initialProg, etaSnapshot = initialEta)
+                    }
+                }
+            }.onFailure { t ->
+                Logger.w(t) { "FlowEngine: Failed to initialize live ETA tracker for flow '${flow.name}'" }
+            }.getOrNull()
+        } else {
+            null
+        }
+
+        fun buildCurrentState(): JsonObject {
+            val nodeElapsedSnapshot = flowEtaTracker
+                ?.snapshotNodeActiveElapsedMs(manager.getActiveDurationMs(job.id))
+                .orEmpty()
+            val fields = mutableMapOf<String, JsonElement>(
+                "executedNodeIds" to JsonArray(executedNodeIds.map { JsonPrimitive(it) }),
+                "activeNodes" to JsonArray(activeNodes.map { JsonPrimitive(it) }),
+                "computedValues" to JsonArray(computedValues.map { (key, value) ->
+                    JsonObject(
+                        mapOf(
+                            "nodeId" to JsonPrimitive(key.first),
+                            "portId" to JsonPrimitive(key.second),
+                            "value" to toJsonElement(value)
+                        )
+                    )
+                }),
+                "capabilityResumeStates" to JsonObject(capabilityResumeStates.mapKeys { it.key.toString() })
+            )
+            if (nodeElapsedSnapshot.isNotEmpty()) {
+                fields["nodeActiveElapsedMs"] = JsonObject(
+                    nodeElapsedSnapshot.entries.associate { (nid, ms) -> nid.toString() to JsonPrimitive(ms) }
+                )
+            }
+            return JsonObject(fields)
+        }
 
         executionOrder.forEachIndexed { index, nodeId ->
             kotlinx.coroutines.yield()
@@ -480,6 +531,15 @@ class FlowEngine(
                     manager.addJobLog(job.id, "Flow execution paused before node: ${node.title}")
                 }
                 throw PauseFlowException(buildCurrentState())
+            }
+
+            if (isRoot && flowEtaTracker != null) {
+                val startEta = flowEtaTracker.onNodeStarted(
+                    nodeId = node.id,
+                    currentJobActiveElapsedMs = manager.getActiveDurationMs(job.id)
+                )
+                val curProg = if (totalNodes > 0) completedNodesCount.toFloat() / totalNodes.toFloat() else 0f
+                manager.updateJobProgressWithEta(job.id, curProg, etaSnapshot = startEta)
             }
 
             try {
@@ -905,7 +965,21 @@ class FlowEngine(
                                 if (capProg != lastCapProg) {
                                     lastCapProg = capProg
                                     val flowProgress = (completedNodesCount + capProg) / totalNodes.toFloat()
-                                    manager.updateJobProgress(job.id, flowProgress)
+                                    if (flowEtaTracker != null) {
+                                        val detailed = p.capabilitiesDetailedProgress[node.capability.name]
+                                        val capProgArg = if (detailed?.displayMode == ProgressDisplayMode.INDETERMINATE) {
+                                            null
+                                        } else {
+                                            capProg
+                                        }
+                                        val liveEta = flowEtaTracker.computeCurrentEta(
+                                            activeNodeProgress = capProgArg,
+                                            currentJobActiveElapsedMs = manager.getActiveDurationMs(job.id)
+                                        )
+                                        manager.updateJobProgressWithEta(job.id, flowProgress, etaSnapshot = liveEta)
+                                    } else {
+                                        manager.updateJobProgress(job.id, flowProgress)
+                                    }
                                 }
                             }
                         }
@@ -1094,6 +1168,7 @@ class FlowEngine(
                             }
                         }
                         if (condition) activeOutputs.add("if_true") else activeOutputs.add("if_false")
+                        flowEtaTracker?.onConditionalEvaluated(node.id, condition)
                     } else {
                         activeOutputs.addAll(node.outputs.map { it.id })
                     }
@@ -1109,7 +1184,17 @@ class FlowEngine(
             executedNodeIds.add(node.id)
             if (isRoot) {
                 completedNodesCount++
-                manager.updateJobProgress(job.id, completedNodesCount.toFloat() / totalNodes.toFloat())
+                val nextProgress = completedNodesCount.toFloat() / totalNodes.toFloat()
+                if (flowEtaTracker != null) {
+                    val postNodeEta = flowEtaTracker.onNodeCompleted(
+                        nodeId = node.id,
+                        allExecutedNodeIds = executedNodeIds,
+                        currentJobActiveElapsedMs = manager.getActiveDurationMs(job.id)
+                    )
+                    manager.updateJobProgressWithEta(job.id, nextProgress, etaSnapshot = postNodeEta)
+                } else {
+                    manager.updateJobProgress(job.id, nextProgress)
+                }
             }
         }
 
@@ -1229,6 +1314,53 @@ class FlowEngine(
         }
     }
 
+    private suspend fun preloadSubFlows(
+        rootFlow: Flow,
+        appDataDir: String,
+        parameters: Map<String, JsonElement> = emptyMap()
+    ): Map<String, Flow> {
+        val subFlowCache = mutableMapOf<String, Flow>()
+        val pendingSubFlows = ArrayDeque<Flow>()
+        val visitedFlowNames = mutableSetOf(rootFlow.name)
+        pendingSubFlows.addLast(rootFlow)
+        while (pendingSubFlows.isNotEmpty()) {
+            val current = pendingSubFlows.removeFirst()
+            val isRootFlow = current.name == rootFlow.name
+            val referencedNames = buildList {
+                current.nodes.filterIsInstance<Node.SubFlowNode>().forEach { add(it.flowName) }
+                current.nodes.filterIsInstance<Node.SystemNode>().forEach { sysNode ->
+                    val action = sysNode.systemAction.lowercase()
+                    if (action == "for" || action == "while") {
+                        val overrideKey = "${sysNode.id}_subflow_name"
+                        val port = sysNode.inputs.find { it.id == "subflow_name" }
+                        val raw: Any? = (if (isRootFlow) parameters[overrideKey] else null)
+                            ?: current.defaultValues[overrideKey]
+                            ?: port?.value
+                            ?: port?.defaultValue
+                        val name = when (raw) {
+                            is String -> raw.trim()
+                            is JsonPrimitive -> if (raw.isString) raw.content.trim() else ""
+                            else -> ""
+                        }
+                        if (name.isNotEmpty()) add(name)
+                    }
+                }
+            }
+            for (subFlowName in referencedNames) {
+                if (visitedFlowNames.add(subFlowName)) {
+                    val loadedSub = runCatching {
+                        loadFlowDefinition(appDataDir, subFlowName)
+                    }.getOrNull()
+                    if (loadedSub != null) {
+                        subFlowCache[subFlowName] = loadedSub
+                        pendingSubFlows.addLast(loadedSub)
+                    }
+                }
+            }
+        }
+        return subFlowCache
+    }
+
     private suspend fun prepareVerifiedFlowTiming(
         job: BackgroundJob,
         flow: Flow,
@@ -1237,24 +1369,7 @@ class FlowEngine(
         if (timingHistoryRepository == null) return null
         if (!settingsRepository.settings.value.jobs.enableTimeEstimation) return null
         return try {
-            val subFlowCache = mutableMapOf<String, Flow>()
-            val pendingSubFlows = ArrayDeque<Flow>()
-            val visitedFlowNames = mutableSetOf(flow.name)
-            pendingSubFlows.addLast(flow)
-            while (pendingSubFlows.isNotEmpty()) {
-                val current = pendingSubFlows.removeFirst()
-                for (subNode in current.nodes.filterIsInstance<Node.SubFlowNode>()) {
-                    if (visitedFlowNames.add(subNode.flowName)) {
-                        val loadedSub = runCatching {
-                            loadFlowDefinition(appDataDir, subNode.flowName)
-                        }.getOrNull()
-                        if (loadedSub != null) {
-                            subFlowCache[subNode.flowName] = loadedSub
-                            pendingSubFlows.addLast(loadedSub)
-                        }
-                    }
-                }
-            }
+            val subFlowCache = preloadSubFlows(flow, appDataDir, job.parameters)
             val subFlowResolver: (String) -> Flow? = { subFlowCache[it] }
             val inputSize = InputSizeInspector.inspectFlow(
                 flow = flow,
