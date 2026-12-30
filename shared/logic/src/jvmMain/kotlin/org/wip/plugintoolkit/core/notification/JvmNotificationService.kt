@@ -28,12 +28,9 @@ import kotlinx.io.readString
 import kotlinx.serialization.json.Json
 import org.wip.plugintoolkit.core.SystemConfig
 import org.wip.plugintoolkit.core.model.LocalizedString
+import org.wip.plugintoolkit.features.settings.logic.writeTextAtomically
 import org.wip.plugintoolkit.features.settings.model.AppSettings
 import java.io.File
-import java.nio.charset.StandardCharsets
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.UUID
@@ -42,6 +39,7 @@ class JvmNotificationService private constructor(
     private val scope: CoroutineScope,
     private val historyFilePath: String,
     private val ioDispatcher: CoroutineDispatcher,
+    private val saveDebounceMs: Long = DEFAULT_SAVE_DEBOUNCE_MS,
     private val settingsProvider: () -> AppSettings
 ) : NotificationService {
 
@@ -72,16 +70,21 @@ class JvmNotificationService private constructor(
     private val saveChannel = Channel<Unit>(Channel.CONFLATED)
     private val saveVersion = atomic(0L)
     private val persistedVersion = atomic(0L)
+    internal val diskWriteCount = atomic(0L)
     private var clearedBeforeLoad = false
     private val removedBeforeLoadIds = mutableSetOf<String>()
 
     init {
         scope.launch {
             loadHistoryAsync()
-            // Start serialized persistence consumer ONLY after initial load/merge completes so
+            // Start serialized debounced persistence consumer ONLY after initial load/merge completes so
             // early notifications can never overwrite existing disk history before it is read.
             launch {
                 for (ignored in saveChannel) {
+                    if (saveDebounceMs > 0L) {
+                        delay(saveDebounceMs)
+                    }
+                    saveChannel.tryReceive()
                     persistLatestHistory()
                 }
             }
@@ -214,7 +217,11 @@ class JvmNotificationService private constructor(
         saveChannel.trySend(Unit)
     }
 
-    internal suspend fun flushHistory() {
+    /**
+     * Waits for initial notification history load and immediately writes any pending changes
+     * to disk without waiting on the debounce window.
+     */
+    suspend fun flushHistory() {
         isHistoryLoaded.first { it }
         persistLatestHistory()
     }
@@ -228,40 +235,15 @@ class JvmNotificationService private constructor(
                 if (targetVersion <= persistedVersion.value) return@withLock
                 val encoded = json.encodeToString(snapshot)
                 withContext(ioDispatcher) {
-                    writeAtomically(encoded)
+                    writeTextAtomically(File(historyFilePath), encoded)
                 }
                 persistedVersion.value = targetVersion
+                diskWriteCount.incrementAndGet()
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Logger.e(e) { "JvmNotificationService: Error saving notification history" }
-        }
-    }
-
-    private fun writeAtomically(encodedJson: String) {
-        val targetFile = File(historyFilePath).absoluteFile
-        targetFile.parentFile?.mkdirs()
-        val tempFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
-        try {
-            tempFile.writeText(encodedJson, StandardCharsets.UTF_8)
-            try {
-                Files.move(
-                    tempFile.toPath(),
-                    targetFile.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(
-                    tempFile.toPath(),
-                    targetFile.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING
-                )
-            }
-        } catch (e: Exception) {
-            tempFile.delete()
-            throw e
         }
     }
 
@@ -285,17 +267,20 @@ class JvmNotificationService private constructor(
     companion object {
         private const val EVENT_BUFFER_CAPACITY: Int = 64
         private const val MAX_HISTORY_ITEMS: Int = 1_000
+        private const val DEFAULT_SAVE_DEBOUNCE_MS: Long = 400L
         private const val CLEANUP_INTERVAL_MS: Long = 1_000L * 60L * 60L
 
         internal fun createForTest(
             scope: CoroutineScope,
             historyFilePath: String,
             ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+            saveDebounceMs: Long = DEFAULT_SAVE_DEBOUNCE_MS,
             settingsProvider: () -> AppSettings
         ): JvmNotificationService = JvmNotificationService(
             scope = scope,
             historyFilePath = historyFilePath,
             ioDispatcher = ioDispatcher,
+            saveDebounceMs = saveDebounceMs,
             settingsProvider = settingsProvider
         )
     }

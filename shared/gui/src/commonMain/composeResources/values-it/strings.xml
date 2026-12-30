@@ -72,6 +72,10 @@
     <string name="setting_compress_old_logs_subtitle">Comprimi i registri invece di eliminarli immediatamente</string>
     <string name="setting_compressed_logs_to_keep">Registri Compressi da Conservare</string>
     <string name="setting_compressed_logs_to_keep_subtitle">Numero di file di registro compressi da mantenere</string>
+    <string name="setting_max_log_file_size_mb">Dimensione Massima File di Registro (MB)</string>
+    <string name="setting_max_log_file_size_mb_subtitle">Dimensione massima di un singolo file di registro prima della rotazione</string>
+    <string name="setting_max_total_log_size_mb">Dimensione Massima Totale Registri (MB)</string>
+    <string name="setting_max_total_log_size_mb_subtitle">Spazio su disco massimo complessivo utilizzato da tutti i file di registro</string>
     <string name="setting_open_log_folder">Apri cartella registri</string>
     <string name="setting_open_log_folder_subtitle">Apri la cartella in cui sono memorizzati i file di registro</string>
     <string name="setting_open_latest_log">Apri ultimo registro</string>

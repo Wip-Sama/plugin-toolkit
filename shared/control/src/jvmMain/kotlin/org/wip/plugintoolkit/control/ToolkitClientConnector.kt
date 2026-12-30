@@ -17,7 +17,6 @@ import kotlinx.io.buffered
 import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
 import kotlinx.io.readString
-import kotlinx.io.writeString
 import kotlinx.serialization.json.Json
 import org.koin.core.Koin
 import org.koin.core.KoinApplication
@@ -45,6 +44,7 @@ import org.wip.plugintoolkit.features.plugin.logic.PluginManager
 import org.wip.plugintoolkit.features.plugin.logic.PluginRegistry
 import org.wip.plugintoolkit.features.settings.logic.SettingsPersistence
 import org.wip.plugintoolkit.features.settings.logic.SettingsRepository
+import org.wip.plugintoolkit.features.settings.logic.writeTextAtomically
 import org.wip.plugintoolkit.features.settings.model.AppSettings
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -159,7 +159,6 @@ private class IsolatedSettingsPersistence(
     }
 
     private val settingsDirPath: String by lazy { systemConfig.getAppDataDir() }
-    private val settingsDir: Path by lazy { Path(settingsDirPath) }
     private val settingsFile: Path by lazy { Path("$settingsDirPath/${systemConfig.SETTINGS_FILE_NAME}") }
 
     override fun getSettingsDir(): String = settingsDirPath
@@ -199,11 +198,8 @@ private class IsolatedSettingsPersistence(
             return@withContext
         }
         try {
-            if (!SystemFileSystem.exists(settingsDir)) {
-                SystemFileSystem.createDirectories(settingsDir)
-            }
             val content = json.encodeToString(AppSettings.serializer(), settings)
-            SystemFileSystem.sink(settingsFile).buffered().use { it.writeString(content) }
+            writeTextAtomically(File(settingsFile.toString()), content)
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
@@ -511,6 +507,7 @@ object ToolkitClientConnector {
                         AppLockManager.setJsonRpcHandler(null)
                         runCatching { resolvedRpcServer.shutdown() }
                         runCatching { resolvedJobManager.stopAll() }
+                        runCatching { resolvedJobManager.flushJobs() }
                         if (releaseLockOnClose) {
                             runCatching { AppLockManager.releaseLock() }
                         }
@@ -524,6 +521,7 @@ object ToolkitClientConnector {
                 AppLockManager.setJsonRpcHandler(null)
                 runCatching { rpcServer?.shutdown() }
                 runCatching { jobManager?.stopAll() }
+                runCatching { jobManager?.flushJobs() }
                 if (releaseLockOnClose) {
                     runCatching { AppLockManager.releaseLock() }
                 }

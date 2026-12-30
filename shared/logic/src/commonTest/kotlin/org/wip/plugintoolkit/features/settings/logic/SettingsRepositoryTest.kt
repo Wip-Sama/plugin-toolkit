@@ -17,7 +17,9 @@ import org.wip.plugintoolkit.features.repository.model.ExtensionRepo
 import org.wip.plugintoolkit.features.settings.model.AppSettings
 import org.wip.plugintoolkit.features.settings.model.ExtensionSettings
 import org.wip.plugintoolkit.features.settings.model.GeneralSettings
+import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -379,5 +381,71 @@ class SettingsRepositoryTest {
         assertEquals(8192, repository.settings.value.general.maxMemoryMb, "Loaded disk settings must be preserved")
         assertEquals(9, repository.settings.value.jobs.maxConcurrentJobs, "Subsequent pending update must still apply")
         assertEquals(9, persistence.settings.jobs.maxConcurrentJobs)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun testNoOpUpdateDoesNotIncrementDirtyVersionOrWriteDisk() = runTest {
+        val persistence = FakeDelayedSettingsPersistence(
+            AppSettings(general = GeneralSettings(maxMemoryMb = 4096))
+        )
+        val repository = SettingsRepository(persistence, backgroundScope)
+        repository.isLoaded.first { it }
+
+        // Returning the same reference or an equal copy must be a no-op
+        repository.updateSettings { it }
+        repository.updateSettings { current ->
+            current.copy(general = current.general.copy(maxMemoryMb = 4096))
+        }
+        advanceTimeBy(700)
+        advanceUntilIdle()
+        assertEquals(0, persistence.saveCallCount, "No-op updates after load must not trigger debounced disk writes")
+
+        repository.flush()
+        assertEquals(0, persistence.saveCallCount, "No-op updates must not trigger writes on flush()")
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun testNoOpUpdateDuringLoadingDoesNotWriteDiskAfterReplay() = runTest {
+        val loadGate = CompletableDeferred<Unit>()
+        val persistence = FakeDelayedSettingsPersistence(
+            AppSettings(general = GeneralSettings(maxMemoryMb = 4096))
+        ).apply {
+            loadDelayAction = { loadGate.await() }
+        }
+        val repository = SettingsRepository(persistence, backgroundScope)
+
+        repository.updateSettings { it }
+        loadGate.complete(Unit)
+        repository.isLoaded.first { it }
+        advanceTimeBy(700)
+        advanceUntilIdle()
+        assertEquals(0, persistence.saveCallCount, "No-op pending replay must not trigger disk writes")
+    }
+
+    @Test
+    fun testWriteTextAtomicallyReplacesFileCreatesParentsAndRejectsDirectory() {
+        val tempRoot = Files.createTempDirectory("write_atomically_test").toFile()
+        try {
+            val target = File(tempRoot, "nested/dir/data.json")
+            writeTextAtomically(target, """{"v":1}""")
+            assertTrue(target.isFile)
+            assertEquals("""{"v":1}""", target.readText(Charsets.UTF_8))
+
+            writeTextAtomically(target, """{"v":2}""")
+            assertEquals("""{"v":2}""", target.readText(Charsets.UTF_8))
+            val leftoverTmps = target.parentFile.listFiles()?.filter { it.name.endsWith(".tmp") }.orEmpty()
+            assertTrue(leftoverTmps.isEmpty(), "Expected no leftover .tmp files, found: $leftoverTmps")
+
+            val directoryTarget = File(tempRoot, "existing_dir").apply { mkdirs() }
+            assertFailsWith<IOException> {
+                writeTextAtomically(directoryTarget, """{"bad":true}""")
+            }
+            val dirTmps = tempRoot.listFiles()?.filter { it.name.endsWith(".tmp") }.orEmpty()
+            assertTrue(dirTmps.isEmpty(), "Expected no leftover .tmp files after directory failure, found: $dirTmps")
+        } finally {
+            tempRoot.deleteRecursively()
+        }
     }
 }

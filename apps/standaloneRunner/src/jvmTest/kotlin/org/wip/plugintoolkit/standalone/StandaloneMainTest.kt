@@ -1,5 +1,9 @@
 package org.wip.plugintoolkit.standalone
 
+import co.touchlab.kermit.LogWriter
+import co.touchlab.kermit.Logger
+import co.touchlab.kermit.Severity
+import co.touchlab.kermit.platformLogWriter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -280,6 +284,7 @@ class StandaloneMainTest {
                 events += "flushSettingsDone"
             },
             stopJobs = { events += "stopJobs" },
+            flushJobs = { events += "flushJobs" },
             shutdownPlugins = { events += "shutdownPlugins" },
             unloadAllPlugins = { events += "unloadAllPlugins" },
             cancelScopes = { events += "cancelScopes" },
@@ -305,6 +310,7 @@ class StandaloneMainTest {
                 "flushSettingsStart",
                 "flushSettingsDone",
                 "stopJobs",
+                "flushJobs",
                 "shutdownPlugins",
                 "unloadAllPlugins",
                 "cancelScopes",
@@ -324,12 +330,14 @@ class StandaloneMainTest {
                 events += "stopJobsStart"
                 awaitCancellation()
             },
+            flushJobs = { events += "flushJobs" },
             shutdownPlugins = { events += "shutdownPlugins" },
             unloadAllPlugins = { events += "unloadAllPlugins" },
             cancelScopes = { events += "cancelScopes" },
             closeKoin = { events += "closeKoin" },
             settingsFlushTimeoutMs = 200L,
             jobsStopTimeoutMs = 50L,
+            jobsFlushTimeoutMs = 200L,
             totalTimeoutMs = 500L
         )
 
@@ -340,6 +348,7 @@ class StandaloneMainTest {
             listOf(
                 "flushSettings",
                 "stopJobsStart",
+                "flushJobs",
                 "shutdownPlugins",
                 "unloadAllPlugins",
                 "cancelScopes",
@@ -347,5 +356,46 @@ class StandaloneMainTest {
             ),
             events
         )
+    }
+
+    @Test
+    fun testStandaloneUncaughtExceptionHandlerLogsAndChainsWithoutDoubleWrapping() {
+        val capturedMessages = mutableListOf<String>()
+        val previousDefault = Thread.getDefaultUncaughtExceptionHandler()
+        try {
+            Logger.setLogWriters(
+                object : LogWriter() {
+                    override fun log(severity: Severity, message: String, tag: String, throwable: Throwable?) {
+                        capturedMessages += "$severity/$tag: $message"
+                    }
+                }
+            )
+            var chainedThread: Thread? = null
+            var chainedThrowable: Throwable? = null
+            val sentinelPrevious = Thread.UncaughtExceptionHandler { t, e ->
+                chainedThread = t
+                chainedThrowable = e
+            }
+            Thread.setDefaultUncaughtExceptionHandler(sentinelPrevious)
+
+            val first = installStandaloneUncaughtExceptionHandler()
+            val second = installStandaloneUncaughtExceptionHandler()
+            assertTrue(first.previousHandler === sentinelPrevious)
+            assertTrue(second.previousHandler === sentinelPrevious)
+
+            val thread = Thread("Standalone-Worker")
+            val failure = RuntimeException("Simulated standalone boom")
+            second.uncaughtException(thread, failure)
+
+            assertTrue(chainedThread === thread)
+            assertTrue(chainedThrowable === failure)
+            assertTrue(
+                capturedMessages.any { it.contains("Standalone-Worker") && it.contains("Fatal uncaught exception") },
+                "Expected fatal uncaught exception log, got: $capturedMessages"
+            )
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(previousDefault)
+            Logger.setLogWriters(platformLogWriter())
+        }
     }
 }

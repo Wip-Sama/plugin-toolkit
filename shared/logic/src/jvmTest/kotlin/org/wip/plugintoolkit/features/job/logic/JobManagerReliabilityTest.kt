@@ -11,9 +11,11 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
 import org.wip.plugintoolkit.api.Capability
 import org.wip.plugintoolkit.api.DataProcessor
 import org.wip.plugintoolkit.api.DataType
@@ -45,6 +47,7 @@ import io.mockk.mockkObject
 import io.mockk.unmockkAll
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -799,5 +802,130 @@ class JobManagerReliabilityTest {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun testDebouncedPersistenceCoalescesBurstsFlushJobsIsImmediateAndErrorsSurvive() = runBlocking {
+        val tempDir = Files.createTempDirectory("jm_debounce_flush").toFile()
+        val realScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val persistence = FakeSettingsPersistence(tempDir.absolutePath)
+            val settingsRepo = SettingsRepository(persistence, realScope)
+            settingsRepo.isLoaded.first { it }
+
+            val saveCount = AtomicInteger(0)
+            val failNextSave = AtomicBoolean(false)
+            val lastSavedIds = mutableListOf<String>()
+            val jobManager = JobManager.createForTest(
+                scope = realScope,
+                settingsRepository = settingsRepo,
+                saveDebounceMs = 300L,
+                onSaveJobs = { jobs ->
+                    if (failNextSave.getAndSet(false)) {
+                        throw IOException("Simulated transient jobs.json write failure")
+                    }
+                    saveCount.incrementAndGet()
+                    synchronized(lastSavedIds) {
+                        lastSavedIds.clear()
+                        lastSavedIds.addAll(jobs.map { it.id })
+                    }
+                }
+            )
+            // Allow initial load to complete, then burst-enqueue/pause jobs inside the debounce window
+            delay(50L)
+            repeat(11) { idx ->
+                val jobId = "burst-$idx"
+                jobManager.enqueueJob(
+                    BackgroundJob(
+                        id = jobId,
+                        name = "Burst $jobId",
+                        type = JobType.Capability,
+                        pluginId = "test-plugin",
+                        capabilityName = "cap"
+                    )
+                )
+                jobManager.pauseJob(jobId)
+            }
+            assertEquals(0, saveCount.get(), "Rapid burst should stay coalesced during debounce window")
+
+            // flushJobs() must write immediately without waiting for debounce timer
+            jobManager.flushJobs()
+            assertEquals(1, saveCount.get(), "flushJobs() must persist immediately")
+            synchronized(lastSavedIds) {
+                assertEquals(11, lastSavedIds.size)
+            }
+
+            // Letting the debounce timer elapse must not perform a duplicate write of the same snapshot
+            delay(450L)
+            assertEquals(1, saveCount.get(), "Debounce timer must not rewrite already-flushed job state")
+
+            // Transient failure must be swallowed inside the persistence loop so subsequent saves succeed
+            failNextSave.set(true)
+            jobManager.enqueueJob(
+                BackgroundJob(
+                    id = "after-fail-1",
+                    name = "After Fail 1",
+                    type = JobType.Capability,
+                    pluginId = "test-plugin",
+                    capabilityName = "cap"
+                )
+            )
+            jobManager.pauseJob("after-fail-1")
+            delay(450L)
+            assertEquals(1, saveCount.get(), "Simulated failure should prevent saveCount increment")
+
+            jobManager.enqueueJob(
+                BackgroundJob(
+                    id = "after-fail-2",
+                    name = "After Fail 2",
+                    type = JobType.Capability,
+                    pluginId = "test-plugin",
+                    capabilityName = "cap"
+                )
+            )
+            jobManager.pauseJob("after-fail-2")
+            delay(450L)
+            assertEquals(2, saveCount.get(), "Debounced persistence collector must stay alive after transient failure")
+            synchronized(lastSavedIds) {
+                assertTrue("after-fail-2" in lastSavedIds)
+            }
+
+            // Also verify real JobRepository atomic persistence via flushJobs()
+            val realDir = Files.createTempDirectory("jm_real_flush").toFile()
+            try {
+                val realPersistence = FakeSettingsPersistence(realDir.absolutePath)
+                val realSettings = SettingsRepository(realPersistence, realScope)
+                realSettings.isLoaded.first { it }
+                val realJobManager = JobManager(realScope, realSettings)
+                realJobManager.enqueueJob(
+                    BackgroundJob(
+                        id = "real-paused",
+                        name = "Real Paused",
+                        type = JobType.Capability,
+                        pluginId = "test-plugin",
+                        capabilityName = "cap"
+                    )
+                )
+                realJobManager.pauseJob("real-paused")
+                realJobManager.flushJobs()
+                val jobsFile = File(realPersistence.getJobsDir(), "jobs.json")
+                assertTrue(jobsFile.isFile, "jobs.json must be created immediately by flushJobs()")
+                val persisted = PERSISTENCE_JSON.decodeFromString<List<BackgroundJob>>(
+                    jobsFile.readText(Charsets.UTF_8)
+                )
+                assertTrue(persisted.any { it.id == "real-paused" })
+                val leftoverTmps = jobsFile.parentFile.listFiles()?.filter { it.name.endsWith(".tmp") }.orEmpty()
+                assertTrue(leftoverTmps.isEmpty(), "Expected no leftover .tmp files in jobs dir, found: $leftoverTmps")
+            } finally {
+                realDir.deleteRecursively()
+            }
+        } finally {
+            realScope.cancel()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    private companion object {
+        val PERSISTENCE_JSON = Json { ignoreUnknownKeys = true }
     }
 }

@@ -9,11 +9,13 @@ import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
 import org.wip.plugintoolkit.features.settings.logic.SettingsPersistence
 import org.wip.plugintoolkit.features.settings.model.AppSettings
+import java.io.File
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 
 class JobRepositoryRecoveryTest {
 
@@ -89,5 +91,37 @@ class JobRepositoryRecoveryTest {
         val loadedPauseReqWithoutState = loaded.find { it.id == "job-pause-req-no-state" }
         assertNotNull(loadedPauseReqWithoutState)
         assertEquals(JobStatus.Failed, loadedPauseReqWithoutState.status)
+    }
+
+    @Test
+    fun testSaveJobsAtomicallyOverwritesAndLeavesNoTempFiles() = runTest {
+        val repo = JobRepository(fakePersistence)
+        val firstJob = BackgroundJob(
+            id = "job-1",
+            name = "First",
+            type = JobType.Flow,
+            status = JobStatus.Paused,
+            pluginId = "system",
+            capabilityName = "flow-1"
+        )
+        val secondJob = BackgroundJob(
+            id = "job-2",
+            name = "Second",
+            type = JobType.Flow,
+            status = JobStatus.Paused,
+            pluginId = "system",
+            capabilityName = "flow-2"
+        )
+
+        repo.saveJobs(listOf(firstJob))
+        repo.saveJobs(listOf(firstJob, secondJob))
+
+        val loaded = repo.loadJobs()
+        assertEquals(listOf("job-1", "job-2"), loaded.map { it.id })
+
+        val jobsDir = File(fakePersistence.getJobsDir())
+        assertTrue(File(jobsDir, "jobs.json").isFile)
+        val leftoverTmps = jobsDir.listFiles()?.filter { it.name.endsWith(".tmp") }.orEmpty()
+        assertTrue(leftoverTmps.isEmpty(), "Expected no leftover .tmp files in jobs dir, found: $leftoverTmps")
     }
 }

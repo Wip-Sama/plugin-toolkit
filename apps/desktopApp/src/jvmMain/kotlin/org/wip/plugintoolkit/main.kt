@@ -196,6 +196,9 @@ internal data class DesktopStartupResult(
 @Volatile
 private var desktopActivateCallback: (() -> Unit)? = null
 
+@Volatile
+private var activeFileLogWriter: FileLogWriter? = null
+
 private fun GuiNavigationTarget.toScreen(): Screen = when (this) {
     is GuiNavigationTarget.Main -> Screen.Main
     is GuiNavigationTarget.FlowManager -> Screen.FlowManager
@@ -246,6 +249,7 @@ private class DesktopGuiBridge(
 
 @OptIn(ExperimentalFoundationApi::class)
 fun main(args: Array<String>) {
+    installDesktopUncaughtExceptionHandler(fileLogWriterProvider = { activeFileLogWriter })
     ComposeFoundationFlags.isNewContextMenuEnabled = true
     val splashWindow = try {
         showSplashWindow()
@@ -273,6 +277,7 @@ fun main(args: Array<String>) {
             runMain(args, splashWindow, startupResult)
         } finally {
             startupResult.shutdownCoordinator.shutdownBlocking()
+            activeFileLogWriter = null
             runCatching { Runtime.getRuntime().removeShutdownHook(shutdownHook) }
         }
         exitProcess(0)
@@ -320,6 +325,7 @@ internal suspend fun performStartup(
         viewModelProvider = { viewModelProvider() }
     )
     var controlPlaneManager: DesktopControlPlaneManager? = null
+    var fileLogWriter: FileLogWriter? = null
 
     try {
         val koin = koinHolder.koin
@@ -446,14 +452,15 @@ internal suspend fun performStartup(
         // Initialize Logging with Kermit immediately so startup & plugin initialization logs are captured
         val logDirPath = "${PlatformPathUtils.getAppDataDir(appConfig)}/${appConfig.LOGS_DIR_NAME}"
         val logDir = Path(logDirPath)
-        val fileLogWriter = FileLogWriter(logDir, loomScope) {
+        val resolvedFileLogWriter = FileLogWriter(logDir, loomScope) {
             viewModelProvider()?.settings?.value?.logging ?: initialSettings.logging
-        }
+        }.also { fileLogWriter = it }
 
         Logger.setLogWriters(
             platformLogWriter(),
-            fileLogWriter
+            resolvedFileLogWriter
         )
+        activeFileLogWriter = resolvedFileLogWriter
 
         val initialSeverity = initialSettings.logging.level.toSeverity()
         Logger.setMinSeverity(initialSeverity)
@@ -661,6 +668,7 @@ internal suspend fun performStartup(
                 desktopActivateCallback = null
                 AppLockManager.setActivationHandler(null)
             },
+            notificationService = notificationService,
             fileLogWriter = fileLogWriter
         )
 
@@ -682,9 +690,14 @@ internal suspend fun performStartup(
             shutdownCoordinator = shutdownCoordinator
         )
     } catch (t: Throwable) {
+        runCatching { Logger.e(t) { "Startup: Fatal error during desktop startup" } }
         runCatching { controlPlaneManager?.shutdownServer() }
         runCatching { AppLockManager.setActivationHandler(null) }
         runCatching { AppLockManager.releaseLock() }
+        runCatching {
+            fileLogWriter?.closeBlocking(timeoutMs = UNCAUGHT_LOG_FLUSH_TIMEOUT_MS, syncToDisk = true)
+        }
+        activeFileLogWriter = null
         runCatching { koinHolder.close() }
         throw t
     }

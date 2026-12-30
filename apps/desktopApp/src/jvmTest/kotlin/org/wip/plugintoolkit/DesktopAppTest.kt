@@ -1,5 +1,7 @@
 package org.wip.plugintoolkit
 
+import co.touchlab.kermit.Logger
+import co.touchlab.kermit.platformLogWriter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -11,6 +13,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.io.files.Path
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import org.koin.core.context.GlobalContext
@@ -19,14 +22,17 @@ import org.wip.plugintoolkit.control.local.InProcessToolkitClient
 import org.wip.plugintoolkit.control.rpc.AdminRpcRequestContext
 import org.wip.plugintoolkit.control.rpc.LocalJsonRpcServer
 import org.wip.plugintoolkit.core.PortableSystemConfig
+import org.wip.plugintoolkit.core.logging.FileLogWriter
 import org.wip.plugintoolkit.core.notification.NotificationService
 import org.wip.plugintoolkit.core.utils.AppLockManager
+import org.wip.plugintoolkit.core.utils.CrashDetector
 import org.wip.plugintoolkit.core.utils.LockOwnerType
 import org.wip.plugintoolkit.core.utils.LockResult
 import org.wip.plugintoolkit.core.utils.PlatformUtils
 import org.wip.plugintoolkit.features.job.logic.JobManager
 import org.wip.plugintoolkit.features.plugin.logic.PluginManager
 import org.wip.plugintoolkit.features.settings.logic.JvmSettingsPersistence
+import org.wip.plugintoolkit.features.settings.model.LoggingSettings
 import org.wip.plugintoolkit.features.settings.viewmodel.SettingsViewModel
 import java.io.File
 import java.nio.file.Files
@@ -258,6 +264,8 @@ class DesktopAppTest {
         val coordinator = DesktopShutdownCoordinator(
             flushSettings = { steps.add("flushSettings") },
             stopJobs = { steps.add("stopJobs") },
+            flushJobs = { steps.add("flushJobs") },
+            flushNotifications = { steps.add("flushNotifications") },
             shutdownPlugins = { steps.add("shutdownPlugins") },
             unloadAllPlugins = { steps.add("unloadAllPlugins") },
             shutdownControlPlane = { steps.add("shutdownControlPlane") },
@@ -283,14 +291,16 @@ class DesktopAppTest {
                 "shutdownControlPlane",
                 "flushSettings",
                 "stopJobs",
+                "flushJobs",
+                "flushNotifications",
                 "shutdownPlugins",
                 "unloadAllPlugins",
                 "clearViewModels",
+                "releaseLock",
+                "recordCleanShutdown",
                 "flushLogs",
                 "cancelScopes",
-                "releaseLock",
-                "closeKoin",
-                "recordCleanShutdown"
+                "closeKoin"
             ),
             steps
         )
@@ -298,7 +308,7 @@ class DesktopAppTest {
 
         // Second call must be a no-op
         coordinator.shutdownAsync(onBeforeScopeCancel = { steps.add("duplicate") })
-        assertEquals(12, steps.size)
+        assertEquals(14, steps.size)
 
         // Verify bounded timeouts still execute finalizers when async steps hang
         val timedOutSteps = mutableListOf<String>()
@@ -309,6 +319,14 @@ class DesktopAppTest {
             },
             stopJobs = {
                 timedOutSteps.add("stopJobsStart")
+                delay(5_000)
+            },
+            flushJobs = {
+                timedOutSteps.add("flushJobsStart")
+                delay(5_000)
+            },
+            flushNotifications = {
+                timedOutSteps.add("flushNotificationsStart")
                 delay(5_000)
             },
             shutdownPlugins = { timedOutSteps.add("shutdownPlugins") },
@@ -325,10 +343,14 @@ class DesktopAppTest {
             recordCleanShutdown = { timedOutSteps.add("recordCleanShutdown") },
             settingsFlushTimeoutMs = 50L,
             jobsStopTimeoutMs = 50L,
+            jobsFlushTimeoutMs = 50L,
+            notificationsFlushTimeoutMs = 50L,
             logsFlushTimeoutMs = 50L,
             totalTimeoutMs = 500L
         )
         boundedCoordinator.shutdownAsync()
+        assertTrue("flushJobsStart" in timedOutSteps)
+        assertTrue("flushNotificationsStart" in timedOutSteps)
         assertTrue("flushLogsStart" in timedOutSteps)
         assertTrue("cancelScopes" in timedOutSteps)
         assertTrue("releaseLock" in timedOutSteps)
@@ -588,6 +610,114 @@ class DesktopAppTest {
             } finally {
                 baseTemp.deleteRecursively()
             }
+        }
+    }
+
+    @Test
+    fun testShutdownFlushesRecordCleanShutdownAndFinalLogsBeforeClosingFileLogWriter() = runBlocking {
+        val tempRoot = Files.createTempDirectory("desktop_shutdown_logs_test").toFile()
+        val logsDir = File(tempRoot, "logs")
+        val loomScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val fileLogWriter = FileLogWriter(Path(logsDir.absolutePath), loomScope) { LoggingSettings() }
+        try {
+            Logger.setLogWriters(fileLogWriter)
+            CrashDetector.checkAndRecordSessionStart(tempRoot)
+
+            val coordinator = DesktopShutdownCoordinator(
+                flushSettings = {},
+                stopJobs = {},
+                flushJobs = {},
+                flushNotifications = {},
+                shutdownPlugins = {},
+                unloadAllPlugins = {},
+                shutdownControlPlane = {},
+                clearActivationHandlers = {},
+                flushLogs = {
+                    fileLogWriter.closeBlocking(timeoutMs = UNCAUGHT_LOG_FLUSH_TIMEOUT_MS, syncToDisk = true)
+                },
+                cancelScopes = { loomScope.cancel() },
+                releaseLock = {},
+                closeKoin = {},
+                recordCleanShutdown = { CrashDetector.recordCleanShutdown() }
+            )
+
+            coordinator.shutdownAsync()
+
+            val logFiles = logsDir.listFiles()?.filter { it.isFile && it.extension == "log" }.orEmpty()
+            assertEquals(1, logFiles.size, "Expected exactly one active log file in $logsDir")
+            val content = logFiles.single().readText(Charsets.UTF_8)
+            assertTrue(
+                content.contains("CrashDetector: Clean shutdown recorded"),
+                "Final CrashDetector log must reach disk before FileLogWriter closes:\n$content"
+            )
+            assertTrue(
+                content.contains("Shutdown: Desktop application teardown complete"),
+                "Final teardown log must reach disk before FileLogWriter closes:\n$content"
+            )
+        } finally {
+            Logger.setLogWriters(platformLogWriter())
+            fileLogWriter.closeBlocking(timeoutMs = 1_000L, syncToDisk = false)
+            loomScope.cancel()
+            CrashDetector.recordCleanShutdown()
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun testDesktopUncaughtExceptionHandlerLogsFlushesAndChainsWithoutDoubleWrapping() {
+        val tempRoot = Files.createTempDirectory("desktop_uncaught_handler_test").toFile()
+        val logsDir = File(tempRoot, "logs")
+        val loomScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val fileLogWriter = FileLogWriter(Path(logsDir.absolutePath), loomScope) { LoggingSettings() }
+        val previousDefault = Thread.getDefaultUncaughtExceptionHandler()
+        try {
+            Logger.setLogWriters(fileLogWriter)
+            var chainedThread: Thread? = null
+            var chainedThrowable: Throwable? = null
+            val sentinelPrevious = Thread.UncaughtExceptionHandler { t, e ->
+                chainedThread = t
+                chainedThrowable = e
+            }
+            Thread.setDefaultUncaughtExceptionHandler(sentinelPrevious)
+
+            val firstInstalled = installDesktopUncaughtExceptionHandler(
+                fileLogWriterProvider = { fileLogWriter },
+                flushTimeoutMs = UNCAUGHT_LOG_FLUSH_TIMEOUT_MS
+            )
+            val secondInstalled = installDesktopUncaughtExceptionHandler(
+                fileLogWriterProvider = { fileLogWriter },
+                flushTimeoutMs = UNCAUGHT_LOG_FLUSH_TIMEOUT_MS
+            )
+            assertTrue(
+                secondInstalled.previousHandler === sentinelPrevious,
+                "Repeated installs must unwrap prior DesktopUncaughtExceptionHandler instead of double-chaining"
+            )
+            assertTrue(firstInstalled.previousHandler === sentinelPrevious)
+
+            val fatal = IllegalStateException("Simulated fatal EDT crash")
+            val crashingThread = Thread("Test-EDT-Crash")
+            secondInstalled.uncaughtException(crashingThread, fatal)
+
+            assertTrue(chainedThread === crashingThread)
+            assertTrue(chainedThrowable === fatal)
+
+            val logFiles = logsDir.listFiles()?.filter { it.isFile && it.extension == "log" }.orEmpty()
+            assertEquals(1, logFiles.size, "Expected crash log file in $logsDir")
+            val content = logFiles.single().readText(Charsets.UTF_8)
+            assertTrue(
+                content.contains("Fatal uncaught exception on thread 'Test-EDT-Crash'"),
+                "Expected uncaught exception log entry on disk:\n$content"
+            )
+            assertTrue(
+                content.contains("Simulated fatal EDT crash"),
+                "Expected exception stacktrace message on disk:\n$content"
+            )
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(previousDefault)
+            Logger.setLogWriters(platformLogWriter())
+            fileLogWriter.closeBlocking(timeoutMs = 1_000L, syncToDisk = false)
+            loomScope.cancel()
+            tempRoot.deleteRecursively()
         }
     }
 }

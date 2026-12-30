@@ -23,6 +23,8 @@ import org.wip.plugintoolkit.control.rpc.AdminRpcAuthorizer
 import org.wip.plugintoolkit.control.rpc.AdminRpcRequestContext
 import org.wip.plugintoolkit.control.rpc.LocalJsonRpcServer
 import org.wip.plugintoolkit.core.logging.FileLogWriter
+import org.wip.plugintoolkit.core.notification.JvmNotificationService
+import org.wip.plugintoolkit.core.notification.NotificationService
 import org.wip.plugintoolkit.core.utils.AppLockManager
 import org.wip.plugintoolkit.core.utils.CrashDetector
 import org.wip.plugintoolkit.core.utils.LockOwnerType
@@ -43,13 +45,67 @@ import kotlin.coroutines.CoroutineContext
 
 internal const val FLAG_ALLOW_ADMIN_RPC = "--allow-admin-rpc"
 internal const val PROP_ALLOW_ADMIN_RPC = "plugintoolkit.ipc.allowAdminRpc"
+internal const val UNCAUGHT_LOG_FLUSH_TIMEOUT_MS = 1_500L
 
 private const val ADMIN_RPC_PARAM_MAX_LEN = 120
 private const val ADMIN_RPC_PARAM_MAX_ENTRIES = 6
 private const val SETTINGS_FLUSH_TIMEOUT_MS = 3_000L
 private const val JOBS_STOP_TIMEOUT_MS = 5_000L
-private const val LOGS_FLUSH_TIMEOUT_MS = 1_000L
+private const val JOBS_FLUSH_TIMEOUT_MS = 3_000L
+private const val NOTIFICATIONS_FLUSH_TIMEOUT_MS = 2_000L
+private const val LOGS_CLOSE_TIMEOUT_MS = 1_500L
+private const val LOGS_FLUSH_TIMEOUT_MS = 2_000L
 private const val TOTAL_SHUTDOWN_TIMEOUT_MS = 10_000L
+
+/**
+ * Uncaught thread/EDT exception handler that logs fatal errors via Kermit, performs a bounded
+ * fsync flush of the active [FileLogWriter], and chains to any previously installed handler.
+ */
+internal class DesktopUncaughtExceptionHandler(
+    private val fileLogWriterProvider: () -> FileLogWriter?,
+    internal val previousHandler: Thread.UncaughtExceptionHandler?,
+    private val flushTimeoutMs: Long = UNCAUGHT_LOG_FLUSH_TIMEOUT_MS
+) : Thread.UncaughtExceptionHandler {
+    private val handling = ThreadLocal.withInitial { false }
+
+    override fun uncaughtException(thread: Thread, throwable: Throwable) {
+        if (handling.get()) {
+            previousHandler?.uncaughtException(thread, throwable)
+            return
+        }
+        handling.set(true)
+        try {
+            runCatching {
+                Logger.e(throwable) { "Fatal uncaught exception on thread '${thread.name}'" }
+            }
+            runCatching {
+                fileLogWriterProvider()?.flushBlocking(timeoutMs = flushTimeoutMs, syncToDisk = true)
+            }
+        } finally {
+            handling.set(false)
+        }
+        previousHandler?.uncaughtException(thread, throwable)
+    }
+}
+
+/**
+ * Installs [DesktopUncaughtExceptionHandler] as the JVM default uncaught exception handler,
+ * unwrapping any existing wrapper instance so repeated installations never double-chain.
+ */
+internal fun installDesktopUncaughtExceptionHandler(
+    fileLogWriterProvider: () -> FileLogWriter?,
+    flushTimeoutMs: Long = UNCAUGHT_LOG_FLUSH_TIMEOUT_MS
+): DesktopUncaughtExceptionHandler {
+    val current = Thread.getDefaultUncaughtExceptionHandler()
+    val previous = if (current is DesktopUncaughtExceptionHandler) current.previousHandler else current
+    val handler = DesktopUncaughtExceptionHandler(
+        fileLogWriterProvider = fileLogWriterProvider,
+        previousHandler = previous,
+        flushTimeoutMs = flushTimeoutMs
+    )
+    Thread.setDefaultUncaughtExceptionHandler(handler)
+    return handler
+}
 
 /**
  * Isolated holder for the Desktop host [KoinApplication], keeping host singletons out of Koin's
@@ -375,6 +431,8 @@ internal class DesktopControlPlaneManager(
 internal class DesktopShutdownCoordinator(
     private val flushSettings: suspend () -> Unit,
     private val stopJobs: suspend () -> Unit,
+    private val flushJobs: suspend () -> Unit = {},
+    private val flushNotifications: suspend () -> Unit = {},
     private val shutdownPlugins: () -> Unit,
     private val unloadAllPlugins: () -> Unit,
     private val shutdownControlPlane: () -> Unit,
@@ -386,6 +444,8 @@ internal class DesktopShutdownCoordinator(
     private val recordCleanShutdown: () -> Unit,
     private val settingsFlushTimeoutMs: Long = SETTINGS_FLUSH_TIMEOUT_MS,
     private val jobsStopTimeoutMs: Long = JOBS_STOP_TIMEOUT_MS,
+    private val jobsFlushTimeoutMs: Long = JOBS_FLUSH_TIMEOUT_MS,
+    private val notificationsFlushTimeoutMs: Long = NOTIFICATIONS_FLUSH_TIMEOUT_MS,
     private val logsFlushTimeoutMs: Long = LOGS_FLUSH_TIMEOUT_MS,
     private val totalTimeoutMs: Long = TOTAL_SHUTDOWN_TIMEOUT_MS
 ) {
@@ -449,6 +509,22 @@ internal class DesktopShutdownCoordinator(
                         Logger.w { "Shutdown: Timed out stopping jobs after ${jobsStopTimeoutMs}ms" }
                     }
 
+                    val jobsFlushed = withTimeoutOrNull(jobsFlushTimeoutMs) {
+                        runStep("flushJobs") { flushJobs() }
+                        true
+                    }
+                    if (jobsFlushed == null) {
+                        Logger.w { "Shutdown: Timed out flushing jobs after ${jobsFlushTimeoutMs}ms" }
+                    }
+
+                    val notificationsFlushed = withTimeoutOrNull(notificationsFlushTimeoutMs) {
+                        runStep("flushNotifications") { flushNotifications() }
+                        true
+                    }
+                    if (notificationsFlushed == null) {
+                        Logger.w { "Shutdown: Timed out flushing notification history after ${notificationsFlushTimeoutMs}ms" }
+                    }
+
                     runStep("shutdownPlugins") { shutdownPlugins() }
                     runStep("unloadAllPlugins") { unloadAllPlugins() }
                     runStep("onBeforeScopeCancel") { onBeforeScopeCancel() }
@@ -459,9 +535,11 @@ internal class DesktopShutdownCoordinator(
                     Logger.w { "Shutdown: Total graceful shutdown budget (${totalTimeoutMs}ms) exceeded; finalizing teardown" }
                 }
 
-                // Flush buffered file logs before cancelling loomScope, then always execute
-                // non-blocking finalizers even if an earlier async step hit its timeout.
-                Logger.i { "Shutdown: Flushing logs and finalizing desktop teardown" }
+                // Release lock, record clean shutdown, and emit the final teardown log BEFORE
+                // closing FileLogWriter and cancelling loomScope/Koin so final lines reach disk.
+                runStep("releaseLock") { releaseLock() }
+                runStep("recordCleanShutdown") { recordCleanShutdown() }
+                Logger.i { "Shutdown: Desktop application teardown complete" }
                 val logsFlushed = withTimeoutOrNull(logsFlushTimeoutMs) {
                     runStep("flushLogs") { flushLogs() }
                     true
@@ -470,10 +548,7 @@ internal class DesktopShutdownCoordinator(
                     Logger.w { "Shutdown: Timed out flushing file logs after ${logsFlushTimeoutMs}ms" }
                 }
                 runStep("cancelScopes") { cancelScopes() }
-                runStep("releaseLock") { releaseLock() }
                 runStep("closeKoin") { closeKoin() }
-                runStep("recordCleanShutdown") { recordCleanShutdown() }
-                Logger.i { "Shutdown: Desktop application teardown complete" }
             } finally {
                 completion.complete(Unit)
             }
@@ -513,15 +588,20 @@ internal class DesktopShutdownCoordinator(
             loomScope: CoroutineScope,
             controlPlaneManager: DesktopControlPlaneManager,
             clearActivationHandlers: () -> Unit,
+            notificationService: NotificationService? = null,
             fileLogWriter: FileLogWriter? = null
         ): DesktopShutdownCoordinator = DesktopShutdownCoordinator(
             flushSettings = { settingsRepository.flush() },
             stopJobs = { jobManager.stopAll() },
+            flushJobs = { jobManager.flushJobs() },
+            flushNotifications = { (notificationService as? JvmNotificationService)?.flushHistory() },
             shutdownPlugins = { pluginManager.shutdown() },
             unloadAllPlugins = { PluginLoader.unloadAll() },
             shutdownControlPlane = { controlPlaneManager.shutdownServer() },
             clearActivationHandlers = clearActivationHandlers,
-            flushLogs = { fileLogWriter?.flush() },
+            flushLogs = {
+                fileLogWriter?.closeBlocking(timeoutMs = LOGS_CLOSE_TIMEOUT_MS, syncToDisk = true)
+            },
             cancelScopes = {
                 runCatching { appScope.cancel() }
                 runCatching { loomScope.cancel() }

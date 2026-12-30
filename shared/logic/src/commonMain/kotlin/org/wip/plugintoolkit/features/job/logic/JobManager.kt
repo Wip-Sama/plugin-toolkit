@@ -2,10 +2,13 @@ package org.wip.plugintoolkit.features.job.logic
 
 import co.touchlab.kermit.Logger
 import kotlinx.atomicfu.atomic
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -50,13 +53,32 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.round
 import kotlin.time.Clock
 
-class JobManager(
+class JobManager private constructor(
     /** Injected [AppScope] for managing job lifecycles and worker coordination. */
     private val scope: CoroutineScope,
     internal val settingsRepository: SettingsRepository,
-    scratchDiskManager: ScratchDiskManager? = null,
-    workerDependencies: JobWorkerDependencies? = null
+    scratchDiskManager: ScratchDiskManager?,
+    workerDependencies: JobWorkerDependencies?,
+    private val jobRepository: JobRepository,
+    private val saveDebounceMs: Long,
+    private val onSaveJobs: (suspend (List<BackgroundJob>) -> Unit)?
 ) {
+    constructor(
+        /** Injected [AppScope] for managing job lifecycles and worker coordination. */
+        scope: CoroutineScope,
+        settingsRepository: SettingsRepository,
+        scratchDiskManager: ScratchDiskManager? = null,
+        workerDependencies: JobWorkerDependencies? = null
+    ) : this(
+        scope = scope,
+        settingsRepository = settingsRepository,
+        scratchDiskManager = scratchDiskManager,
+        workerDependencies = workerDependencies,
+        jobRepository = JobRepository(settingsRepository.persistence),
+        saveDebounceMs = DEFAULT_JOBS_SAVE_DEBOUNCE_MS,
+        onSaveJobs = null
+    )
+
     internal val scratchDiskManager: ScratchDiskManager =
         scratchDiskManager
             ?: workerDependencies?.scratchDiskManager
@@ -116,7 +138,10 @@ class JobManager(
 
     private val settingsPersistence: org.wip.plugintoolkit.features.settings.logic.SettingsPersistence =
         settingsRepository.persistence
-    private val jobRepository = JobRepository(settingsPersistence)
+    private val initialLoadCompleted = CompletableDeferred<Boolean>()
+    private val jobsPersistMutex = Mutex()
+    private val jobsSaveChannel = Channel<Unit>(Channel.CONFLATED)
+    private var lastPersistedJobs: List<BackgroundJob>? = null
 
     private val lastLoggedProgress = ConcurrentHashMap<String, String>()
     private val activeJobCapabilityMetrics = ConcurrentHashMap<String, CopyOnWriteArrayList<CapabilityExecutionMetric>>()
@@ -243,6 +268,7 @@ class JobManager(
 
     init {
         managerLifecycleJob = scope.launch {
+            var loadReachedCompletion = false
             try {
                 val savedJobs = jobRepository.loadJobs()
                 val (activeSaved, endedSaved) = savedJobs.partition {
@@ -257,23 +283,41 @@ class JobManager(
                         (endedSaved + currentEnded).distinctBy { it.id }.take(maxEndedJobs)
                     }
                 }
+                jobsPersistMutex.withLock {
+                    if (savedJobs == _jobs.value) {
+                        lastPersistedJobs = savedJobs
+                    }
+                }
 
                 // Wake up workers in case we loaded queued jobs
                 if (_jobs.value.any { it.status == JobStatus.Queued }) {
                     jobSignal.trySend(Unit)
                 }
+                loadReachedCompletion = true
             } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
+                if (e is CancellationException) throw e
                 Logger.e(e) { "Error loading jobs from repository" }
+                loadReachedCompletion = true
+            } finally {
+                initialLoadCompleted.complete(loadReachedCompletion)
             }
 
             // Start workers after initial load
             adjustWorkers(maxConcurrentJobs)
 
-            // Observe and save job state changes
+            // Coalesce rapid _jobs updates through a CONFLATED channel and debounced writer loop.
             launch {
-                _jobs.collect { currentJobs ->
-                    jobRepository.saveJobs(currentJobs)
+                _jobs.collect {
+                    jobsSaveChannel.trySend(Unit)
+                }
+            }
+            launch {
+                for (ignored in jobsSaveChannel) {
+                    if (saveDebounceMs > 0L) {
+                        delay(saveDebounceMs)
+                    }
+                    jobsSaveChannel.tryReceive()
+                    persistJobsSnapshot()
                 }
             }
 
@@ -288,6 +332,41 @@ class JobManager(
                     }
             }
         }
+        managerLifecycleJob.invokeOnCompletion {
+            initialLoadCompleted.complete(false)
+        }
+    }
+
+    private suspend fun persistJobsSnapshot() {
+        try {
+            jobsPersistMutex.withLock {
+                val snapshot = _jobs.value
+                if (snapshot == lastPersistedJobs) return@withLock
+                val customSaver = onSaveJobs
+                if (customSaver != null) {
+                    customSaver(snapshot)
+                } else {
+                    jobRepository.saveJobsOrThrow(snapshot)
+                }
+                lastPersistedJobs = snapshot
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Logger.e(e) { "JobManager: Error persisting jobs; debounced auto-save remains active" }
+        }
+    }
+
+    /**
+     * Immediately persists the current active job list to disk without waiting on the debounce timer.
+     * Intended for graceful shutdown and short-lived CLI runs.
+     */
+    suspend fun flushJobs() {
+        val loaded = initialLoadCompleted.await()
+        if (!loaded && _jobs.value.isEmpty()) {
+            return
+        }
+        persistJobsSnapshot()
     }
 
     private suspend fun adjustWorkers(targetCount: Int) {
@@ -1313,6 +1392,7 @@ class JobManager(
 
     companion object {
         private const val DEFAULT_STOP_ALL_JOIN_TIMEOUT_MS = 5_000L
+        private const val DEFAULT_JOBS_SAVE_DEBOUNCE_MS = 400L
         private const val TRUNCATED_SUFFIX = "... [truncated]"
         private val jobIdSequence = atomic(0L)
         private val resumeStateJson = Json { prettyPrint = true }
@@ -1325,6 +1405,22 @@ class JobManager(
             val seq = jobIdSequence.incrementAndGet()
             return "$prefix-$timestampMs-$seq"
         }
+
+        internal fun createForTest(
+            scope: CoroutineScope,
+            settingsRepository: SettingsRepository,
+            saveDebounceMs: Long = DEFAULT_JOBS_SAVE_DEBOUNCE_MS,
+            jobRepository: JobRepository = JobRepository(settingsRepository.persistence),
+            onSaveJobs: (suspend (List<BackgroundJob>) -> Unit)? = null
+        ): JobManager = JobManager(
+            scope = scope,
+            settingsRepository = settingsRepository,
+            scratchDiskManager = null,
+            workerDependencies = null,
+            jobRepository = jobRepository,
+            saveDebounceMs = saveDebounceMs,
+            onSaveJobs = onSaveJobs
+        )
     }
 }
 

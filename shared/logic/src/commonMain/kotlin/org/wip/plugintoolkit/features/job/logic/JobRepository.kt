@@ -1,17 +1,19 @@
 package org.wip.plugintoolkit.features.job.logic
 
 import co.touchlab.kermit.Logger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.io.buffered
 import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
 import kotlinx.io.readString
-import kotlinx.io.writeString
 import kotlinx.serialization.json.Json
 import org.wip.plugintoolkit.features.job.model.BackgroundJob
 import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.settings.logic.SettingsPersistence
+import org.wip.plugintoolkit.features.settings.logic.writeTextAtomically
+import java.io.File
 
 class JobRepository(
     private val settingsPersistence: SettingsPersistence
@@ -71,11 +73,17 @@ class JobRepository(
         }
     }
 
-    suspend fun saveJobs(jobs: List<BackgroundJob>) = withContext(Dispatchers.IO) {
+    internal suspend fun saveJobsOrThrow(jobs: List<BackgroundJob>) = withContext(Dispatchers.IO) {
         val file = getJobsFile()
+        val content = json.encodeToString(jobs)
+        writeTextAtomically(File(file.toString()), content)
+    }
+
+    suspend fun saveJobs(jobs: List<BackgroundJob>) {
         try {
-            val content = json.encodeToString(jobs)
-            SystemFileSystem.sink(file).buffered().use { it.writeString(content) }
+            saveJobsOrThrow(jobs)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Logger.e(e) { "Failed to save jobs to repository" }
         }

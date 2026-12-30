@@ -1,6 +1,7 @@
 package org.wip.plugintoolkit.features.plugin.logic
 
 import co.touchlab.kermit.Logger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,6 +18,8 @@ import org.wip.plugintoolkit.api.PluginManifest
 import org.wip.plugintoolkit.features.plugin.model.InstalledPlugin
 import org.wip.plugintoolkit.features.plugin.utils.PluginCompatibilityUtils
 import org.wip.plugintoolkit.features.settings.logic.SettingsRepository
+import org.wip.plugintoolkit.features.settings.logic.writeTextAtomically
+import java.io.File
 
 /**
  * Handles the state and persistence of installed plugins across managed folders.
@@ -220,7 +223,9 @@ class PluginRegistry(
             val file = "$normalizedFolder/${appConfig.INSTALLED_PLUGINS_FILE_NAME}"
 
             try {
-                FileUtils.writeFile(file, json.encodeToString(folderPlugins))
+                writeTextAtomically(File(file), json.encodeToString(folderPlugins))
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 Logger.e(t) { "Failed to save plugins to $file" }
             }

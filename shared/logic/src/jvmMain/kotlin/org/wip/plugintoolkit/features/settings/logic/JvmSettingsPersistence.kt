@@ -1,16 +1,17 @@
 package org.wip.plugintoolkit.features.settings.logic
 
 import co.touchlab.kermit.Logger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.io.buffered
 import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.io.readString
-import kotlinx.io.writeString
 import kotlinx.serialization.json.Json
 import org.wip.plugintoolkit.core.SystemConfig
 import org.wip.plugintoolkit.features.settings.model.AppSettings
+import java.io.File
 
 class JvmSettingsPersistence(
     private val appConfig: SystemConfig,
@@ -23,7 +24,6 @@ class JvmSettingsPersistence(
     }
 
     private val settingsDirPath by lazy { appConfig.getAppDataDir() }
-    private val settingsDir by lazy { Path(settingsDirPath) }
     private val settingsFile by lazy { Path("$settingsDirPath/${appConfig.SETTINGS_FILE_NAME}") }
 
     override fun getSettingsDir(): String = settingsDirPath
@@ -65,11 +65,10 @@ class JvmSettingsPersistence(
             return@withContext
         }
         try {
-            if (!SystemFileSystem.exists(settingsDir)) {
-                SystemFileSystem.createDirectories(settingsDir)
-            }
             val content = json.encodeToString(AppSettings.serializer(), settings)
-            SystemFileSystem.sink(settingsFile).buffered().use { it.writeString(content) }
+            writeTextAtomically(File(settingsFile.toString()), content)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             Logger.e(t) { "Error saving settings" }
         }

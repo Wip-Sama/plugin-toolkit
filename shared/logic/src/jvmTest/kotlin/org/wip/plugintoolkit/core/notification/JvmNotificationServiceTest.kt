@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -239,6 +240,44 @@ class JvmNotificationServiceTest {
             assertTrue(persisted.isEmpty())
         } finally {
             releaseIo.complete(Unit)
+            serviceScope.cancel()
+        }
+    }
+
+    @Test
+    fun testBurstNotificationsCoalesceIntoSingleDebouncedAtomicWrite() = runBlocking {
+        val historyFile = File(tempDir, "notification_history.json")
+        val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val service = JvmNotificationService.createForTest(
+                scope = serviceScope,
+                historyFilePath = historyFile.absolutePath,
+                saveDebounceMs = 200L
+            ) { AppSettings() }
+
+            service.isHistoryLoaded.first { it }
+            repeat(25) { idx ->
+                service.notify("Burst-$idx", "Message-$idx", NotificationType.Info)
+            }
+            assertEquals(0L, service.diskWriteCount.value, "Burst should not write immediately before debounce window")
+
+            delay(450L)
+            assertEquals(1L, service.diskWriteCount.value, "Rapid notification burst should coalesce into a single write")
+            val persisted = json.decodeFromString<List<NotificationRecord>>(historyFile.readText())
+            assertEquals(25, persisted.size)
+            val leftoverTmps = tempDir.listFiles()?.filter { it.name.endsWith(".tmp") }.orEmpty()
+            assertTrue(leftoverTmps.isEmpty(), "Expected no leftover .tmp files, found: $leftoverTmps")
+
+            // flushHistory() must bypass the debounce timer immediately without causing a redundant second write
+            service.notify("Immediate", "Shutdown record", NotificationType.Warning)
+            service.flushHistory()
+            assertEquals(2L, service.diskWriteCount.value)
+            val afterFlush = json.decodeFromString<List<NotificationRecord>>(historyFile.readText())
+            assertEquals(26, afterFlush.size)
+
+            delay(350L)
+            assertEquals(2L, service.diskWriteCount.value, "Debounced loop must not rewrite an already-flushed version")
+        } finally {
             serviceScope.cancel()
         }
     }

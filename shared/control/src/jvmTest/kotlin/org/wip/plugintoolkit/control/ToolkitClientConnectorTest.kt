@@ -14,9 +14,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import org.koin.core.context.GlobalContext
 import org.koin.core.qualifier.named
@@ -47,7 +49,10 @@ import org.wip.plugintoolkit.features.flows.model.InputPort
 import org.wip.plugintoolkit.features.flows.model.Node
 import org.wip.plugintoolkit.features.flows.model.Offset
 import org.wip.plugintoolkit.features.flows.model.OutputPort
+import org.wip.plugintoolkit.features.job.logic.JobManager
+import org.wip.plugintoolkit.features.job.model.BackgroundJob
 import org.wip.plugintoolkit.features.job.model.JobStatus
+import org.wip.plugintoolkit.features.job.model.JobType
 import org.wip.plugintoolkit.features.plugin.logic.PluginLoader
 import org.wip.plugintoolkit.features.plugin.logic.PluginRegistry
 import org.wip.plugintoolkit.features.plugin.model.InstalledPlugin
@@ -494,5 +499,69 @@ class ToolkitClientConnectorTest {
         }
 
         assertNull(GlobalContext.getOrNull())
+    }
+
+    @Test
+    fun testStandaloneCloseFlushesJobsAndWritesSettingsAtomically() = runBlocking {
+        val config = PortableSystemConfig(tempDir.absolutePath)
+        var capturedJobManager: JobManager? = null
+
+        val session = ToolkitClientConnector.connectWithHooks(
+            options = ConnectionOptions(
+                systemConfig = config,
+                mode = ConnectionMode.STANDALONE,
+                initProfile = StandaloneInitProfile.MINIMAL,
+                safeMode = false
+            ),
+            afterKoinCreated = { koin ->
+                capturedJobManager = koin.get()
+            }
+        )
+        try {
+            val jm = requireNotNull(capturedJobManager)
+            // Stop workers & debounce collector first so the job stays deterministically Paused
+            // and can only reach jobs.json via closeAsync()'s explicit flushJobs() call.
+            jm.stopAll()
+            session.client.setSetting("logging.maxLogFileSizeMb", "42")
+            jm.enqueueJob(
+                BackgroundJob(
+                    id = "cli-flush-job",
+                    name = "CLI Flush Job",
+                    type = JobType.Capability,
+                    pluginId = "org.test.cli",
+                    capabilityName = "op"
+                )
+            )
+            jm.pauseJob("cli-flush-job")
+        } finally {
+            session.closeAsync()
+        }
+
+        val dataDir = File(config.getAppDataDir())
+        val settingsFile = File(dataDir, config.SETTINGS_FILE_NAME)
+        assertTrue(settingsFile.isFile, "settings.json must exist after closeAsync()")
+        assertTrue(
+            settingsFile.readText(Charsets.UTF_8).contains("\"maxLogFileSizeMb\": 42"),
+            "Updated setting must be persisted atomically"
+        )
+        val settingsTmps = dataDir.listFiles()?.filter { it.name.endsWith(".tmp") }.orEmpty()
+        assertTrue(settingsTmps.isEmpty(), "Expected no leftover .tmp files in data dir, found: $settingsTmps")
+
+        val jobsDir = File(dataDir, config.JOBS_DIR_NAME)
+        val jobsFile = File(jobsDir, "jobs.json")
+        assertTrue(jobsFile.isFile, "jobs.json must be flushed immediately during standalone closeAsync()")
+        val persistedJobs = LENIENT_JSON.decodeFromString<List<BackgroundJob>>(
+            jobsFile.readText(Charsets.UTF_8)
+        )
+        assertTrue(
+            persistedJobs.any { it.id == "cli-flush-job" && it.status == JobStatus.Paused },
+            "Paused job must be persisted to jobs.json on standalone teardown, got: $persistedJobs"
+        )
+        val jobsTmps = jobsDir.listFiles()?.filter { it.name.endsWith(".tmp") }.orEmpty()
+        assertTrue(jobsTmps.isEmpty(), "Expected no leftover .tmp files in jobs dir, found: $jobsTmps")
+    }
+
+    private companion object {
+        val LENIENT_JSON = Json { ignoreUnknownKeys = true }
     }
 }

@@ -72,7 +72,46 @@ private const val WINDOW_MIN_WIDTH = 750
 private const val WINDOW_MIN_HEIGHT = 500
 private const val SETTINGS_FLUSH_TIMEOUT_MS = 3_000L
 private const val JOBS_STOP_TIMEOUT_MS = 5_000L
+private const val JOBS_FLUSH_TIMEOUT_MS = 3_000L
 private const val TOTAL_SHUTDOWN_TIMEOUT_MS = 10_000L
+
+/**
+ * Uncaught exception handler for the standalone runner that logs fatal exceptions via Kermit
+ * and chains to any previously installed handler.
+ */
+internal class StandaloneUncaughtExceptionHandler(
+    internal val previousHandler: Thread.UncaughtExceptionHandler?
+) : Thread.UncaughtExceptionHandler {
+    private val handling = ThreadLocal.withInitial { false }
+
+    override fun uncaughtException(thread: Thread, throwable: Throwable) {
+        if (handling.get()) {
+            previousHandler?.uncaughtException(thread, throwable)
+            return
+        }
+        handling.set(true)
+        try {
+            runCatching {
+                Logger.e(throwable) { "Standalone Runner: Fatal uncaught exception on thread '${thread.name}'" }
+            }
+        } finally {
+            handling.set(false)
+        }
+        previousHandler?.uncaughtException(thread, throwable)
+    }
+}
+
+/**
+ * Installs [StandaloneUncaughtExceptionHandler] as the JVM default uncaught exception handler,
+ * unwrapping any prior instance so repeated installations never double-chain.
+ */
+internal fun installStandaloneUncaughtExceptionHandler(): StandaloneUncaughtExceptionHandler {
+    val current = Thread.getDefaultUncaughtExceptionHandler()
+    val previous = if (current is StandaloneUncaughtExceptionHandler) current.previousHandler else current
+    val handler = StandaloneUncaughtExceptionHandler(previousHandler = previous)
+    Thread.setDefaultUncaughtExceptionHandler(handler)
+    return handler
+}
 
 /**
  * Resolves the [SystemConfig] for standalone plugin execution by delegating to
@@ -129,12 +168,14 @@ internal fun createStandaloneKoinApplication(
 internal class StandaloneShutdownCoordinator(
     private val flushSettings: suspend () -> Unit,
     private val stopJobs: suspend () -> Unit,
+    private val flushJobs: suspend () -> Unit = {},
     private val shutdownPlugins: () -> Unit,
     private val unloadAllPlugins: () -> Unit,
     private val cancelScopes: () -> Unit,
     private val closeKoin: () -> Unit,
     private val settingsFlushTimeoutMs: Long = SETTINGS_FLUSH_TIMEOUT_MS,
     private val jobsStopTimeoutMs: Long = JOBS_STOP_TIMEOUT_MS,
+    private val jobsFlushTimeoutMs: Long = JOBS_FLUSH_TIMEOUT_MS,
     private val totalTimeoutMs: Long = TOTAL_SHUTDOWN_TIMEOUT_MS
 ) {
     private class ShutdownInProgressElement(
@@ -190,6 +231,14 @@ internal class StandaloneShutdownCoordinator(
                     }
                     if (jobsStopped == null) {
                         Logger.w { "Standalone Runner: Timed out stopping jobs after ${jobsStopTimeoutMs}ms" }
+                    }
+
+                    val jobsFlushed = withTimeoutOrNull(jobsFlushTimeoutMs) {
+                        runStep("flushJobs") { flushJobs() }
+                        true
+                    }
+                    if (jobsFlushed == null) {
+                        Logger.w { "Standalone Runner: Timed out flushing jobs after ${jobsFlushTimeoutMs}ms" }
                     }
 
                     runStep("shutdownPlugins") { shutdownPlugins() }
@@ -248,6 +297,7 @@ internal class StandaloneShutdownCoordinator(
         ): StandaloneShutdownCoordinator = StandaloneShutdownCoordinator(
             flushSettings = { settingsRepository.flush() },
             stopJobs = { jobManager.stopAll() },
+            flushJobs = { jobManager.flushJobs() },
             shutdownPlugins = { pluginManager.shutdown() },
             unloadAllPlugins = { PluginLoader.unloadAll() },
             cancelScopes = {
@@ -328,6 +378,7 @@ fun discoverPluginEntry(args: Array<String>): PluginEntry {
 fun main(args: Array<String>) {
     Logger.setLogWriters(platformLogWriter())
     Logger.setMinSeverity(Severity.Debug)
+    installStandaloneUncaughtExceptionHandler()
     Logger.i { "Starting Standalone Plugin Runner" }
 
     val pluginEntry = try {
