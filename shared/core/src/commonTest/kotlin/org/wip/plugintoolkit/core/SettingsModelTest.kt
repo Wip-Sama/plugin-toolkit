@@ -6,6 +6,7 @@ import org.wip.plugintoolkit.features.settings.model.ConnectionCurveStyle
 import org.wip.plugintoolkit.features.settings.model.ExtensionSettings
 import org.wip.plugintoolkit.features.settings.model.FileAccessMode
 import org.wip.plugintoolkit.features.settings.model.GeneralSettings
+import org.wip.plugintoolkit.features.settings.model.JobSettings
 import org.wip.plugintoolkit.features.settings.model.LogLevel
 import org.wip.plugintoolkit.features.settings.model.LoggingSettings
 import org.wip.plugintoolkit.features.settings.model.SidebarStartMode
@@ -171,5 +172,28 @@ class SettingsModelTest {
         )
         val encoded = json.encodeToString(LoggingSettings.serializer(), custom)
         assertEquals(custom, json.decodeFromString(LoggingSettings.serializer(), encoded))
+    }
+
+    @Test
+    fun testJobSettingsTimeEstimationDefaultsClampingAndBackwardCompatibility() {
+        val defaults = JobSettings()
+        assertTrue(defaults.enableTimeEstimation)
+        assertEquals(50, defaults.maxTimeEstimationSamplesPerTarget)
+        assertEquals(50, defaults.effectiveMaxTimeEstimationSamplesPerTarget())
+
+        assertEquals(10, JobSettings(maxTimeEstimationSamplesPerTarget = 1).effectiveMaxTimeEstimationSamplesPerTarget())
+        assertEquals(500, JobSettings(maxTimeEstimationSamplesPerTarget = 9_999).effectiveMaxTimeEstimationSamplesPerTarget())
+        assertEquals(125, JobSettings(maxTimeEstimationSamplesPerTarget = 125).effectiveMaxTimeEstimationSamplesPerTarget())
+
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val legacyJson = """{"maxConcurrentJobs":4,"saveHistory":false}"""
+        val decoded = json.decodeFromString(JobSettings.serializer(), legacyJson)
+        assertEquals(4, decoded.maxConcurrentJobs)
+        assertEquals(false, decoded.saveHistory)
+        assertEquals(true, decoded.enableTimeEstimation)
+        assertEquals(50, decoded.maxTimeEstimationSamplesPerTarget)
+
+        val config = DefaultSystemConfig()
+        assertEquals("timing_history.json", config.TIMING_HISTORY_FILE_NAME)
     }
 }

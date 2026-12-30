@@ -40,6 +40,7 @@ import org.wip.plugintoolkit.core.utils.AppLockManager
 import org.wip.plugintoolkit.core.utils.LockOwnerType
 import org.wip.plugintoolkit.core.utils.LockResult
 import org.wip.plugintoolkit.features.job.logic.JobManager
+import org.wip.plugintoolkit.features.job.logic.TimingHistoryRepository
 import org.wip.plugintoolkit.features.plugin.logic.PluginManager
 import org.wip.plugintoolkit.features.plugin.logic.PluginRegistry
 import org.wip.plugintoolkit.features.settings.logic.SettingsPersistence
@@ -150,7 +151,7 @@ private class IsolatedKoinHolder(
  */
 private class IsolatedSettingsPersistence(
     private val systemConfig: SystemConfig,
-    private val isTransient: Boolean
+    override val isTransient: Boolean
 ) : SettingsPersistence {
     private val json = Json {
         prettyPrint = true
@@ -436,6 +437,7 @@ object ToolkitClientConnector {
         }
 
         var jobManager: JobManager? = null
+        var timingHistoryRepository: TimingHistoryRepository? = null
         var rpcServer: LocalJsonRpcServer? = null
 
         return try {
@@ -446,6 +448,8 @@ object ToolkitClientConnector {
             val pluginRegistry = koin.get<PluginRegistry>()
             val pluginManager = koin.get<PluginManager>()
             val resolvedJobManager = koin.get<JobManager>().also { jobManager = it }
+            val resolvedTimingHistoryRepository = koin.getOrNull<TimingHistoryRepository>()
+                .also { timingHistoryRepository = it }
 
             withTimeoutOrNull(SETTINGS_LOAD_TIMEOUT_MS) {
                 settingsRepository.isLoaded.first { it }
@@ -455,9 +459,15 @@ object ToolkitClientConnector {
                 StandaloneInitProfile.MINIMAL -> Unit
                 StandaloneInitProfile.PLUGINS_METADATA -> {
                     pluginRegistry.initialize()
+                    withTimeoutOrNull(SETTINGS_LOAD_TIMEOUT_MS) {
+                        resolvedTimingHistoryRepository?.awaitLoaded()
+                    }
                 }
                 StandaloneInitProfile.FULL_RUNTIME -> {
                     pluginRegistry.initialize()
+                    withTimeoutOrNull(SETTINGS_LOAD_TIMEOUT_MS) {
+                        resolvedTimingHistoryRepository?.awaitLoaded()
+                    }
                     val candidates = pluginManager.installedPlugins.value.filter { plugin ->
                         plugin.isEnabled &&
                             plugin.isValidated &&
@@ -508,6 +518,7 @@ object ToolkitClientConnector {
                         runCatching { resolvedRpcServer.shutdown() }
                         runCatching { resolvedJobManager.stopAll() }
                         runCatching { resolvedJobManager.flushJobs() }
+                        runCatching { resolvedTimingHistoryRepository?.flush() }
                         if (releaseLockOnClose) {
                             runCatching { AppLockManager.releaseLock() }
                         }
@@ -522,6 +533,7 @@ object ToolkitClientConnector {
                 runCatching { rpcServer?.shutdown() }
                 runCatching { jobManager?.stopAll() }
                 runCatching { jobManager?.flushJobs() }
+                runCatching { timingHistoryRepository?.flush() }
                 if (releaseLockOnClose) {
                     runCatching { AppLockManager.releaseLock() }
                 }

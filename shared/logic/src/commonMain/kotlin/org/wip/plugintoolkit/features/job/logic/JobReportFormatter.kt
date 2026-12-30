@@ -17,14 +17,10 @@ import kotlin.time.Instant
  */
 object JobReportFormatter {
     /**
-     * Formats [ms] as a compact human-readable duration (e.g. `450ms`, `2.5s`, `1m 12s`).
+     * Formats [ms] as an ASCII-safe compact human-readable duration (e.g. `450ms`, `2.5s`, `1m 15s`, `2h 5m`).
+     * Delegates to [FormatUtils.formatDuration] so CLI and GUI share one formatter.
      */
-    fun formatDuration(ms: Long): String {
-        if (ms < 1000L) return "${ms}ms"
-        val minutes = ms / 60000L
-        val seconds = ((ms % 60000L) / 1000.0 * 10.0).roundToLong() / 10.0
-        return if (minutes > 0) "${minutes}m ${seconds.toInt()}s" else "${seconds}s"
-    }
+    fun formatDuration(ms: Long): String = FormatUtils.formatDuration(ms)
 
     /**
      * Formats an [Instant] as `HH:mm:ss` in the system default timezone, or `—` when null.

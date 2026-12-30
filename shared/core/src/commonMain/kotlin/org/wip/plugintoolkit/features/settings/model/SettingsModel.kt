@@ -328,7 +328,7 @@ data class ExtensionSettings(
 }
 
 /**
- * Background job engine execution concurrency, timeouts, and retry policies.
+ * Background job engine execution concurrency, timeouts, retry policies, and timing estimation preferences.
  */
 @Serializable
 data class JobSettings(
@@ -341,12 +341,26 @@ data class JobSettings(
     val pluginTimeoutMs: Long = 600000L,
     val enableTransientRetries: Boolean = true,
     val maxRetries: Int = 2,
-    val resourceSamplingIntervalMs: Long = DEFAULT_RESOURCE_SAMPLING_INTERVAL_MS
+    val resourceSamplingIntervalMs: Long = DEFAULT_RESOURCE_SAMPLING_INTERVAL_MS,
+    val enableTimeEstimation: Boolean = true,
+    val maxTimeEstimationSamplesPerTarget: Int = DEFAULT_MAX_TIME_ESTIMATION_SAMPLES_PER_TARGET
 ) {
+    /**
+     * Returns [maxTimeEstimationSamplesPerTarget] clamped to the supported safe range (`10..500`).
+     */
+    fun effectiveMaxTimeEstimationSamplesPerTarget(): Int =
+        maxTimeEstimationSamplesPerTarget.coerceIn(
+            MIN_TIME_ESTIMATION_SAMPLES_PER_TARGET,
+            MAX_TIME_ESTIMATION_SAMPLES_PER_TARGET
+        )
+
     companion object {
         const val DEFAULT_RESOURCE_SAMPLING_INTERVAL_MS: Long = 5000L
         const val MIN_RESOURCE_SAMPLING_INTERVAL_MS: Long = 100L
         const val MAX_RESOURCE_SAMPLING_INTERVAL_MS: Long = 60000L
+        const val DEFAULT_MAX_TIME_ESTIMATION_SAMPLES_PER_TARGET: Int = 50
+        const val MIN_TIME_ESTIMATION_SAMPLES_PER_TARGET: Int = 10
+        const val MAX_TIME_ESTIMATION_SAMPLES_PER_TARGET: Int = 500
     }
 }
 

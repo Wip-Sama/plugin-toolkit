@@ -49,7 +49,9 @@ data class BackgroundJob(
     val isCancellable: Boolean = true,
     val executionMetrics: JobExecutionMetrics? = null,
     val maxConcurrentExecutions: Int? = null,
-    val scratchDir: String? = null
+    val scratchDir: String? = null,
+    val accumulatedActiveMs: Long = 0L,
+    val currentSegmentStartedAt: Instant? = null
 )
 
 @Serializable
@@ -82,7 +84,9 @@ data class CapabilityExecutionMetric(
     val peakVramBytes: Long? = null,
     val avgProcessCpuPercent: Double? = null,
     val peakProcessCpuPercent: Double? = null,
-    val avgSystemCpuPercent: Double? = null
+    val avgSystemCpuPercent: Double? = null,
+    val pluginId: String? = null,
+    val nodeId: String? = null
 )
 
 @Serializable

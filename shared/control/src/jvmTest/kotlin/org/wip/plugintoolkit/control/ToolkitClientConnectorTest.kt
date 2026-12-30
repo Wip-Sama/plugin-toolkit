@@ -50,9 +50,12 @@ import org.wip.plugintoolkit.features.flows.model.Node
 import org.wip.plugintoolkit.features.flows.model.Offset
 import org.wip.plugintoolkit.features.flows.model.OutputPort
 import org.wip.plugintoolkit.features.job.logic.JobManager
+import org.wip.plugintoolkit.features.job.logic.TimingHistoryRepository
 import org.wip.plugintoolkit.features.job.model.BackgroundJob
 import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
+import org.wip.plugintoolkit.features.job.model.TimingHistoryDocument
+import org.wip.plugintoolkit.features.job.model.TimingSample
 import org.wip.plugintoolkit.features.plugin.logic.PluginLoader
 import org.wip.plugintoolkit.features.plugin.logic.PluginRegistry
 import org.wip.plugintoolkit.features.plugin.model.InstalledPlugin
@@ -559,6 +562,105 @@ class ToolkitClientConnectorTest {
         )
         val jobsTmps = jobsDir.listFiles()?.filter { it.name.endsWith(".tmp") }.orEmpty()
         assertTrue(jobsTmps.isEmpty(), "Expected no leftover .tmp files in jobs dir, found: $jobsTmps")
+    }
+
+    @Test
+    fun testTimingHistoryLoadsUnderPluginsMetadataFlushesOnCloseAndRespectsSafeMode() = runTest {
+        val config = PortableSystemConfig(tempDir.absolutePath)
+        var capturedTimingRepo: TimingHistoryRepository? = null
+
+        val session1 = ToolkitClientConnector.connectWithHooks(
+            options = ConnectionOptions(
+                systemConfig = config,
+                mode = ConnectionMode.STANDALONE,
+                initProfile = StandaloneInitProfile.PLUGINS_METADATA,
+                safeMode = false
+            ),
+            afterKoinCreated = { koin ->
+                capturedTimingRepo = koin.get()
+            }
+        )
+        try {
+            val repo = requireNotNull(capturedTimingRepo)
+            assertTrue(repo.isLoaded.value, "TimingHistoryRepository must be loaded under PLUGINS_METADATA")
+            repo.recordCapabilitySample(
+                pluginId = "org.test.cli",
+                capabilityName = "convert",
+                sample = TimingSample(timestampEpochMs = 1_700_000_000_000L, durationMs = 420L)
+            )
+        } finally {
+            session1.closeAsync()
+        }
+
+        val timingFile = File(File(config.getAppDataDir(), config.JOBS_DIR_NAME), config.TIMING_HISTORY_FILE_NAME)
+        assertTrue(timingFile.isFile, "timing_history.json must be flushed during standalone closeAsync()")
+        val persisted = LENIENT_JSON.decodeFromString(
+            TimingHistoryDocument.serializer(),
+            timingFile.readText(Charsets.UTF_8)
+        )
+        assertEquals(
+            420L,
+            persisted.capabilities[TimingHistoryRepository.capabilityKey("org.test.cli", "convert")]?.single()?.durationMs
+        )
+
+        // Second session under PLUGINS_METADATA loads existing history cleanly
+        var reloadedRepo: TimingHistoryRepository? = null
+        val session2 = ToolkitClientConnector.connectWithHooks(
+            options = ConnectionOptions(
+                systemConfig = config,
+                mode = ConnectionMode.STANDALONE,
+                initProfile = StandaloneInitProfile.PLUGINS_METADATA,
+                safeMode = false
+            ),
+            afterKoinCreated = { koin ->
+                reloadedRepo = koin.get()
+            }
+        )
+        try {
+            val repo = requireNotNull(reloadedRepo)
+            assertTrue(repo.isLoaded.value)
+            assertEquals(420L, repo.getCapabilitySamples("org.test.cli", "convert").single().durationMs)
+        } finally {
+            session2.closeAsync()
+        }
+
+        // Safe-mode session must suppress disk reads/writes for timing history
+        var safeRepo: TimingHistoryRepository? = null
+        val safeSession = ToolkitClientConnector.connectWithHooks(
+            options = ConnectionOptions(
+                systemConfig = config,
+                mode = ConnectionMode.STANDALONE,
+                initProfile = StandaloneInitProfile.PLUGINS_METADATA,
+                safeMode = true
+            ),
+            afterKoinCreated = { koin ->
+                safeRepo = koin.get()
+            }
+        )
+        try {
+            val repo = requireNotNull(safeRepo)
+            assertTrue(repo.isLoaded.value)
+            assertTrue(
+                repo.getCapabilitySamples("org.test.cli", "convert").isEmpty(),
+                "Safe-mode session must not read persisted timing_history.json"
+            )
+            repo.recordCapabilitySample(
+                pluginId = "org.test.safe",
+                capabilityName = "noop",
+                sample = TimingSample(timestampEpochMs = 2L, durationMs = 10L)
+            )
+        } finally {
+            safeSession.closeAsync()
+        }
+
+        val afterSafe = LENIENT_JSON.decodeFromString(
+            TimingHistoryDocument.serializer(),
+            timingFile.readText(Charsets.UTF_8)
+        )
+        assertNull(
+            afterSafe.capabilities[TimingHistoryRepository.capabilityKey("org.test.safe", "noop")],
+            "Safe-mode session must not write timing_history.json"
+        )
     }
 
     private companion object {

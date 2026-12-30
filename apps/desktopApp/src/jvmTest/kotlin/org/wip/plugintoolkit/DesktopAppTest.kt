@@ -265,6 +265,7 @@ class DesktopAppTest {
             flushSettings = { steps.add("flushSettings") },
             stopJobs = { steps.add("stopJobs") },
             flushJobs = { steps.add("flushJobs") },
+            flushTimingHistory = { steps.add("flushTimingHistory") },
             flushNotifications = { steps.add("flushNotifications") },
             shutdownPlugins = { steps.add("shutdownPlugins") },
             unloadAllPlugins = { steps.add("unloadAllPlugins") },
@@ -292,6 +293,7 @@ class DesktopAppTest {
                 "flushSettings",
                 "stopJobs",
                 "flushJobs",
+                "flushTimingHistory",
                 "flushNotifications",
                 "shutdownPlugins",
                 "unloadAllPlugins",
@@ -308,7 +310,7 @@ class DesktopAppTest {
 
         // Second call must be a no-op
         coordinator.shutdownAsync(onBeforeScopeCancel = { steps.add("duplicate") })
-        assertEquals(14, steps.size)
+        assertEquals(15, steps.size)
 
         // Verify bounded timeouts still execute finalizers when async steps hang
         val timedOutSteps = mutableListOf<String>()

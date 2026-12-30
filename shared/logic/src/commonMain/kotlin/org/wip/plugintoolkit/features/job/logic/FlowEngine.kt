@@ -28,13 +28,18 @@ import org.wip.plugintoolkit.api.DataType
 import org.wip.plugintoolkit.api.ExecutionResult
 import org.wip.plugintoolkit.api.JobHandle
 import org.wip.plugintoolkit.api.ParameterRole
+import org.wip.plugintoolkit.api.PluginManifest
 import org.wip.plugintoolkit.api.PluginRequest
 import org.wip.plugintoolkit.api.PrimitiveType
+import org.wip.plugintoolkit.core.utils.DefaultSemanticRegistry
+import org.wip.plugintoolkit.core.utils.SemanticRegistry
 import org.wip.plugintoolkit.features.flows.logic.PathPatternResolver
 import org.wip.plugintoolkit.features.flows.model.Flow
+import org.wip.plugintoolkit.features.flows.model.Node
 import org.wip.plugintoolkit.features.job.model.BackgroundJob
 import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
+import org.wip.plugintoolkit.features.job.model.TimingSample
 import org.wip.plugintoolkit.features.plugin.logic.PluginLifecycleCoordinator
 import org.wip.plugintoolkit.features.plugin.logic.PluginLoader
 import org.wip.plugintoolkit.features.plugin.logic.PluginManager
@@ -42,7 +47,10 @@ import org.wip.plugintoolkit.features.plugin.utils.CapabilityLockStatus
 import org.wip.plugintoolkit.features.plugin.utils.CapabilityLockUtils
 import org.wip.plugintoolkit.features.settings.logic.SettingsPersistence
 import org.wip.plugintoolkit.features.settings.logic.SettingsRepository
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.Volatile
+import kotlin.time.Clock
+import kotlin.time.TimeSource
 
 internal val FlowJson: Json = Json {
     ignoreUnknownKeys = true
@@ -73,7 +81,9 @@ class FlowEngine(
     private val workerScope: CoroutineScope,
     private val settingsRepository: SettingsRepository = manager.settingsRepository,
     private val settingsPersistence: SettingsPersistence = settingsRepository.persistence,
-    private val scratchDiskManager: ScratchDiskManager = manager.scratchDiskManager
+    private val scratchDiskManager: ScratchDiskManager = manager.scratchDiskManager,
+    private val timingHistoryRepository: TimingHistoryRepository? = null,
+    private val semanticRegistry: SemanticRegistry = DefaultSemanticRegistry()
 ) {
 
     private class GraphExecutionControl(initialPaused: Boolean) {
@@ -151,8 +161,18 @@ class FlowEngine(
                 }
             }
 
-            val jsonOutputs =
-                executeGraph(flow, job, appDataDir, job.parameters, true, job.resumeState as? JsonObject, 0, initialControl.pauseRequested, isPauseRequested)
+            val jsonOutputs = executeGraph(
+                flow = flow,
+                job = job,
+                appDataDir = appDataDir,
+                initialParameters = job.parameters,
+                isRoot = true,
+                resumeStateOverride = job.resumeState as? JsonObject,
+                depth = 0,
+                initialPauseRequested = initialControl.pauseRequested,
+                isPauseRequested = isPauseRequested,
+                rootJobId = job.id
+            )
             val finalJson = toJsonElement(jsonOutputs).toString()
             if (!outputFileStr.isNullOrBlank() && job.keepResult) {
                 val extSettings = runCatching { settingsRepository.settings.value.extensions }.getOrNull()
@@ -194,7 +214,23 @@ class FlowEngine(
                 }
                 "[${job.id}] Flow final output payload: $cappedPayload"
             }
-            manager.tryCompleteJob(job.id, finalJson)
+            val executionCompletedAt = Clock.System.now()
+            val preparedFlowTiming = prepareVerifiedFlowTiming(job, flow, appDataDir)
+            manager.tryCompleteJob(
+                jobId = job.id,
+                result = finalJson,
+                completedAt = executionCompletedAt,
+                onBeforePublishCompleted = { finishedJob ->
+                    preparedFlowTiming?.let { (inputSize, fingerprint) ->
+                        recordPreparedFlowTimingSample(
+                            finishedJob = finishedJob,
+                            flowName = flow.name,
+                            inputSize = inputSize,
+                            fingerprint = fingerprint
+                        )
+                    }
+                }
+            )
             lifecycleCoordinator?.onLifecycleJobCompleted(job)
         } catch (e: PauseFlowException) {
             manager.addJobLog(job.id, "Flow requested pause mid-work.")
@@ -219,10 +255,22 @@ class FlowEngine(
         appDataDir: String,
         resumeStateOverride: JsonObject? = null,
         depth: Int = 0,
-        isPauseRequested: () -> Boolean = { false }
+        isPauseRequested: () -> Boolean = { false },
+        rootJobId: String = job.id
     ): Map<String, Any?> {
         if (depth > 50) throw Exception("StackOverflow prevention: Subflow recursion depth exceeded 50.")
-        return executeGraph(flow, job, appDataDir, job.parameters, false, resumeStateOverride, depth, false, isPauseRequested)
+        return executeGraph(
+            flow = flow,
+            job = job,
+            appDataDir = appDataDir,
+            initialParameters = job.parameters,
+            isRoot = false,
+            resumeStateOverride = resumeStateOverride,
+            depth = depth,
+            initialPauseRequested = false,
+            isPauseRequested = isPauseRequested,
+            rootJobId = rootJobId
+        )
     }
 
     private suspend fun executeGraph(
@@ -234,7 +282,8 @@ class FlowEngine(
         resumeStateOverride: JsonObject?,
         depth: Int,
         initialPauseRequested: Boolean = false,
-        isPauseRequested: () -> Boolean = { false }
+        isPauseRequested: () -> Boolean = { false },
+        rootJobId: String = job.id
     ): Map<String, Any?> {
         val runtimeInferred = FlowTypeInferenceCache.getOrCreate(flow) { runRuntimeTypeInference(flow) }
         val nodesById = flow.nodes.associateBy { it.id }
@@ -347,7 +396,9 @@ class FlowEngine(
         val jobExecution = currentCoroutineContext()[kotlinx.coroutines.Job]!!
         val executionControl = GraphExecutionControl(initialPaused = initialPauseRequested)
         val shouldPause = {
-            executionControl.pauseRequested || isPauseRequested() || manager.jobs.value.find { it.id == job.id }?.status == JobStatus.PauseRequested
+            executionControl.pauseRequested ||
+                isPauseRequested() ||
+                manager.jobs.value.find { it.id == rootJobId }?.status == JobStatus.PauseRequested
         }
 
         if (isRoot) {
@@ -512,7 +563,7 @@ class FlowEngine(
                         }
 
                         override fun addLog(message: String, level: String) {
-                            manager.addJobLog(job.id, message, level)
+                            manager.addJobLog(rootJobId, message, level)
                         }
 
                         override suspend fun executeDynamicSubFlow(
@@ -529,7 +580,15 @@ class FlowEngine(
                             )
                             val nestedResumeState =
                                 (sysResumeState as? JsonObject)?.get("subflowResumeState") as? JsonObject
-                            return executeSubFlowRecursively(flow, subJob, appDataDir, nestedResumeState, depth + 1, shouldPause)
+                            return executeSubFlowRecursively(
+                                flow = flow,
+                                job = subJob,
+                                appDataDir = appDataDir,
+                                resumeStateOverride = nestedResumeState,
+                                depth = depth + 1,
+                                isPauseRequested = shouldPause,
+                                rootJobId = rootJobId
+                            )
                         }
 
                         override suspend fun executeSubFlow(
@@ -552,11 +611,32 @@ class FlowEngine(
 
                             val nestedResumeState =
                                 (sysResumeState as? JsonObject)?.get("subflowResumeState") as? JsonObject
-                            return executeSubFlowRecursively(subFlow, subJob, appDataDir, nestedResumeState, depth + 1, shouldPause)
+                            return executeSubFlowRecursively(
+                                flow = subFlow,
+                                job = subJob,
+                                appDataDir = appDataDir,
+                                resumeStateOverride = nestedResumeState,
+                                depth = depth + 1,
+                                isPauseRequested = shouldPause,
+                                rootJobId = rootJobId
+                            )
                         }
                     }
                     try {
+                        val actionLower = node.systemAction.lowercase()
+                        val fileIoStartMark = if (actionLower in FILE_IO_TIMED_SYSTEM_ACTIONS) {
+                            TimeSource.Monotonic.markNow()
+                        } else {
+                            null
+                        }
                         executor.execute(context)
+                        if (fileIoStartMark != null) {
+                            recordSystemFileIoTimingSample(
+                                action = actionLower,
+                                nodeId = node.id,
+                                durationMs = fileIoStartMark.elapsedNow().inWholeMilliseconds
+                            )
+                        }
                         capabilityResumeStates.remove(node.id)
                         executedNodeIds.addAll(executedLoopBodyIds)
                     } catch (e: PauseFlowException) {
@@ -698,6 +778,7 @@ class FlowEngine(
                         manager.addJobLog(job.id, "With parameters:\n$paramLogStr", "VERBOSE")
                     }
 
+                    val lastAttemptDurationMs = AtomicLong(-1L)
                     val deferredResult = workerScope.async {
                         val settings = settingsRepository.settings.value.jobs
                         val timeout = settings.pluginTimeoutMs
@@ -708,7 +789,7 @@ class FlowEngine(
                             try {
                                 val startMark = kotlin.time.TimeSource.Monotonic.markNow()
                                 val sampler = JobResourceSampler(
-                                    jobId = job.id,
+                                    jobId = rootJobId,
                                     samplingIntervalMs = settings.resourceSamplingIntervalMs,
                                     getActivePids = { context.getActiveProcessWatchers().map { it.pid } },
                                     manager = manager
@@ -732,6 +813,7 @@ class FlowEngine(
                                 }
 
                                 val durationMs = startMark.elapsedNow().inWholeMilliseconds
+                                lastAttemptDurationMs.set(durationMs)
                                 val resourceMetrics = sampler.finish(
                                     activeCapability = node.capability.name,
                                     activeNodeId = node.id.toString()
@@ -746,7 +828,7 @@ class FlowEngine(
                                 val throughput = tracker?.averageThroughputBytesPerSec
 
                                 manager.recordCapabilityMetric(
-                                    jobId = job.id,
+                                    jobId = rootJobId,
                                     capabilityName = node.capability.name,
                                     durationMs = durationMs,
                                     memoryBytes = finalMemory,
@@ -759,7 +841,9 @@ class FlowEngine(
                                     peakVramBytes = resourceMetrics.peakVramBytes,
                                     avgProcessCpuPercent = resourceMetrics.avgProcessCpuPercent,
                                     peakProcessCpuPercent = resourceMetrics.peakProcessCpuPercent,
-                                    avgSystemCpuPercent = resourceMetrics.avgSystemCpuPercent
+                                    avgSystemCpuPercent = resourceMetrics.avgSystemCpuPercent,
+                                    pluginId = node.pluginInfo.id,
+                                    nodeId = node.id.toString()
                                 )
                                 return@async processResult
                             } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
@@ -849,6 +933,16 @@ class FlowEngine(
                     when (result) {
                         is ExecutionResult.Success -> {
                             capabilityResumeStates.remove(node.id)
+                            val attemptDurationMs = lastAttemptDurationMs.get()
+                            if (savedCapResumeState == null && attemptDurationMs >= 0L) {
+                                recordVerifiedNodeCapabilityTimingSample(
+                                    node = node,
+                                    manifest = manifest,
+                                    capabilityParameters = capabilityParameters,
+                                    pluginSettings = pluginSettings,
+                                    durationMs = attemptDurationMs
+                                )
+                            }
                             val outputVal = result.response.result
                             computedValues[Pair(node.id, "result")] = outputVal
                             if (outputVal is JsonObject) {
@@ -921,7 +1015,15 @@ class FlowEngine(
 
                     val subResumeState = capabilityResumeStates[node.id] as? JsonObject
                     val subOutputs = try {
-                        executeSubFlowRecursively(subFlow, subJob, appDataDir, subResumeState, depth + 1, shouldPause)
+                        executeSubFlowRecursively(
+                            flow = subFlow,
+                            job = subJob,
+                            appDataDir = appDataDir,
+                            resumeStateOverride = subResumeState,
+                            depth = depth + 1,
+                            isPauseRequested = shouldPause,
+                            rootJobId = rootJobId
+                        )
                     } catch (e: PauseFlowException) {
                         capabilityResumeStates[node.id] = e.resumeState
                         throw PauseFlowException(buildCurrentState())
@@ -1061,8 +1163,176 @@ class FlowEngine(
         }
     }
 
+    private suspend fun recordVerifiedNodeCapabilityTimingSample(
+        node: Node.CapabilityNode,
+        manifest: PluginManifest,
+        capabilityParameters: Map<String, JsonElement>,
+        pluginSettings: Map<String, JsonElement>,
+        durationMs: Long
+    ) {
+        val repo = timingHistoryRepository ?: return
+        if (!settingsRepository.settings.value.jobs.enableTimeEstimation) return
+        try {
+            val inputSize = InputSizeInspector.inspectCapability(
+                capability = node.capability,
+                parameters = capabilityParameters,
+                semanticRegistry = semanticRegistry
+            )
+            val fingerprint = OptionFingerprintBuilder.buildForCapability(
+                capability = node.capability,
+                parameters = capabilityParameters,
+                manifestSettings = manifest.settings,
+                effectivePluginSettings = pluginSettings,
+                semanticRegistry = semanticRegistry
+            )
+            repo.recordCapabilitySample(
+                pluginId = node.pluginInfo.id,
+                capabilityName = node.capability.name,
+                sample = TimingSample(
+                    timestampEpochMs = Clock.System.now().toEpochMilliseconds(),
+                    durationMs = durationMs.coerceAtLeast(0L),
+                    inputBytesTotal = inputSize.inputBytesTotal,
+                    inputItemCount = inputSize.inputItemCount,
+                    inputSizeTruncated = inputSize.truncated,
+                    optionFingerprint = fingerprint,
+                    pluginVersion = manifest.plugin.version
+                )
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Logger.w(t) {
+                "FlowEngine: Failed to record capability timing sample for '${node.pluginInfo.id}:${node.capability.name}'"
+            }
+        }
+    }
+
+    private fun recordSystemFileIoTimingSample(
+        action: String,
+        nodeId: Long,
+        durationMs: Long
+    ) {
+        val repo = timingHistoryRepository ?: return
+        if (!settingsRepository.settings.value.jobs.enableTimeEstimation) return
+        runCatching {
+            repo.recordCapabilitySample(
+                pluginId = SYSTEM_PLUGIN_ID,
+                capabilityName = action,
+                sample = TimingSample(
+                    timestampEpochMs = Clock.System.now().toEpochMilliseconds(),
+                    durationMs = durationMs.coerceAtLeast(0L),
+                    nodeDurationsMs = mapOf(nodeId.toString() to durationMs.coerceAtLeast(0L))
+                )
+            )
+        }.onFailure { t ->
+            Logger.w(t) { "FlowEngine: Failed to record file I/O system node timing sample for 'system:$action'" }
+        }
+    }
+
+    private suspend fun prepareVerifiedFlowTiming(
+        job: BackgroundJob,
+        flow: Flow,
+        appDataDir: String
+    ): Pair<InputSizeSummary, String>? {
+        if (timingHistoryRepository == null) return null
+        if (!settingsRepository.settings.value.jobs.enableTimeEstimation) return null
+        return try {
+            val subFlowCache = mutableMapOf<String, Flow>()
+            val pendingSubFlows = ArrayDeque<Flow>()
+            val visitedFlowNames = mutableSetOf(flow.name)
+            pendingSubFlows.addLast(flow)
+            while (pendingSubFlows.isNotEmpty()) {
+                val current = pendingSubFlows.removeFirst()
+                for (subNode in current.nodes.filterIsInstance<Node.SubFlowNode>()) {
+                    if (visitedFlowNames.add(subNode.flowName)) {
+                        val loadedSub = runCatching {
+                            loadFlowDefinition(appDataDir, subNode.flowName)
+                        }.getOrNull()
+                        if (loadedSub != null) {
+                            subFlowCache[subNode.flowName] = loadedSub
+                            pendingSubFlows.addLast(loadedSub)
+                        }
+                    }
+                }
+            }
+            val subFlowResolver: (String) -> Flow? = { subFlowCache[it] }
+            val inputSize = InputSizeInspector.inspectFlow(
+                flow = flow,
+                parameters = job.parameters,
+                semanticRegistry = semanticRegistry,
+                subFlowResolver = subFlowResolver
+            )
+
+            val manifestsByPluginId = mutableMapOf<String, PluginManifest>()
+            val settingsByPluginId = mutableMapOf<String, Map<String, JsonElement>>()
+            flow.nodes.filterIsInstance<Node.CapabilityNode>()
+                .map { it.pluginInfo.id }
+                .distinct()
+                .forEach { pluginId ->
+                    PluginLoader.getPluginById(pluginId)?.getManifest()?.getOrNull()?.let { manifest ->
+                        manifestsByPluginId[pluginId] = manifest
+                    }
+                    runCatching { pluginManager.loadPluginSettings(pluginId).settings }.getOrNull()?.let { s ->
+                        settingsByPluginId[pluginId] = s
+                    }
+                }
+
+            val fingerprint = OptionFingerprintBuilder.buildForFlow(
+                flow = flow,
+                parameters = job.parameters,
+                manifestsByPluginId = manifestsByPluginId,
+                pluginSettingsByPluginId = settingsByPluginId,
+                semanticRegistry = semanticRegistry,
+                subFlowResolver = subFlowResolver
+            )
+            inputSize to fingerprint
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Logger.w(t) { "FlowEngine: Failed to prepare flow timing metadata for '${flow.name}'" }
+            null
+        }
+    }
+
+    private fun recordPreparedFlowTimingSample(
+        finishedJob: BackgroundJob,
+        flowName: String,
+        inputSize: InputSizeSummary,
+        fingerprint: String
+    ) {
+        val repo = timingHistoryRepository ?: return
+        val metrics = finishedJob.executionMetrics ?: return
+        val nodeDurations = metrics.capabilityMetrics
+            .mapNotNull { metric ->
+                val nid = metric.nodeId ?: return@mapNotNull null
+                nid to metric.durationMs.coerceAtLeast(0L)
+            }
+            .groupBy({ it.first }, { it.second })
+            .mapValues { (_, durations) -> durations.sum() }
+
+        repo.recordFlowSample(
+            flowName = flowName,
+            sample = TimingSample(
+                timestampEpochMs = Clock.System.now().toEpochMilliseconds(),
+                durationMs = metrics.totalDurationMs.coerceAtLeast(0L),
+                inputBytesTotal = inputSize.inputBytesTotal,
+                inputItemCount = inputSize.inputItemCount,
+                inputSizeTruncated = inputSize.truncated,
+                optionFingerprint = fingerprint,
+                nodeDurationsMs = nodeDurations
+            )
+        )
+    }
+
     companion object {
+        private const val SYSTEM_PLUGIN_ID = "system"
         private const val MAX_INFO_OUTPUT_PREVIEW_CHARS = 200
         private const val MAX_DEBUG_OUTPUT_LOG_CHARS = 4_096
+        private val FILE_IO_TIMED_SYSTEM_ACTIONS: Set<String> = setOf(
+            "load",
+            "save",
+            "save_file",
+            "save_folder"
+        )
     }
 }

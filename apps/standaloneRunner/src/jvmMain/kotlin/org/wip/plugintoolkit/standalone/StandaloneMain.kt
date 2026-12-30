@@ -51,6 +51,7 @@ import org.wip.plugintoolkit.core.theme.AppTheme
 import org.wip.plugintoolkit.core.theme.ToolkitTheme
 import org.wip.plugintoolkit.core.utils.PlatformLocalization
 import org.wip.plugintoolkit.features.job.logic.JobManager
+import org.wip.plugintoolkit.features.job.logic.TimingHistoryRepository
 import org.wip.plugintoolkit.features.plugin.logic.PluginLoader
 import org.wip.plugintoolkit.features.plugin.logic.PluginManager
 import org.wip.plugintoolkit.features.plugin.logic.PluginRegistry
@@ -73,6 +74,7 @@ private const val WINDOW_MIN_HEIGHT = 500
 private const val SETTINGS_FLUSH_TIMEOUT_MS = 3_000L
 private const val JOBS_STOP_TIMEOUT_MS = 5_000L
 private const val JOBS_FLUSH_TIMEOUT_MS = 3_000L
+private const val TIMING_HISTORY_FLUSH_TIMEOUT_MS = 3_000L
 private const val TOTAL_SHUTDOWN_TIMEOUT_MS = 10_000L
 
 /**
@@ -169,6 +171,7 @@ internal class StandaloneShutdownCoordinator(
     private val flushSettings: suspend () -> Unit,
     private val stopJobs: suspend () -> Unit,
     private val flushJobs: suspend () -> Unit = {},
+    private val flushTimingHistory: suspend () -> Unit = {},
     private val shutdownPlugins: () -> Unit,
     private val unloadAllPlugins: () -> Unit,
     private val cancelScopes: () -> Unit,
@@ -176,6 +179,7 @@ internal class StandaloneShutdownCoordinator(
     private val settingsFlushTimeoutMs: Long = SETTINGS_FLUSH_TIMEOUT_MS,
     private val jobsStopTimeoutMs: Long = JOBS_STOP_TIMEOUT_MS,
     private val jobsFlushTimeoutMs: Long = JOBS_FLUSH_TIMEOUT_MS,
+    private val timingHistoryFlushTimeoutMs: Long = TIMING_HISTORY_FLUSH_TIMEOUT_MS,
     private val totalTimeoutMs: Long = TOTAL_SHUTDOWN_TIMEOUT_MS
 ) {
     private class ShutdownInProgressElement(
@@ -241,6 +245,16 @@ internal class StandaloneShutdownCoordinator(
                         Logger.w { "Standalone Runner: Timed out flushing jobs after ${jobsFlushTimeoutMs}ms" }
                     }
 
+                    val timingHistoryFlushed = withTimeoutOrNull(timingHistoryFlushTimeoutMs) {
+                        runStep("flushTimingHistory") { flushTimingHistory() }
+                        true
+                    }
+                    if (timingHistoryFlushed == null) {
+                        Logger.w {
+                            "Standalone Runner: Timed out flushing timing history after ${timingHistoryFlushTimeoutMs}ms"
+                        }
+                    }
+
                     runStep("shutdownPlugins") { shutdownPlugins() }
                     runStep("unloadAllPlugins") { unloadAllPlugins() }
                     true
@@ -293,11 +307,13 @@ internal class StandaloneShutdownCoordinator(
             jobManager: JobManager,
             pluginManager: PluginManager,
             appScope: CoroutineScope,
-            loomScope: CoroutineScope
+            loomScope: CoroutineScope,
+            timingHistoryRepository: TimingHistoryRepository? = koinApp.koin.getOrNull()
         ): StandaloneShutdownCoordinator = StandaloneShutdownCoordinator(
             flushSettings = { settingsRepository.flush() },
             stopJobs = { jobManager.stopAll() },
             flushJobs = { jobManager.flushJobs() },
+            flushTimingHistory = { timingHistoryRepository?.flush() },
             shutdownPlugins = { pluginManager.shutdown() },
             unloadAllPlugins = { PluginLoader.unloadAll() },
             cancelScopes = {

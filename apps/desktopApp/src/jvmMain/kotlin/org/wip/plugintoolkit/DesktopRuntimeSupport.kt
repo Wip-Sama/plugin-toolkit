@@ -30,6 +30,7 @@ import org.wip.plugintoolkit.core.utils.CrashDetector
 import org.wip.plugintoolkit.core.utils.LockOwnerType
 import org.wip.plugintoolkit.core.utils.LockResult
 import org.wip.plugintoolkit.features.job.logic.JobManager
+import org.wip.plugintoolkit.features.job.logic.TimingHistoryRepository
 import org.wip.plugintoolkit.features.plugin.logic.PluginLoader
 import org.wip.plugintoolkit.features.plugin.logic.PluginManager
 import org.wip.plugintoolkit.features.settings.logic.SettingsRepository
@@ -52,6 +53,7 @@ private const val ADMIN_RPC_PARAM_MAX_ENTRIES = 6
 private const val SETTINGS_FLUSH_TIMEOUT_MS = 3_000L
 private const val JOBS_STOP_TIMEOUT_MS = 5_000L
 private const val JOBS_FLUSH_TIMEOUT_MS = 3_000L
+private const val TIMING_HISTORY_FLUSH_TIMEOUT_MS = 3_000L
 private const val NOTIFICATIONS_FLUSH_TIMEOUT_MS = 2_000L
 private const val LOGS_CLOSE_TIMEOUT_MS = 1_500L
 private const val LOGS_FLUSH_TIMEOUT_MS = 2_000L
@@ -432,6 +434,7 @@ internal class DesktopShutdownCoordinator(
     private val flushSettings: suspend () -> Unit,
     private val stopJobs: suspend () -> Unit,
     private val flushJobs: suspend () -> Unit = {},
+    private val flushTimingHistory: suspend () -> Unit = {},
     private val flushNotifications: suspend () -> Unit = {},
     private val shutdownPlugins: () -> Unit,
     private val unloadAllPlugins: () -> Unit,
@@ -445,6 +448,7 @@ internal class DesktopShutdownCoordinator(
     private val settingsFlushTimeoutMs: Long = SETTINGS_FLUSH_TIMEOUT_MS,
     private val jobsStopTimeoutMs: Long = JOBS_STOP_TIMEOUT_MS,
     private val jobsFlushTimeoutMs: Long = JOBS_FLUSH_TIMEOUT_MS,
+    private val timingHistoryFlushTimeoutMs: Long = TIMING_HISTORY_FLUSH_TIMEOUT_MS,
     private val notificationsFlushTimeoutMs: Long = NOTIFICATIONS_FLUSH_TIMEOUT_MS,
     private val logsFlushTimeoutMs: Long = LOGS_FLUSH_TIMEOUT_MS,
     private val totalTimeoutMs: Long = TOTAL_SHUTDOWN_TIMEOUT_MS
@@ -515,6 +519,16 @@ internal class DesktopShutdownCoordinator(
                     }
                     if (jobsFlushed == null) {
                         Logger.w { "Shutdown: Timed out flushing jobs after ${jobsFlushTimeoutMs}ms" }
+                    }
+
+                    val timingHistoryFlushed = withTimeoutOrNull(timingHistoryFlushTimeoutMs) {
+                        runStep("flushTimingHistory") { flushTimingHistory() }
+                        true
+                    }
+                    if (timingHistoryFlushed == null) {
+                        Logger.w {
+                            "Shutdown: Timed out flushing timing history after ${timingHistoryFlushTimeoutMs}ms"
+                        }
                     }
 
                     val notificationsFlushed = withTimeoutOrNull(notificationsFlushTimeoutMs) {
@@ -589,11 +603,13 @@ internal class DesktopShutdownCoordinator(
             controlPlaneManager: DesktopControlPlaneManager,
             clearActivationHandlers: () -> Unit,
             notificationService: NotificationService? = null,
-            fileLogWriter: FileLogWriter? = null
+            fileLogWriter: FileLogWriter? = null,
+            timingHistoryRepository: TimingHistoryRepository? = koinHolder.koin.getOrNull()
         ): DesktopShutdownCoordinator = DesktopShutdownCoordinator(
             flushSettings = { settingsRepository.flush() },
             stopJobs = { jobManager.stopAll() },
             flushJobs = { jobManager.flushJobs() },
+            flushTimingHistory = { timingHistoryRepository?.flush() },
             flushNotifications = { (notificationService as? JvmNotificationService)?.flushHistory() },
             shutdownPlugins = { pluginManager.shutdown() },
             unloadAllPlugins = { PluginLoader.unloadAll() },

@@ -119,4 +119,40 @@ class SettingsPathAccessorTest {
         val reset = SettingsPathAccessor.reset(modified, "logging.maxLogFileSizeMb").getOrThrow()
         assertEquals(15, reset.logging.maxLogFileSizeMb)
     }
+
+    @Test
+    fun testJobTimeEstimationSettingsPathsAndRanges() {
+        val settings = AppSettings()
+        val jobPaths = SettingsPathAccessor.listAll(settings, section = "jobs").map { it.path }
+        assertTrue("jobs.enableTimeEstimation" in jobPaths)
+        assertTrue("jobs.maxTimeEstimationSamplesPerTarget" in jobPaths)
+
+        val enableDesc = SettingsPathAccessor.get(settings, "jobs.enableTimeEstimation").getOrThrow()
+        assertEquals("true", enableDesc.value)
+        assertEquals("true", enableDesc.defaultValue)
+
+        val samplesDesc = SettingsPathAccessor.get(settings, "jobs.maxTimeEstimationSamplesPerTarget").getOrThrow()
+        assertEquals("50", samplesDesc.value)
+        assertEquals("50", samplesDesc.defaultValue)
+        assertEquals("10..500", samplesDesc.range)
+
+        val disabled = SettingsPathAccessor.set(settings, "jobs.enableTimeEstimation", "false").getOrThrow()
+        assertFalse(disabled.jobs.enableTimeEstimation)
+        assertEquals(
+            10,
+            SettingsPathAccessor.set(disabled, "jobs.maxTimeEstimationSamplesPerTarget", "10")
+                .getOrThrow().jobs.maxTimeEstimationSamplesPerTarget
+        )
+        assertEquals(
+            500,
+            SettingsPathAccessor.set(disabled, "jobs.maxTimeEstimationSamplesPerTarget", "500")
+                .getOrThrow().jobs.maxTimeEstimationSamplesPerTarget
+        )
+
+        assertTrue(SettingsPathAccessor.set(settings, "jobs.maxTimeEstimationSamplesPerTarget", "9").isFailure)
+        assertTrue(SettingsPathAccessor.set(settings, "jobs.maxTimeEstimationSamplesPerTarget", "501").isFailure)
+
+        val reset = SettingsPathAccessor.reset(disabled, "jobs.enableTimeEstimation").getOrThrow()
+        assertTrue(reset.jobs.enableTimeEstimation)
+    }
 }

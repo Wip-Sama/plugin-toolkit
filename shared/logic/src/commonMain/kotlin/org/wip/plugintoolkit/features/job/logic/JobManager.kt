@@ -193,7 +193,9 @@ class JobManager private constructor(
         peakVramBytes: Long? = null,
         avgProcessCpuPercent: Double? = null,
         peakProcessCpuPercent: Double? = null,
-        avgSystemCpuPercent: Double? = null
+        avgSystemCpuPercent: Double? = null,
+        pluginId: String? = null,
+        nodeId: String? = null
     ) {
         val list = activeJobCapabilityMetrics.computeIfAbsent(jobId) { CopyOnWriteArrayList() }
         list.add(
@@ -210,7 +212,9 @@ class JobManager private constructor(
                 peakVramBytes = peakVramBytes,
                 avgProcessCpuPercent = avgProcessCpuPercent,
                 peakProcessCpuPercent = peakProcessCpuPercent,
-                avgSystemCpuPercent = avgSystemCpuPercent
+                avgSystemCpuPercent = avgSystemCpuPercent,
+                pluginId = pluginId,
+                nodeId = nodeId
             )
         )
         if (memoryBytes != null && memoryBytes > 0L) {
@@ -432,7 +436,12 @@ class JobManager private constructor(
                     (it.status == JobStatus.Completed || it.status == JobStatus.Failed || it.status == JobStatus.Cancelled)
                 )
             }
-            filtered + job.copy(status = JobStatus.Queued, enqueuedAt = Clock.System.now())
+            filtered + job.copy(
+                status = JobStatus.Queued,
+                enqueuedAt = Clock.System.now(),
+                accumulatedActiveMs = job.accumulatedActiveMs.coerceAtLeast(0L),
+                currentSegmentStartedAt = null
+            )
         }
         addHistoryEntryInternal(job.id, job.name, "Enqueued")
         Logger.i { "Job ${job.id} (${job.name}) enqueued (type=${job.type}, plugin=${job.pluginId})" }
@@ -445,13 +454,37 @@ class JobManager private constructor(
         }
     }
 
+    /**
+     * Computes total active execution duration for [job] as of [now], summing prior paused/completed
+     * active segments with the currently running segment (if any) while excluding queued or paused idle time.
+     */
+    private fun computeActiveDurationMs(
+        job: BackgroundJob,
+        now: kotlin.time.Instant
+    ): Long {
+        val accumulated = job.accumulatedActiveMs.coerceAtLeast(0L)
+        val segmentStart = job.currentSegmentStartedAt
+        return if (segmentStart != null) {
+            accumulated + (now - segmentStart).inWholeMilliseconds.coerceAtLeast(0L)
+        } else if (
+            accumulated == 0L &&
+            (job.status == JobStatus.Running || job.status == JobStatus.PauseRequested) &&
+            job.startedAt != null
+        ) {
+            (now - job.startedAt).inWholeMilliseconds.coerceAtLeast(0L)
+        } else {
+            accumulated
+        }
+    }
+
     private fun createExecutionMetrics(
         jobId: String,
         startedAt: kotlin.time.Instant,
         completedAt: kotlin.time.Instant,
-        currentMem: Long
+        currentMem: Long,
+        totalDurationMs: Long = (completedAt - startedAt).inWholeMilliseconds.coerceAtLeast(0L)
     ): JobExecutionMetrics {
-        val totalDuration = (completedAt - startedAt).inWholeMilliseconds.coerceAtLeast(0L)
+        val totalDuration = totalDurationMs.coerceAtLeast(0L)
         val recordedPeak = activeJobPeakMemory.remove(jobId) ?: 0L
         val peakMem = kotlin.math.max(recordedPeak, currentMem)
         val capMetrics = activeJobCapabilityMetrics.remove(jobId)?.toList() ?: emptyList()
@@ -529,14 +562,17 @@ class JobManager private constructor(
             cancelledJob = candidate
             val completedAt = Clock.System.now()
             val startedAt = candidate.startedAt ?: candidate.enqueuedAt
+            val activeDurationMs = computeActiveDurationMs(candidate, completedAt)
 
             try {
                 lastLoggedProgress.remove(jobId)
                 val currentMem = MemoryUtils.getCurrentMemoryUsageBytes() + ProcessMemoryUtils.getAllDescendantsMemoryBytes()
-                val metrics = createExecutionMetrics(jobId, startedAt, completedAt, currentMem)
+                val metrics = createExecutionMetrics(jobId, startedAt, completedAt, currentMem, activeDurationMs)
                 val finishedJob = candidate.copy(
                     status = JobStatus.Cancelled,
                     completedAt = completedAt,
+                    accumulatedActiveMs = activeDurationMs,
+                    currentSegmentStartedAt = null,
                     executionMetrics = metrics
                 )
                 // Publish to _endedJobs before removing from _jobs so concurrent lookups never observe a null gap.
@@ -643,7 +679,8 @@ class JobManager private constructor(
                     val updated = job.copy(
                         status = JobStatus.Queued,
                         errorMessage = null,
-                        completedAt = null
+                        completedAt = null,
+                        currentSegmentStartedAt = null
                     )
                     resumedJob = updated
                     currentList.map { if (it.id == jobId) updated else it }
@@ -669,7 +706,8 @@ class JobManager private constructor(
                     val queuedJob = ended.copy(
                         status = JobStatus.Queued,
                         errorMessage = null,
-                        completedAt = null
+                        completedAt = null,
+                        currentSegmentStartedAt = null
                     )
                     _jobs.update { it.filterNot { existing -> existing.id == jobId } + queuedJob }
                     resumedJob = queuedJob
@@ -701,12 +739,15 @@ class JobManager private constructor(
         val newJob = existingJob.copy(
             id = newId,
             status = JobStatus.Queued,
+            startedAt = null,
             resumeState = null,
             result = null,
             errorMessage = null,
             completedAt = null,
             enqueuedAt = Clock.System.now(),
-            executionMetrics = null
+            executionMetrics = null,
+            accumulatedActiveMs = 0L,
+            currentSegmentStartedAt = null
         )
         enqueueJob(newJob)
         addHistoryEntryInternal(newId, newJob.name, "Restarted from job $jobId")
@@ -722,8 +763,19 @@ class JobManager private constructor(
             val job = currentList.find { it.id == jobId }
             if (job != null && job.status == JobStatus.Running) {
                 requeued = true
+                val now = Clock.System.now()
+                val activeMs = computeActiveDurationMs(job, now)
                 currentList.map {
-                    if (it.id == jobId) it.copy(status = JobStatus.Queued, startedAt = null) else it
+                    if (it.id == jobId) {
+                        it.copy(
+                            status = JobStatus.Queued,
+                            startedAt = if (activeMs == 0L) null else it.startedAt,
+                            accumulatedActiveMs = activeMs,
+                            currentSegmentStartedAt = null
+                        )
+                    } else {
+                        it
+                    }
                 }
             } else {
                 currentList
@@ -769,7 +821,12 @@ class JobManager private constructor(
                         it.id !in finalizingJobIds && isJobSchedulable(it, currentList)
                     }
                     if (candidate != null) {
-                        val running = candidate.copy(status = JobStatus.Running, startedAt = Clock.System.now())
+                        val now = Clock.System.now()
+                        val running = candidate.copy(
+                            status = JobStatus.Running,
+                            startedAt = candidate.startedAt ?: now,
+                            currentSegmentStartedAt = now
+                        )
                         claimedJob = running
                         currentList.map { if (it.id == candidate.id) running else it }
                     } else {
@@ -1075,7 +1132,12 @@ class JobManager private constructor(
             message
         }
 
-    fun tryCompleteJob(jobId: String, result: String?): Boolean {
+    fun tryCompleteJob(
+        jobId: String,
+        result: String?,
+        completedAt: kotlin.time.Instant = Clock.System.now(),
+        onBeforePublishCompleted: ((BackgroundJob) -> Unit)? = null
+    ): Boolean {
         if (!finalizingJobIds.add(jobId)) {
             val job = _jobs.value.find { it.id == jobId }
             Logger.w { "Attempted to complete job $jobId, but it is already finalizing or not Running (current: ${job?.status})" }
@@ -1090,18 +1152,22 @@ class JobManager private constructor(
             }
             completedJob = candidate
             updateJobProgress(jobId, 1.0f)
-            val completedAt = Clock.System.now()
             val startedAt = candidate.startedAt ?: candidate.enqueuedAt
+            val activeDurationMs = computeActiveDurationMs(candidate, completedAt)
             val currentMem = MemoryUtils.getCurrentMemoryUsageBytes() + ProcessMemoryUtils.getAllDescendantsMemoryBytes()
             lastLoggedProgress.remove(jobId)
 
-            val metrics = createExecutionMetrics(jobId, startedAt, completedAt, currentMem)
+            val metrics = createExecutionMetrics(jobId, startedAt, completedAt, currentMem, activeDurationMs)
             val finishedJob = candidate.copy(
                 status = JobStatus.Completed,
                 completedAt = completedAt,
                 result = result,
+                accumulatedActiveMs = activeDurationMs,
+                currentSegmentStartedAt = null,
                 executionMetrics = metrics
             )
+            runCatching { onBeforePublishCompleted?.invoke(finishedJob) }
+                .onFailure { Logger.w(it) { "JobManager: Error in onBeforePublishCompleted callback for job $jobId" } }
             // Publish to _endedJobs before removing from _jobs so concurrent lookups never observe a null gap.
             appendEndedJob(finishedJob)
             _jobs.update { currentList -> currentList.filterNot { it.id == jobId } }
@@ -1131,14 +1197,17 @@ class JobManager private constructor(
             failedJob = candidate
             val completedAt = Clock.System.now()
             val startedAt = candidate.startedAt ?: candidate.enqueuedAt
+            val activeDurationMs = computeActiveDurationMs(candidate, completedAt)
             val currentMem = MemoryUtils.getCurrentMemoryUsageBytes() + ProcessMemoryUtils.getAllDescendantsMemoryBytes()
             lastLoggedProgress.remove(jobId)
 
-            val metrics = createExecutionMetrics(jobId, startedAt, completedAt, currentMem)
+            val metrics = createExecutionMetrics(jobId, startedAt, completedAt, currentMem, activeDurationMs)
             val finishedJob = candidate.copy(
                 status = JobStatus.Failed,
                 errorMessage = errorMessage,
                 completedAt = completedAt,
+                accumulatedActiveMs = activeDurationMs,
+                currentSegmentStartedAt = null,
                 executionMetrics = metrics,
                 resumeState = resumeState ?: candidate.resumeState
             )
@@ -1197,10 +1266,14 @@ class JobManager private constructor(
                 pausedJob = null
                 val job = currentList.find { it.id == jobId } ?: return@update currentList
                 if (job.status == JobStatus.Running || job.status == JobStatus.PauseRequested || job.status == JobStatus.Paused) {
+                    val now = Clock.System.now()
+                    val accumulatedMs = computeActiveDurationMs(job, now)
                     val updated = job.copy(
                         status = JobStatus.Paused,
                         resumeState = resumeState,
-                        completedAt = null // It's not finished
+                        completedAt = null, // It's not finished
+                        accumulatedActiveMs = accumulatedMs,
+                        currentSegmentStartedAt = null
                     )
                     pausedJob = updated
                     currentList.map { if (it.id == jobId) updated else it }

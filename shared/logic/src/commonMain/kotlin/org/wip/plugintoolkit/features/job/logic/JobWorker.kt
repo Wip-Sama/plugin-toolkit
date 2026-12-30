@@ -21,16 +21,20 @@ import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonPrimitive
+import org.wip.plugintoolkit.api.Capability
 import org.wip.plugintoolkit.api.ExecutionResult
 import org.wip.plugintoolkit.api.JobHandle
+import org.wip.plugintoolkit.api.PluginManifest
 import org.wip.plugintoolkit.api.PluginRequest
 import org.wip.plugintoolkit.api.PluginSignal
 import org.wip.plugintoolkit.core.notification.NotificationService
 import org.wip.plugintoolkit.core.utils.DefaultSemanticRegistry
 import org.wip.plugintoolkit.core.utils.FormatUtils
+import org.wip.plugintoolkit.core.utils.SemanticRegistry
 import org.wip.plugintoolkit.features.job.model.BackgroundJob
 import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
+import org.wip.plugintoolkit.features.job.model.TimingSample
 import org.wip.plugintoolkit.features.plugin.logic.DefaultExecutionFileSystem
 import org.wip.plugintoolkit.features.plugin.logic.PluginLifecycleCoordinator
 import org.wip.plugintoolkit.features.plugin.logic.PluginLoader
@@ -38,6 +42,7 @@ import org.wip.plugintoolkit.features.plugin.logic.PluginManager
 import org.wip.plugintoolkit.features.settings.logic.SettingsPersistence
 import org.wip.plugintoolkit.features.settings.logic.SettingsRepository
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.milliseconds
@@ -53,6 +58,8 @@ class JobWorkerDependencies(
     val scratchDiskManager: ScratchDiskManager = ScratchDiskManager(settingsRepository, settingsPersistence),
     val sandboxCleanupManager: SandboxCleanupManager? = null,
     val notificationService: NotificationService? = null,
+    val timingHistoryRepository: TimingHistoryRepository? = null,
+    val semanticRegistry: SemanticRegistry = DefaultSemanticRegistry(),
     private val pluginManagerProvider: () -> PluginManager? = { null },
     private val lifecycleCoordinatorProvider: () -> PluginLifecycleCoordinator? = { null },
     private val executorRegistryProvider: () -> SystemNodeExecutorRegistry = {
@@ -75,6 +82,8 @@ class JobWorker(
     private val scratchDiskManager: ScratchDiskManager get() = dependencies.scratchDiskManager
     private val sandboxCleanupManager: SandboxCleanupManager? get() = dependencies.sandboxCleanupManager
     private val notificationService: NotificationService? get() = dependencies.notificationService
+    private val timingHistoryRepository: TimingHistoryRepository? get() = dependencies.timingHistoryRepository
+    private val semanticRegistry: SemanticRegistry get() = dependencies.semanticRegistry
     private val lifecycleCoordinator: PluginLifecycleCoordinator? get() = dependencies.lifecycleCoordinator
     private val isWorkerActive = AtomicBoolean(true)
     private val hardStopped = AtomicBoolean(false)
@@ -345,6 +354,7 @@ class JobWorker(
         }
 
         val currentJob = currentCoroutineContext()[kotlinx.coroutines.Job]!!
+        val lastAttemptDurationMs = AtomicLong(-1L)
 
         val deferredResult = workerScope.async {
             val settings = settingsRepository.settings.value.jobs
@@ -381,6 +391,7 @@ class JobWorker(
                     }
 
                     val durationMs = startMark.elapsedNow().inWholeMilliseconds
+                    lastAttemptDurationMs.set(durationMs)
                     val resourceMetrics = sampler.finish(activeCapability = job.capabilityName)
                     val finalMemory = resourceMetrics.peakMemoryBytes
 
@@ -405,7 +416,8 @@ class JobWorker(
                         peakVramBytes = resourceMetrics.peakVramBytes,
                         avgProcessCpuPercent = resourceMetrics.avgProcessCpuPercent,
                         peakProcessCpuPercent = resourceMetrics.peakProcessCpuPercent,
-                        avgSystemCpuPercent = resourceMetrics.avgSystemCpuPercent
+                        avgSystemCpuPercent = resourceMetrics.avgSystemCpuPercent,
+                        pluginId = job.pluginId
                     )
                     return@async processResult
                 } catch (e: TimeoutCancellationException) {
@@ -501,7 +513,43 @@ class JobWorker(
                     }
                 }
 
-                manager.tryCompleteJob(job.id, response.result.toString())
+                val executionCompletedAt = Clock.System.now()
+                val preparedTiming = prepareVerifiedCapabilityTiming(
+                    job = job,
+                    manifest = manifest,
+                    capability = cap
+                )
+                val attemptDurationMs = lastAttemptDurationMs.get()
+                manager.tryCompleteJob(
+                    jobId = job.id,
+                    result = response.result.toString(),
+                    completedAt = executionCompletedAt,
+                    onBeforePublishCompleted = { finishedJob ->
+                        preparedTiming?.let { (inputSize, fingerprint) ->
+                            val repo = timingHistoryRepository ?: return@let
+                            val sampleDurationMs = if (job.resumeState != null) {
+                                finishedJob.executionMetrics?.totalDurationMs ?: attemptDurationMs.coerceAtLeast(0L)
+                            } else {
+                                attemptDurationMs.takeIf { it >= 0L }
+                                    ?: finishedJob.executionMetrics?.totalDurationMs
+                                    ?: 0L
+                            }
+                            repo.recordCapabilitySample(
+                                pluginId = job.pluginId,
+                                capabilityName = job.capabilityName,
+                                sample = TimingSample(
+                                    timestampEpochMs = Clock.System.now().toEpochMilliseconds(),
+                                    durationMs = sampleDurationMs.coerceAtLeast(0L),
+                                    inputBytesTotal = inputSize.inputBytesTotal,
+                                    inputItemCount = inputSize.inputItemCount,
+                                    inputSizeTruncated = inputSize.truncated,
+                                    optionFingerprint = fingerprint,
+                                    pluginVersion = manifest.plugin.version
+                                )
+                            )
+                        }
+                    }
+                )
                 lifecycleCoordinator?.onLifecycleJobCompleted(job)
             }
 
@@ -880,6 +928,46 @@ class JobWorker(
     }
 
 
+    private suspend fun prepareVerifiedCapabilityTiming(
+        job: BackgroundJob,
+        manifest: PluginManifest,
+        capability: Capability?
+    ): Pair<InputSizeSummary, String?>? {
+        if (timingHistoryRepository == null) return null
+        if (!settingsRepository.settings.value.jobs.enableTimeEstimation) return null
+        return try {
+            val inputSize = if (capability != null) {
+                InputSizeInspector.inspectCapability(
+                    capability = capability,
+                    parameters = job.parameters,
+                    semanticRegistry = semanticRegistry
+                )
+            } else {
+                InputSizeSummary()
+            }
+            val pluginSettings = runCatching {
+                requirePluginManager().loadPluginSettings(job.pluginId).settings
+            }.getOrDefault(emptyMap())
+            val fingerprint = if (capability != null) {
+                OptionFingerprintBuilder.buildForCapability(
+                    capability = capability,
+                    parameters = job.parameters,
+                    manifestSettings = manifest.settings,
+                    effectivePluginSettings = pluginSettings,
+                    semanticRegistry = semanticRegistry
+                )
+            } else {
+                null
+            }
+            inputSize to fingerprint
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Logger.w(t) { "Worker $workerId: Failed to prepare timing metadata for '${job.pluginId}:${job.capabilityName}'" }
+            null
+        }
+    }
+
     private suspend fun executeFlowJob(job: BackgroundJob) {
         manager.addJobLog(job.id, "Executing via FlowEngine...")
         val engine = FlowEngine(
@@ -890,7 +978,9 @@ class JobWorker(
             workerScope = workerScope,
             settingsRepository = settingsRepository,
             settingsPersistence = settingsPersistence,
-            scratchDiskManager = scratchDiskManager
+            scratchDiskManager = scratchDiskManager,
+            timingHistoryRepository = timingHistoryRepository,
+            semanticRegistry = semanticRegistry
         )
         engine.executeFlowJob(job)
     }

@@ -15,7 +15,7 @@ import java.io.File
 
 class JvmSettingsPersistence(
     private val appConfig: SystemConfig,
-    private val isTransient: Boolean = false
+    override val isTransient: Boolean = false
 ) : SettingsPersistence {
     private val json = Json {
         prettyPrint = true

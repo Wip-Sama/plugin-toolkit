@@ -29,6 +29,7 @@ import org.wip.plugintoolkit.core.SystemConfig
 import org.wip.plugintoolkit.core.SystemConfigDetector
 import org.wip.plugintoolkit.core.ui.DialogService
 import org.wip.plugintoolkit.features.job.logic.JobManager
+import org.wip.plugintoolkit.features.job.logic.TimingHistoryRepository
 import org.wip.plugintoolkit.features.job.viewmodel.JobViewModel
 import org.wip.plugintoolkit.features.plugin.logic.PluginManager
 import org.wip.plugintoolkit.features.plugin.logic.PluginRegistry
@@ -254,6 +255,7 @@ class StandaloneMainTest {
             assertNotNull(koin.get<PluginEntry>())
             assertNotNull(koin.get<SettingsRepository>())
             assertNotNull(koin.get<JobManager>())
+            assertNotNull(koin.get<TimingHistoryRepository>())
             assertNotNull(koin.get<PluginRegistry>())
             assertNotNull(koin.get<PluginManager>())
             assertNotNull(koin.get<CoroutineScope>(named("AppScope")))
@@ -285,6 +287,7 @@ class StandaloneMainTest {
             },
             stopJobs = { events += "stopJobs" },
             flushJobs = { events += "flushJobs" },
+            flushTimingHistory = { events += "flushTimingHistory" },
             shutdownPlugins = { events += "shutdownPlugins" },
             unloadAllPlugins = { events += "unloadAllPlugins" },
             cancelScopes = { events += "cancelScopes" },
@@ -311,6 +314,7 @@ class StandaloneMainTest {
                 "flushSettingsDone",
                 "stopJobs",
                 "flushJobs",
+                "flushTimingHistory",
                 "shutdownPlugins",
                 "unloadAllPlugins",
                 "cancelScopes",

@@ -304,6 +304,24 @@ object SettingsPathAccessor {
         ) { s, v ->
             s.copy(jobs = s.jobs.copy(resourceSamplingIntervalMs = v))
         },
+        boolField(
+            "jobs.enableTimeEstimation",
+            "jobs",
+            "Enable historical runtime estimation for capabilities and flows",
+            { it.jobs.enableTimeEstimation }
+        ) { s, v ->
+            s.copy(jobs = s.jobs.copy(enableTimeEstimation = v))
+        },
+        intField(
+            "jobs.maxTimeEstimationSamplesPerTarget",
+            "jobs",
+            "Maximum timing history samples retained per capability or flow",
+            JobSettings.MIN_TIME_ESTIMATION_SAMPLES_PER_TARGET,
+            JobSettings.MAX_TIME_ESTIMATION_SAMPLES_PER_TARGET,
+            { it.jobs.maxTimeEstimationSamplesPerTarget }
+        ) { s, v ->
+            s.copy(jobs = s.jobs.copy(maxTimeEstimationSamplesPerTarget = v))
+        },
         // Auto-Update
         boolField("autoUpdate.enabled", "autoUpdate", "Enable automatic application update checks", { it.autoUpdate.enabled }) { s, v ->
             s.copy(autoUpdate = s.autoUpdate.copy(enabled = v))

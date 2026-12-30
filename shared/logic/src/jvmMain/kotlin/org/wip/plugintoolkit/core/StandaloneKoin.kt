@@ -18,6 +18,7 @@ import org.wip.plugintoolkit.features.job.logic.JobWorkerDependencies
 import org.wip.plugintoolkit.features.job.logic.SandboxCleanupManager
 import org.wip.plugintoolkit.features.job.logic.ScratchDiskManager
 import org.wip.plugintoolkit.features.job.logic.SystemNodeExecutorRegistry
+import org.wip.plugintoolkit.features.job.logic.TimingHistoryRepository
 import org.wip.plugintoolkit.features.plugin.logic.CapabilityExecutionService
 import org.wip.plugintoolkit.features.plugin.logic.PluginLifecycleCoordinator
 import org.wip.plugintoolkit.features.plugin.logic.PluginLifecycleManager
@@ -77,11 +78,21 @@ val baseLogicModule: Module = module {
     single { SandboxCleanupManager() }
     single { ScratchDiskManager(get(), get(), appConfig = get()) }
     single {
+        TimingHistoryRepository(
+            settingsRepository = get(),
+            settingsPersistence = get(),
+            systemConfig = get(),
+            scope = get(named("LoomScope"))
+        )
+    }
+    single {
         val settingsRepository: SettingsRepository = get()
         val settingsPersistence: SettingsPersistence = get()
         val scratchDiskManager: ScratchDiskManager = get()
         val sandboxCleanupManager: SandboxCleanupManager = get()
         val notificationService: NotificationService = get()
+        val timingHistoryRepository: TimingHistoryRepository = get()
+        val semanticRegistry: SemanticRegistry = get()
         val executorRegistry: SystemNodeExecutorRegistry = get()
         val koinScope = this
         JobManager(
@@ -94,6 +105,8 @@ val baseLogicModule: Module = module {
                 scratchDiskManager = scratchDiskManager,
                 sandboxCleanupManager = sandboxCleanupManager,
                 notificationService = notificationService,
+                timingHistoryRepository = timingHistoryRepository,
+                semanticRegistry = semanticRegistry,
                 pluginManagerProvider = { koinScope.safeGetOrNull<PluginManager>() },
                 lifecycleCoordinatorProvider = { koinScope.safeGetOrNull<PluginLifecycleCoordinator>() },
                 executorRegistryProvider = { executorRegistry }

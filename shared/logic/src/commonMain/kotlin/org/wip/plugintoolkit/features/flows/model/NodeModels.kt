@@ -1112,9 +1112,9 @@ data class Flow(
             visited.add(jId)
             val incoming = connections.filter { it.targetJunctionId == jId }
             for (conn in incoming) {
-                if (conn.sourceNodeId >= 0L && conn.sourcePortId.isNotEmpty()) {
+                if (conn.sourceNodeId != Connection.FLOATING_NODE_ID && conn.sourcePortId.isNotEmpty()) {
                     if (nodes.isEmpty()) {
-                        return Pair(conn.sourceNodeId, conn.sourcePortId)
+                        return if (conn.sourceNodeId >= 0L) Pair(conn.sourceNodeId, conn.sourcePortId) else null
                     }
                     val sourceNode = nodes.find { it.id == conn.sourceNodeId }
                     if (sourceNode != null && (sourceNode.outputs.isEmpty() || sourceNode.outputs.any { it.id == conn.sourcePortId })) {
@@ -1132,9 +1132,9 @@ data class Flow(
     }
 
     fun findConnectionEntrypoint(connection: Connection): Pair<Long, String>? {
-        if (connection.sourceNodeId >= 0L && connection.sourcePortId.isNotEmpty()) {
+        if (connection.sourceNodeId != Connection.FLOATING_NODE_ID && connection.sourcePortId.isNotEmpty()) {
             if (nodes.isEmpty()) {
-                return Pair(connection.sourceNodeId, connection.sourcePortId)
+                return if (connection.sourceNodeId >= 0L) Pair(connection.sourceNodeId, connection.sourcePortId) else null
             }
             val sourceNode = nodes.find { it.id == connection.sourceNodeId }
             if (sourceNode != null && (sourceNode.outputs.isEmpty() || sourceNode.outputs.any { it.id == connection.sourcePortId })) {
