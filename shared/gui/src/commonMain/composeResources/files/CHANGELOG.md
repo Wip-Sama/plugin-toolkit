@@ -3,6 +3,7 @@ Date: 11-12-2026
 Added:
 	- Bundled the CLI (`plugin-toolkit` / `ptk`) inside Desktop installers and portable zip distributions (reusing the bundled JRE and `.portable` auto-detection)
 	- Full-parity headless CLI covering plugins, capabilities, flows, background jobs, repositories, settings, diagnostics.
+	- Time estimation for capabilities and flows
 Changes:
 	- Flow icon changes to something hopefully more representative [TODO]
 	- Added experimental "slim" version of the application
