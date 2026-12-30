@@ -328,7 +328,8 @@ data class ExtensionSettings(
 }
 
 /**
- * Background job engine execution concurrency, timeouts, retry policies, and timing estimation preferences.
+ * Background job engine execution concurrency, timeouts, retry policies, timing estimation,
+ * and durable flow run retention preferences.
  */
 @Serializable
 data class JobSettings(
@@ -343,7 +344,9 @@ data class JobSettings(
     val maxRetries: Int = 2,
     val resourceSamplingIntervalMs: Long = DEFAULT_RESOURCE_SAMPLING_INTERVAL_MS,
     val enableTimeEstimation: Boolean = true,
-    val maxTimeEstimationSamplesPerTarget: Int = DEFAULT_MAX_TIME_ESTIMATION_SAMPLES_PER_TARGET
+    val maxTimeEstimationSamplesPerTarget: Int = DEFAULT_MAX_TIME_ESTIMATION_SAMPLES_PER_TARGET,
+    val maxRetainedFlowRuns: Int = DEFAULT_MAX_RETAINED_FLOW_RUNS,
+    val maxFlowRunsTotalSizeMb: Int = DEFAULT_MAX_FLOW_RUNS_TOTAL_SIZE_MB
 ) {
     /**
      * Returns [maxTimeEstimationSamplesPerTarget] clamped to the supported safe range (`10..500`).
@@ -354,6 +357,24 @@ data class JobSettings(
             MAX_TIME_ESTIMATION_SAMPLES_PER_TARGET
         )
 
+    /**
+     * Returns [maxRetainedFlowRuns] clamped to the supported safe range (`1..500`).
+     */
+    fun effectiveMaxRetainedFlowRuns(): Int =
+        maxRetainedFlowRuns.coerceIn(
+            MIN_RETAINED_FLOW_RUNS,
+            MAX_RETAINED_FLOW_RUNS
+        )
+
+    /**
+     * Returns [maxFlowRunsTotalSizeMb] clamped to the supported safe range (`64..102400`).
+     */
+    fun effectiveMaxFlowRunsTotalSizeMb(): Int =
+        maxFlowRunsTotalSizeMb.coerceIn(
+            MIN_FLOW_RUNS_TOTAL_SIZE_MB,
+            MAX_FLOW_RUNS_TOTAL_SIZE_MB
+        )
+
     companion object {
         const val DEFAULT_RESOURCE_SAMPLING_INTERVAL_MS: Long = 5000L
         const val MIN_RESOURCE_SAMPLING_INTERVAL_MS: Long = 100L
@@ -361,6 +382,12 @@ data class JobSettings(
         const val DEFAULT_MAX_TIME_ESTIMATION_SAMPLES_PER_TARGET: Int = 50
         const val MIN_TIME_ESTIMATION_SAMPLES_PER_TARGET: Int = 10
         const val MAX_TIME_ESTIMATION_SAMPLES_PER_TARGET: Int = 500
+        const val DEFAULT_MAX_RETAINED_FLOW_RUNS: Int = 25
+        const val MIN_RETAINED_FLOW_RUNS: Int = 1
+        const val MAX_RETAINED_FLOW_RUNS: Int = 500
+        const val DEFAULT_MAX_FLOW_RUNS_TOTAL_SIZE_MB: Int = 1024
+        const val MIN_FLOW_RUNS_TOTAL_SIZE_MB: Int = 64
+        const val MAX_FLOW_RUNS_TOTAL_SIZE_MB: Int = 102400
     }
 }
 

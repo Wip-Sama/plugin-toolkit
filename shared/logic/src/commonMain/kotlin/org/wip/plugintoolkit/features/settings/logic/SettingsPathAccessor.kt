@@ -322,6 +322,26 @@ object SettingsPathAccessor {
         ) { s, v ->
             s.copy(jobs = s.jobs.copy(maxTimeEstimationSamplesPerTarget = v))
         },
+        intField(
+            "jobs.maxRetainedFlowRuns",
+            "jobs",
+            "Maximum durable flow runs retained on disk before garbage collection",
+            JobSettings.MIN_RETAINED_FLOW_RUNS,
+            JobSettings.MAX_RETAINED_FLOW_RUNS,
+            { it.jobs.maxRetainedFlowRuns }
+        ) { s, v ->
+            s.copy(jobs = s.jobs.copy(maxRetainedFlowRuns = v))
+        },
+        intField(
+            "jobs.maxFlowRunsTotalSizeMb",
+            "jobs",
+            "Maximum total disk size in MB across retained durable flow runs",
+            JobSettings.MIN_FLOW_RUNS_TOTAL_SIZE_MB,
+            JobSettings.MAX_FLOW_RUNS_TOTAL_SIZE_MB,
+            { it.jobs.maxFlowRunsTotalSizeMb }
+        ) { s, v ->
+            s.copy(jobs = s.jobs.copy(maxFlowRunsTotalSizeMb = v))
+        },
         // Auto-Update
         boolField("autoUpdate.enabled", "autoUpdate", "Enable automatic application update checks", { it.autoUpdate.enabled }) { s, v ->
             s.copy(autoUpdate = s.autoUpdate.copy(enabled = v))

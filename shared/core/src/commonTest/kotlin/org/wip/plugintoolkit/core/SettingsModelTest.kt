@@ -195,5 +195,35 @@ class SettingsModelTest {
 
         val config = DefaultSystemConfig()
         assertEquals("timing_history.json", config.TIMING_HISTORY_FILE_NAME)
+        assertEquals("flow_runs", config.FLOW_RUNS_DIR_NAME)
+    }
+
+    @Test
+    fun testJobSettingsFlowRunRetentionDefaultsClampingAndBackwardCompatibility() {
+        val defaults = JobSettings()
+        assertEquals(25, defaults.maxRetainedFlowRuns)
+        assertEquals(1024, defaults.maxFlowRunsTotalSizeMb)
+        assertEquals(25, defaults.effectiveMaxRetainedFlowRuns())
+        assertEquals(1024, defaults.effectiveMaxFlowRunsTotalSizeMb())
+
+        assertEquals(1, JobSettings(maxRetainedFlowRuns = 0).effectiveMaxRetainedFlowRuns())
+        assertEquals(1, JobSettings(maxRetainedFlowRuns = -10).effectiveMaxRetainedFlowRuns())
+        assertEquals(500, JobSettings(maxRetainedFlowRuns = 999).effectiveMaxRetainedFlowRuns())
+        assertEquals(120, JobSettings(maxRetainedFlowRuns = 120).effectiveMaxRetainedFlowRuns())
+
+        assertEquals(64, JobSettings(maxFlowRunsTotalSizeMb = 10).effectiveMaxFlowRunsTotalSizeMb())
+        assertEquals(102400, JobSettings(maxFlowRunsTotalSizeMb = 500000).effectiveMaxFlowRunsTotalSizeMb())
+        assertEquals(2048, JobSettings(maxFlowRunsTotalSizeMb = 2048).effectiveMaxFlowRunsTotalSizeMb())
+
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val legacyJson = """{"maxConcurrentJobs":3,"saveHistory":true}"""
+        val decodedLegacy = json.decodeFromString(JobSettings.serializer(), legacyJson)
+        assertEquals(3, decodedLegacy.maxConcurrentJobs)
+        assertEquals(25, decodedLegacy.maxRetainedFlowRuns)
+        assertEquals(1024, decodedLegacy.maxFlowRunsTotalSizeMb)
+
+        val custom = JobSettings(maxRetainedFlowRuns = 40, maxFlowRunsTotalSizeMb = 4096)
+        val encoded = json.encodeToString(JobSettings.serializer(), custom)
+        assertEquals(custom, json.decodeFromString(JobSettings.serializer(), encoded))
     }
 }

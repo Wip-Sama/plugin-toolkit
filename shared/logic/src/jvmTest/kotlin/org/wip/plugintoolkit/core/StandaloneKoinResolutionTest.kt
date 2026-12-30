@@ -14,6 +14,8 @@ import org.wip.plugintoolkit.core.notification.NotificationService
 import org.wip.plugintoolkit.core.utils.FileSystem
 import org.wip.plugintoolkit.core.utils.SemanticRegistry
 import org.wip.plugintoolkit.features.flows.logic.FlowExecutionGuard
+import org.wip.plugintoolkit.features.job.logic.FlowInvalidationEngine
+import org.wip.plugintoolkit.features.job.logic.FlowRunRepository
 import org.wip.plugintoolkit.features.job.logic.JobManager
 import org.wip.plugintoolkit.features.job.logic.SandboxCleanupManager
 import org.wip.plugintoolkit.features.job.logic.ScratchDiskManager
@@ -86,6 +88,8 @@ class StandaloneKoinResolutionTest : KoinTest {
         val pluginSettingsService: PluginSettingsService = get()
         val timingHistoryRepository: TimingHistoryRepository = get()
         val timeEstimationService: TimeEstimationService = get()
+        val flowRunRepository: FlowRunRepository = get()
+        val flowInvalidationEngine: FlowInvalidationEngine = get()
 
         assertNotNull(jobManager)
         assertNotNull(pluginManager)
@@ -108,6 +112,8 @@ class StandaloneKoinResolutionTest : KoinTest {
         assertNotNull(pluginSettingsService)
         assertNotNull(timingHistoryRepository)
         assertNotNull(timeEstimationService)
+        assertNotNull(flowRunRepository)
+        assertNotNull(flowInvalidationEngine)
         assertEquals(timingHistoryRepository, jobManager.workerDependencies.timingHistoryRepository)
         assertEquals(timeEstimationService, jobManager.workerDependencies.timeEstimationService)
         httpClient.close()

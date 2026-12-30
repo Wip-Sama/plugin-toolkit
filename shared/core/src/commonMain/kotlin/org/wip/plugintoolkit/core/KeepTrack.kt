@@ -13,6 +13,7 @@ interface SystemConfig {
     val LOGS_DIR_NAME: String
     val PLUGINS_DIR_NAME: String
     val JOBS_DIR_NAME: String
+    val FLOW_RUNS_DIR_NAME: String get() = "flow_runs"
     val TIMING_HISTORY_FILE_NAME: String get() = "timing_history.json"
     val CACHE_DIR_NAME: String
     val LOCK_FILE_NAME: String
@@ -41,6 +42,7 @@ open class DefaultSystemConfig : SystemConfig {
     override val LOGS_DIR_NAME = "logs"
     override val PLUGINS_DIR_NAME = "plugins"
     override val JOBS_DIR_NAME = "jobs"
+    override val FLOW_RUNS_DIR_NAME = "flow_runs"
     override val TIMING_HISTORY_FILE_NAME = "timing_history.json"
     override val CACHE_DIR_NAME = "cache"
     override val LOCK_FILE_NAME = ".lock"

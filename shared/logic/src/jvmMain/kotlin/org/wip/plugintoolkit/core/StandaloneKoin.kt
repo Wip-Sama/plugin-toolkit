@@ -13,6 +13,8 @@ import org.wip.plugintoolkit.core.utils.RealFileSystem
 import org.wip.plugintoolkit.core.utils.SemanticRegistry
 import org.wip.plugintoolkit.features.flows.logic.FlowRepository
 import org.wip.plugintoolkit.features.job.logic.DefaultSystemNodeExecutorRegistry
+import org.wip.plugintoolkit.features.job.logic.FlowInvalidationEngine
+import org.wip.plugintoolkit.features.job.logic.FlowRunRepository
 import org.wip.plugintoolkit.features.job.logic.JobManager
 import org.wip.plugintoolkit.features.job.logic.JobWorkerDependencies
 import org.wip.plugintoolkit.features.job.logic.SandboxCleanupManager
@@ -78,6 +80,20 @@ val baseLogicModule: Module = module {
     single { PluginLifecycleCoordinator(get(), get(), get(), get(named("AppScope"))) }
     single { SandboxCleanupManager() }
     single { ScratchDiskManager(get(), get(), appConfig = get()) }
+    single {
+        FlowRunRepository(
+            settingsRepository = get(),
+            scratchDiskManager = get(),
+            sandboxCleanupManager = get(),
+            systemConfig = get(),
+            settingsPersistence = get(),
+            scope = get(named("LoomScope"))
+        )
+    }
+    single {
+        val systemConfig: SystemConfig = get()
+        FlowInvalidationEngine(flowRunsDirName = systemConfig.FLOW_RUNS_DIR_NAME)
+    }
     single {
         TimingHistoryRepository(
             settingsRepository = get(),

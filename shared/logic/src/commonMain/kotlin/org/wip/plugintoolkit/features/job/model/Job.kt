@@ -51,7 +51,8 @@ data class BackgroundJob(
     val maxConcurrentExecutions: Int? = null,
     val scratchDir: String? = null,
     val accumulatedActiveMs: Long = 0L,
-    val currentSegmentStartedAt: Instant? = null
+    val currentSegmentStartedAt: Instant? = null,
+    val flowRunId: String? = null
 )
 
 @Serializable

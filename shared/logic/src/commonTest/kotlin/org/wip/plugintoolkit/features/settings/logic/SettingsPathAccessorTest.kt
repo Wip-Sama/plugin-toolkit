@@ -155,4 +155,35 @@ class SettingsPathAccessorTest {
         val reset = SettingsPathAccessor.reset(disabled, "jobs.enableTimeEstimation").getOrThrow()
         assertTrue(reset.jobs.enableTimeEstimation)
     }
+
+    @Test
+    fun testJobFlowRunRetentionSettingsPathsAndRanges() {
+        val settings = AppSettings()
+        val jobPaths = SettingsPathAccessor.listAll(settings, section = "jobs").map { it.path }
+        assertTrue("jobs.maxRetainedFlowRuns" in jobPaths)
+        assertTrue("jobs.maxFlowRunsTotalSizeMb" in jobPaths)
+
+        val countDesc = SettingsPathAccessor.get(settings, "jobs.maxRetainedFlowRuns").getOrThrow()
+        assertEquals("25", countDesc.value)
+        assertEquals("25", countDesc.defaultValue)
+        assertEquals("1..500", countDesc.range)
+
+        val sizeDesc = SettingsPathAccessor.get(settings, "jobs.maxFlowRunsTotalSizeMb").getOrThrow()
+        assertEquals("1024", sizeDesc.value)
+        assertEquals("1024", sizeDesc.defaultValue)
+        assertEquals("64..102400", sizeDesc.range)
+
+        assertEquals(1, SettingsPathAccessor.set(settings, "jobs.maxRetainedFlowRuns", "1").getOrThrow().jobs.maxRetainedFlowRuns)
+        assertEquals(500, SettingsPathAccessor.set(settings, "jobs.maxRetainedFlowRuns", "500").getOrThrow().jobs.maxRetainedFlowRuns)
+        assertEquals(64, SettingsPathAccessor.set(settings, "jobs.maxFlowRunsTotalSizeMb", "64").getOrThrow().jobs.maxFlowRunsTotalSizeMb)
+        assertEquals(102400, SettingsPathAccessor.set(settings, "jobs.maxFlowRunsTotalSizeMb", "102400").getOrThrow().jobs.maxFlowRunsTotalSizeMb)
+
+        assertTrue(SettingsPathAccessor.set(settings, "jobs.maxRetainedFlowRuns", "0").isFailure)
+        assertTrue(SettingsPathAccessor.set(settings, "jobs.maxRetainedFlowRuns", "501").isFailure)
+        assertTrue(SettingsPathAccessor.set(settings, "jobs.maxFlowRunsTotalSizeMb", "63").isFailure)
+        assertTrue(SettingsPathAccessor.set(settings, "jobs.maxFlowRunsTotalSizeMb", "102401").isFailure)
+
+        val modified = SettingsPathAccessor.set(settings, "jobs.maxRetainedFlowRuns", "77").getOrThrow()
+        assertEquals(25, SettingsPathAccessor.reset(modified, "jobs.maxRetainedFlowRuns").getOrThrow().jobs.maxRetainedFlowRuns)
+    }
 }
