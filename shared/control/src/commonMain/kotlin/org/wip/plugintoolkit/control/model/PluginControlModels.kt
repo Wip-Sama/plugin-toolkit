@@ -85,7 +85,8 @@ data class CapabilityDetailDto(
     val capability: Capability,
     val resolvedDefaults: Map<String, String> = emptyMap(),
     val effectiveMaxConcurrent: Int? = null,
-    val schema: JsonObject
+    val schema: JsonObject,
+    val baselineEstimate: TimeEstimateDto? = null
 )
 
 @Serializable

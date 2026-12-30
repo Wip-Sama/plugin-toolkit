@@ -20,7 +20,9 @@ import org.wip.plugintoolkit.control.protocol.ToolkitException
 import org.wip.plugintoolkit.features.job.logic.JobManager
 import org.wip.plugintoolkit.features.job.logic.SandboxCleanupManager
 import org.wip.plugintoolkit.features.job.logic.ScratchDiskManager
+import org.wip.plugintoolkit.features.job.logic.TimingHistoryRepository
 import org.wip.plugintoolkit.features.job.model.BackgroundJob
+import org.wip.plugintoolkit.features.job.model.EstimateConfidence
 import org.wip.plugintoolkit.features.job.model.JobExecutionMetrics
 import org.wip.plugintoolkit.features.job.model.JobHistoryEntry
 import org.wip.plugintoolkit.features.job.model.JobProgress
@@ -289,5 +291,50 @@ class JobControlHandlerTest {
         verify { jobManager.reorderQueue(1, 2) }
         verify { jobManager.clearEndedJob("d1") }
         verify { jobManager.clearAllEndedJobs() }
+    }
+
+    @Test
+    fun testJobSummaryCarriesEtaFieldsAndClearTimeEstimatesDelegates() = runTest {
+        val jRun = job("eta-1", JobStatus.Running)
+        val jobManager = mockk<JobManager>(relaxed = true) {
+            every { jobs } returns MutableStateFlow(listOf(jRun))
+            every { endedJobs } returns MutableStateFlow(emptyList())
+            every { jobProgress } returns MutableStateFlow(
+                mapOf(
+                    "eta-1" to JobProgress(
+                        mainProgress = 0.4f,
+                        estimatedRemainingMs = 6_000L,
+                        estimatedTotalMs = 10_000L,
+                        estimateConfidence = EstimateConfidence.HIGH
+                    )
+                )
+            )
+        }
+        val timingRepo = mockk<TimingHistoryRepository>(relaxed = true)
+        coEvery { timingRepo.clearAll() } returns Unit
+
+        val handler = JobControlHandler(
+            jobManager = jobManager,
+            sandboxCleanupManager = mockk(relaxed = true),
+            scratchDiskManager = mockk(relaxed = true),
+            timingHistoryRepository = timingRepo
+        )
+
+        val listed = handler.listJobs("running", null).single()
+        assertEquals(6_000L, listed.estimatedRemainingMs)
+        assertEquals(10_000L, listed.estimatedTotalMs)
+        assertEquals(EstimateConfidence.HIGH, listed.estimateConfidence)
+
+        val detail = handler.getJob("eta-1")
+        assertEquals(6_000L, detail.summary.estimatedRemainingMs)
+        assertEquals(10_000L, detail.summary.estimatedTotalMs)
+        assertEquals(EstimateConfidence.HIGH, detail.summary.estimateConfidence)
+
+        handler.clearTimeEstimates()
+        coVerify(exactly = 1) { timingRepo.clearAll() }
+
+        val withoutRepo = JobControlHandler(jobManager, mockk(relaxed = true), mockk(relaxed = true))
+        val ex = assertFailsWith<ToolkitException> { withoutRepo.clearTimeEstimates() }
+        assertEquals(ToolkitErrorCode.UNSUPPORTED, ex.code)
     }
 }

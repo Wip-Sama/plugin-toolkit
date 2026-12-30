@@ -32,7 +32,10 @@ import org.wip.plugintoolkit.core.theme.ToolkitTheme
 import org.wip.plugintoolkit.features.job.model.BackgroundJob
 import org.wip.plugintoolkit.features.job.model.JobProgress
 import org.wip.plugintoolkit.features.job.model.JobStatus
+import org.wip.plugintoolkit.features.job.viewmodel.extractCapturablePredictedTotalMs
 import org.wip.plugintoolkit.shared.components.ToolkitCard
+
+private class PredictedTotalHolder(var value: Long? = null)
 
 /**
  * Result card displaying execution details, progress, output, and console logs for background jobs.
@@ -49,8 +52,16 @@ fun JobResultCard(
     onResume: (() -> Unit)? = null,
     onRestart: (() -> Unit)? = null,
     onClear: (() -> Unit)? = null,
+    predictedTotalMs: Long? = null,
     modifier: Modifier = Modifier
 ) {
+    val predictedTotalHolder = remember(job.id) { PredictedTotalHolder() }
+    val capturableNow = extractCapturablePredictedTotalMs(job.status, progress)
+    if (predictedTotalHolder.value == null && capturableNow != null) {
+        predictedTotalHolder.value = capturableNow
+    }
+    val resolvedPredictedTotalMs = predictedTotalMs ?: predictedTotalHolder.value
+
     var expanded by remember { mutableStateOf(false) }
     val defaultLogHeight = ToolkitTheme.dimensions.logTerminalDefaultHeight
     val minLogHeight = ToolkitTheme.dimensions.logTerminalMinHeight
@@ -133,7 +144,10 @@ fun JobResultCard(
                     Spacer(modifier = Modifier.height(ToolkitTheme.spacing.medium))
 
                     // Execution Info Section
-                    ExecutionInfoSection(job = job)
+                    ExecutionInfoSection(
+                        job = job,
+                        estimatedTotalMs = resolvedPredictedTotalMs
+                    )
                     Spacer(modifier = Modifier.height(ToolkitTheme.spacing.medium))
 
                     // Outputs / Error Section

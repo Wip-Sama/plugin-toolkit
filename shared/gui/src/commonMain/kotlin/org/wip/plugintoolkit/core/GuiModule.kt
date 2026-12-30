@@ -15,6 +15,8 @@ import org.wip.plugintoolkit.features.flows.viewmodel.FlowViewModel
 import org.wip.plugintoolkit.features.flows.viewmodel.InMemoryFlowClipboardService
 import org.wip.plugintoolkit.features.job.logic.JobManager
 import org.wip.plugintoolkit.features.job.logic.ScratchDiskManager
+import org.wip.plugintoolkit.features.job.logic.TimingHistoryRepository
+import org.wip.plugintoolkit.features.job.viewmodel.JobPredictedDurationTracker
 import org.wip.plugintoolkit.features.job.viewmodel.JobViewModel
 import org.wip.plugintoolkit.features.navigation.GuiNavigationBus
 import org.wip.plugintoolkit.features.navigation.viewmodel.AppViewModel
@@ -55,6 +57,12 @@ import org.wip.plugintoolkit.features.shortcuts.logic.ShortcutManager
 val standaloneGuiModule: Module = module {
     single { DialogService() }
     single<PluginUiHostBridge> { PlatformUiHostBridge }
+    single(createdAtStart = true) {
+        JobPredictedDurationTracker(
+            jobManager = get(),
+            scope = get<CoroutineScope>(named("AppScope"))
+        )
+    }
     viewModel { (pkg: String) -> PluginSettingsViewModel(pkg, get(), get()) }
     viewModel { JobViewModel(get()) }
     viewModel { params ->
@@ -96,6 +104,8 @@ val guiModule: Module = module {
         val dialogService: DialogService = get()
         val notificationService: NotificationService = get()
         val scratchDiskManager: ScratchDiskManager = get()
+        val timingHistoryRepository: TimingHistoryRepository = get()
+        val appScope: CoroutineScope = get(named("AppScope"))
 
         SettingsRegistry.build {
             appearanceDefinitions()
@@ -107,7 +117,12 @@ val guiModule: Module = module {
                 scratchDiskManager = scratchDiskManager
             )
             loggingDefinitions(settingsViewModel)
-            jobDefinitions()
+            jobDefinitions(
+                dialogService = dialogService,
+                notificationService = notificationService,
+                timingHistoryRepository = timingHistoryRepository,
+                scope = appScope
+            )
             notificationDefinitions(notificationViewModel)
             pluginDefinitions(dialogService)
         }

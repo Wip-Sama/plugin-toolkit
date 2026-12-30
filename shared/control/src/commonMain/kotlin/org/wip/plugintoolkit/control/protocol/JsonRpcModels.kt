@@ -161,6 +161,7 @@ object RpcMethods {
     const val CAPABILITY_LIST = "capability.list"
     const val CAPABILITY_INFO = "capability.info"
     const val CAPABILITY_SCHEMA = "capability.schema"
+    const val CAPABILITY_ESTIMATE = "capability.estimate"
     const val CAPABILITY_RUN = "capability.run"
     const val CAPABILITY_DEFAULTS_GET = "capability.defaultsGet"
     const val CAPABILITY_DEFAULTS_SET = "capability.defaultsSet"
@@ -172,6 +173,7 @@ object RpcMethods {
     const val FLOW_LIST = "flow.list"
     const val FLOW_INFO = "flow.info"
     const val FLOW_SCHEMA = "flow.schema"
+    const val FLOW_ESTIMATE = "flow.estimate"
     const val FLOW_RUN = "flow.run"
     const val FLOW_RESTART = "flow.restart"
     const val FLOW_CREATE = "flow.create"
@@ -205,6 +207,7 @@ object RpcMethods {
     const val JOB_CLEAR_ALL_ENDED = "job.clearAllEnded"
     const val JOB_HISTORY = "job.history"
     const val JOB_CLEAN_SANDBOXES = "job.cleanSandboxes"
+    const val JOB_CLEAR_TIME_ESTIMATES = "job.clearTimeEstimates"
 
     // Repositories
     const val REPO_LIST = "repo.list"

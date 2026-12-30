@@ -53,6 +53,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
+import org.wip.plugintoolkit.features.job.logic.TimeEstimationService
+import org.wip.plugintoolkit.features.settings.logic.SettingsRepository
+import org.wip.plugintoolkit.shared.components.plugin.rememberFlowBaselineEstimate
 import org.wip.plugintoolkit.api.DataType
 import org.wip.plugintoolkit.api.canConvert
 import org.wip.plugintoolkit.api.format
@@ -126,6 +129,8 @@ fun FlowEditorView(
     val state by viewModel.state.collectAsState()
     val flow = state.flow
     val pluginManager = koinInject<org.wip.plugintoolkit.features.plugin.logic.PluginManager>()
+    val timeEstimationService = koinInject<TimeEstimationService>()
+    val settingsRepository = koinInject<SettingsRepository>()
     val pluginLocksState by pluginManager.pluginLocksState.collectAsState()
     val pluginSettingsState by pluginManager.pluginSettingsState.collectAsState()
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -1246,6 +1251,11 @@ fun FlowEditorView(
         val hasBrokenNodes = remember(flow.nodes) {
             flow.nodes.any { it is Node.CapabilityNode && it.isBroken }
         }
+        val baselineEstimate = rememberFlowBaselineEstimate(
+            flow = flow,
+            timeEstimationService = timeEstimationService,
+            settingsRepository = settingsRepository
+        )
         FlowEditorTopBar(
             flowName = flow.name,
             isReadOnly = state.isReadOnly,
@@ -1263,6 +1273,7 @@ fun FlowEditorView(
                 }
             },
             onExit = onExit,
+            baselineEstimate = baselineEstimate,
             modifier = Modifier.align(Alignment.TopCenter)
         )
 

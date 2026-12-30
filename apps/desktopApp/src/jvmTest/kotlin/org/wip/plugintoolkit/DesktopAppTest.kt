@@ -10,15 +10,18 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import kotlinx.io.files.Path
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import org.koin.core.context.GlobalContext
 import org.koin.core.context.stopKoin
-import org.wip.plugintoolkit.control.local.InProcessToolkitClient
+import org.wip.plugintoolkit.control.protocol.ToolkitErrorCode
+import org.wip.plugintoolkit.control.protocol.ToolkitException
 import org.wip.plugintoolkit.control.rpc.AdminRpcRequestContext
 import org.wip.plugintoolkit.control.rpc.LocalJsonRpcServer
 import org.wip.plugintoolkit.core.PortableSystemConfig
@@ -29,7 +32,11 @@ import org.wip.plugintoolkit.core.utils.CrashDetector
 import org.wip.plugintoolkit.core.utils.LockOwnerType
 import org.wip.plugintoolkit.core.utils.LockResult
 import org.wip.plugintoolkit.core.utils.PlatformUtils
+import org.wip.plugintoolkit.features.flows.logic.FlowRepository
 import org.wip.plugintoolkit.features.job.logic.JobManager
+import org.wip.plugintoolkit.features.job.logic.TimeEstimationService
+import org.wip.plugintoolkit.features.job.logic.TimingHistoryRepository
+import org.wip.plugintoolkit.features.job.model.TimingSample
 import org.wip.plugintoolkit.features.plugin.logic.PluginManager
 import org.wip.plugintoolkit.features.settings.logic.JvmSettingsPersistence
 import org.wip.plugintoolkit.features.settings.model.LoggingSettings
@@ -40,6 +47,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -430,25 +438,7 @@ class DesktopAppTest {
         val holder = createDesktopKoinHolder(config, isSafeMode = true)
         try {
             val koin = holder.koin
-            val client = InProcessToolkitClient(
-                systemConfig = config,
-                settingsRepository = koin.get(),
-                pluginManager = koin.get(),
-                pluginRegistry = koin.get(),
-                jobManager = koin.get(),
-                flowRepository = koin.get(),
-                repoManager = koin.get(),
-                sandboxCleanupManager = koin.get(),
-                scratchDiskManager = koin.get(),
-                capabilityExecutionService = koin.get(),
-                flowExecutionService = koin.get(),
-                flowTransferService = koin.get(),
-                pluginSettingsService = koin.get(),
-                repoInstallService = koin.get(),
-                updateOrchestrator = koin.get(),
-                pluginInstaller = koin.getOrNull(),
-                pluginLifecycleCoordinator = koin.getOrNull()
-            )
+            val client = createDesktopInProcessToolkitClient(koin)
 
             var lockHeld = true
             var registeredHandler: Any? = null
@@ -508,6 +498,67 @@ class DesktopAppTest {
             assertNull(registeredHandler)
         } finally {
             holder.close()
+            sandbox.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun testDesktopWiredInProcessClientSupportsTimeEstimationAndClearHistory() = runBlocking {
+        val sandbox = Files.createTempDirectory("desktop_ipc_time_estimation").toFile()
+        try {
+            val startup = performStartup(
+                args = arrayOf("--safe-mode", "--portable-dir=${sandbox.absolutePath}")
+            )
+            try {
+                val koin = startup.koinHolder.koin
+                assertNotNull(
+                    koin.getOrNull<TimeEstimationService>(),
+                    "Desktop Koin container must bind TimeEstimationService"
+                )
+                val timingHistoryRepository = assertNotNull(
+                    koin.getOrNull<TimingHistoryRepository>(),
+                    "Desktop Koin container must bind TimingHistoryRepository"
+                )
+                timingHistoryRepository.awaitLoaded()
+
+                val client = startup.inProcessClient
+                val flowName = "desktop_ipc_estimate_flow"
+                client.createFlow(
+                    name = flowName,
+                    version = "1.0.0",
+                    description = "Desktop IPC estimation test"
+                )
+                withTimeout(5_000L) {
+                    koin.get<FlowRepository>().flows.first { flows -> flows.any { it.name == flowName } }
+                }
+
+                // flow.estimate must resolve TimeEstimationService instead of throwing UNSUPPORTED
+                val flowEstimate = client.estimateFlow(flowName)
+                assertNotNull(flowEstimate)
+
+                // capability.estimate checks timeEstimationService before manifest lookup, so
+                // NOT_FOUND proves TimeEstimationService is wired non-null
+                val capabilityError = assertFailsWith<ToolkitException> {
+                    client.estimateCapability("org.wip.nonexistent", "missingCap")
+                }
+                assertEquals(
+                    ToolkitErrorCode.NOT_FOUND,
+                    capabilityError.code,
+                    "Expected NOT_FOUND rather than UNSUPPORTED when TimeEstimationService is wired"
+                )
+
+                // job.clearTimeEstimates must resolve TimingHistoryRepository and clear samples
+                timingHistoryRepository.recordFlowSample(
+                    flowName,
+                    TimingSample(timestampEpochMs = 1_000L, durationMs = 2_500L)
+                )
+                assertEquals(1, timingHistoryRepository.getFlowSamples(flowName).size)
+                client.clearTimeEstimates()
+                assertTrue(timingHistoryRepository.getFlowSamples(flowName).isEmpty())
+            } finally {
+                startup.shutdownCoordinator.shutdownAsync()
+            }
+        } finally {
             sandbox.deleteRecursively()
         }
     }

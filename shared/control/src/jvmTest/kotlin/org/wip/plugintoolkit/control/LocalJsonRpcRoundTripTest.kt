@@ -23,8 +23,10 @@ import org.wip.plugintoolkit.control.model.JobDetailDto
 import org.wip.plugintoolkit.control.model.JobStreamEvent
 import org.wip.plugintoolkit.control.model.JobSummaryDto
 import org.wip.plugintoolkit.control.model.KeyPairDto
+import org.wip.plugintoolkit.control.model.NodeTimeEstimateDto
 import org.wip.plugintoolkit.control.model.PluginSummaryDto
 import org.wip.plugintoolkit.control.model.SystemStatusDto
+import org.wip.plugintoolkit.control.model.TimeEstimateDto
 import org.wip.plugintoolkit.control.protocol.AuthRequest
 import org.wip.plugintoolkit.control.protocol.ControlJson
 import org.wip.plugintoolkit.control.protocol.JsonRpcError
@@ -40,6 +42,8 @@ import org.wip.plugintoolkit.control.rpc.RemoteJsonRpcToolkitClient
 import org.wip.plugintoolkit.core.utils.AppLockManager
 import org.wip.plugintoolkit.core.utils.LockOwnerType
 import org.wip.plugintoolkit.core.utils.LockResult
+import org.wip.plugintoolkit.features.job.model.EstimateConfidence
+import org.wip.plugintoolkit.features.job.model.EstimateSource
 import org.wip.plugintoolkit.features.job.model.JobProgress
 import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
@@ -975,5 +979,80 @@ class LocalJsonRpcRoundTripTest {
             AppLockManager.releaseLock()
             lockDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun testTimeEstimationAndClearRpcsRoundTripAndFourEventStreamContract() = runTest {
+        val capEstimate = TimeEstimateDto(
+            expectedMs = 4_200L,
+            lowerBoundMs = 3_500L,
+            upperBoundMs = 5_000L,
+            confidence = EstimateConfidence.HIGH,
+            source = EstimateSource.EXACT_REGRESSION,
+            sampleCount = 14,
+            inputBytesTotal = 4_096L,
+            inputItemCount = 3
+        )
+        val flowEstimate = TimeEstimateDto(
+            expectedMs = 9_100L,
+            lowerBoundMs = 8_000L,
+            upperBoundMs = 10_500L,
+            confidence = EstimateConfidence.MEDIUM,
+            source = EstimateSource.FLOW_COMPOSITE,
+            sampleCount = 6,
+            nodeEstimates = listOf(
+                NodeTimeEstimateDto(
+                    nodeId = 10L,
+                    nodeTitle = "Resize",
+                    nodeKind = "capability",
+                    expectedMs = 9_100L,
+                    lowerBoundMs = 8_000L,
+                    upperBoundMs = 10_500L,
+                    confidence = EstimateConfidence.MEDIUM,
+                    source = EstimateSource.TARGET_MEDIAN,
+                    sampleCount = 6
+                )
+            )
+        )
+        coEvery { stubClient.estimateCapability("org.demo", "resize", mapOf("scale" to "2")) } returns capEstimate
+        coEvery { stubClient.estimateFlow("batch", mapOf("input" to "file.bin")) } returns flowEstimate
+        coEvery { stubClient.clearTimeEstimates() } returns Unit
+
+        RemoteJsonRpcToolkitClient.connect(serverSocket.localPort, expectedToken).use { client ->
+            val capResult = client.estimateCapability("org.demo", "resize", mapOf("scale" to "2"))
+            assertEquals(capEstimate, capResult)
+
+            val flowResult = client.estimateFlow("batch", mapOf("input" to "file.bin"))
+            assertEquals(flowEstimate, flowResult)
+
+            client.clearTimeEstimates()
+            coVerify(exactly = 1) { stubClient.clearTimeEstimates() }
+
+            // Verify JobSummaryDto ETA fields round-trip over JSON-RPC cleanly.
+            val etaJob = JobSummaryDto(
+                id = "eta-job",
+                name = "ETA Job",
+                type = JobType.Capability,
+                status = JobStatus.Running,
+                pluginId = "org.demo",
+                capabilityName = "resize",
+                enqueuedAt = "2026-12-30T00:00:00Z",
+                progress = 0.5f,
+                estimatedRemainingMs = 2_100L,
+                estimatedTotalMs = 4_200L,
+                estimateConfidence = EstimateConfidence.HIGH
+            )
+            coEvery { stubClient.listJobs("running", null) } returns listOf(etaJob)
+            val listed = client.listJobs("running", null).single()
+            assertEquals(etaJob, listed)
+        }
+
+        // Strict 4-event NDJSON stream contract check.
+        val subtypeNames = JobStreamEvent::class.sealedSubclasses.map { it.simpleName }.toSet()
+        assertEquals(
+            setOf("StatusChanged", "ProgressUpdated", "LogAppended", "Finished"),
+            subtypeNames,
+            "JobStreamEvent must retain exactly the 4 canonical stream event subtypes"
+        )
     }
 }

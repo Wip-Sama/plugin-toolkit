@@ -18,6 +18,7 @@ import org.wip.plugintoolkit.cli.core.CliExitCodes
 import org.wip.plugintoolkit.cli.core.JobStreamRenderer
 import org.wip.plugintoolkit.cli.core.OutputMode
 import org.wip.plugintoolkit.cli.core.ParameterInputParser
+import org.wip.plugintoolkit.cli.core.TimeEstimateFormatter
 import org.wip.plugintoolkit.cli.core.ToolkitSubcommand
 import org.wip.plugintoolkit.control.StandaloneInitProfile
 import org.wip.plugintoolkit.control.model.FlowImportRequest
@@ -37,6 +38,7 @@ class FlowCommand : NoOpCliktCommand(name = "flow") {
         subcommands(
             FlowListCommand(),
             FlowInfoCommand(),
+            FlowEstimateCommand(),
             FlowRunCommand(),
             FlowRestartCommand(),
             FlowCreateCommand(),
@@ -105,12 +107,13 @@ private class FlowInfoCommand : ToolkitSubcommand("info", "Inspect flow metadata
                         cliCtx.renderer.emitKeyValues(
                             title = "Flow: ${info.summary.name} (v${info.summary.version})",
                             entries = listOf(
-                                "Description" to (info.summary.description ?: "—"),
+                                "Description" to TimeEstimateFormatter.toAsciiSafe(info.summary.description ?: "-"),
                                 "Nodes / Connections" to "${info.summary.nodeCount} / ${info.summary.connectionCount}",
                                 "Broken / Locked" to "${info.summary.isBroken} / ${info.summary.isLocked}",
                                 "Running / Paused" to "${info.summary.isRunning} / ${info.summary.isPaused}",
-                                "Referenced Plugins" to info.referencedPlugins.ifEmpty { listOf("—") }.joinToString(", "),
-                                "Subflows" to info.subflowDependencies.ifEmpty { listOf("—") }.joinToString(", ")
+                                "Baseline Estimate" to TimeEstimateFormatter.formatEstimateSummary(info.baselineEstimate),
+                                "Referenced Plugins" to info.referencedPlugins.ifEmpty { listOf("-") }.joinToString(", "),
+                                "Subflows" to info.subflowDependencies.ifEmpty { listOf("-") }.joinToString(", ")
                             )
                         )
                         if (info.inputs.isNotEmpty()) {
@@ -121,6 +124,51 @@ private class FlowInfoCommand : ToolkitSubcommand("info", "Inspect flow metadata
                                 }
                             )
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private class FlowEstimateCommand : ToolkitSubcommand("estimate", "Estimate execution time for a flow from node and flow timing history.") {
+    private val name by argument(name = "name", help = "Flow name")
+    private val params by option("-p", "--param", help = "Parameter portOrNodeKey=value (repeatable)").multiple()
+    private val paramsFile by option("--params-file", help = "JSON file containing parameters")
+    private val paramsJson by option("--params-json", help = "Inline JSON object of parameters")
+    private val stdinParams by option("--stdin-params", help = "Read JSON parameters object from stdin").flag()
+
+    override fun run() {
+        val merged = cliCtx.runHandled {
+            ParameterInputParser.mergeParams(paramsFile, paramsJson, stdinParams, params)
+        }
+        cliCtx.withClient(initProfile = StandaloneInitProfile.FULL_RUNTIME) { session ->
+            val estimate = session.client.estimateFlow(name, merged)
+            when (cliCtx.config.outputMode) {
+                OutputMode.JSON, OutputMode.NDJSON -> cliCtx.renderer.emitJson(estimate)
+                OutputMode.QUIET -> cliCtx.renderer.emitRaw(estimate.expectedMs?.toString() ?: "")
+                OutputMode.HUMAN -> {
+                    cliCtx.renderer.emitKeyValues(
+                        title = TimeEstimateFormatter.toAsciiSafe("Time Estimate: flow '$name'"),
+                        entries = TimeEstimateFormatter.buildEstimateEntries(estimate)
+                    )
+                    if (estimate.nodeEstimates.isNotEmpty()) {
+                        cliCtx.renderer.emitTable(
+                            headers = listOf("Node ID", "Title", "Kind", "Expected", "Range", "Confidence", "Source", "Samples"),
+                            rows = estimate.nodeEstimates.map { node ->
+                                listOf(
+                                    node.nodeId.toString(),
+                                    TimeEstimateFormatter.toAsciiSafe(node.nodeTitle.ifBlank { "-" }),
+                                    TimeEstimateFormatter.toAsciiSafe(node.nodeKind.ifBlank { "-" }),
+                                    TimeEstimateFormatter.formatExpectedDuration(node.expectedMs, node.confidence),
+                                    TimeEstimateFormatter.formatRange(node.expectedMs, node.lowerBoundMs, node.upperBoundMs),
+                                    node.confidence.name,
+                                    node.source.name,
+                                    node.sampleCount.toString()
+                                )
+                            },
+                            asciiOnly = true
+                        )
                     }
                 }
             }

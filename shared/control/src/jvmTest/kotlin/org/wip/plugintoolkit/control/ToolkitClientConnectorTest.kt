@@ -620,9 +620,18 @@ class ToolkitClientConnectorTest {
             val repo = requireNotNull(reloadedRepo)
             assertTrue(repo.isLoaded.value)
             assertEquals(420L, repo.getCapabilitySamples("org.test.cli", "convert").single().durationMs)
+            // Clearing via ToolkitClient persists cleanly under PLUGINS_METADATA.
+            session2.client.clearTimeEstimates()
+            assertTrue(repo.getCapabilitySamples("org.test.cli", "convert").isEmpty())
         } finally {
             session2.closeAsync()
         }
+
+        val afterClear = LENIENT_JSON.decodeFromString(
+            TimingHistoryDocument.serializer(),
+            timingFile.readText(Charsets.UTF_8)
+        )
+        assertTrue(afterClear.capabilities.isEmpty(), "clearTimeEstimates() must persist cleared capabilities map")
 
         // Safe-mode session must suppress disk reads/writes for timing history
         var safeRepo: TimingHistoryRepository? = null

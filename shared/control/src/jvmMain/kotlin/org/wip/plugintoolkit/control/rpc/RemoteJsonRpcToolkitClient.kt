@@ -76,6 +76,7 @@ import org.wip.plugintoolkit.control.model.ScratchDiskStatusDto
 import org.wip.plugintoolkit.control.model.StartupConfigDto
 import org.wip.plugintoolkit.control.model.SystemPathsDto
 import org.wip.plugintoolkit.control.model.SystemStatusDto
+import org.wip.plugintoolkit.control.model.TimeEstimateDto
 import org.wip.plugintoolkit.control.model.UpdateCheckDto
 import org.wip.plugintoolkit.control.model.UpdateInstallDto
 import org.wip.plugintoolkit.control.protocol.AuthRequest
@@ -483,6 +484,19 @@ class RemoteJsonRpcToolkitClient private constructor(
         }
     )
 
+    override suspend fun estimateCapability(
+        pkg: String,
+        capabilityName: String,
+        parameters: Map<String, String>
+    ): TimeEstimateDto = call(
+        RpcMethods.CAPABILITY_ESTIMATE,
+        buildJsonObject {
+            put("pkg", pkg)
+            put("capabilityName", capabilityName)
+            put("parameters", ControlJson.encodeToJsonElement(parameters))
+        }
+    )
+
     override suspend fun runCapability(request: CapabilityRunRequest): JobDetailDto = call(
         RpcMethods.CAPABILITY_RUN,
         ControlJson.encodeToJsonElement(request)
@@ -568,6 +582,14 @@ class RemoteJsonRpcToolkitClient private constructor(
 
     override suspend fun getFlowSchema(flowName: String): JsonObject =
         call(RpcMethods.FLOW_SCHEMA, buildJsonObject { put("flowName", flowName) })
+
+    override suspend fun estimateFlow(flowName: String, parameters: Map<String, String>): TimeEstimateDto = call(
+        RpcMethods.FLOW_ESTIMATE,
+        buildJsonObject {
+            put("flowName", flowName)
+            put("parameters", ControlJson.encodeToJsonElement(parameters))
+        }
+    )
 
     override suspend fun runFlow(request: FlowRunRequest): JobDetailDto =
         call(RpcMethods.FLOW_RUN, ControlJson.encodeToJsonElement(request))
@@ -790,6 +812,10 @@ class RemoteJsonRpcToolkitClient private constructor(
     )
 
     override suspend fun cleanOrphanSandboxes(): Int = call(RpcMethods.JOB_CLEAN_SANDBOXES)
+
+    override suspend fun clearTimeEstimates() {
+        callRaw(RpcMethods.JOB_CLEAR_TIME_ESTIMATES)
+    }
 
     // ── Repositories ─────────────────────────────────────────────────
 

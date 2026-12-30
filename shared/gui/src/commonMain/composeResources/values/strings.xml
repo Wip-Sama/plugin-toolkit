@@ -1189,4 +1189,34 @@
     <string name="flow_toolbar_no_custom_colors">No custom colors in flow yet</string>
     <string name="tray_open">Open</string>
     <string name="tray_exit">Exit</string>
+
+    <!-- Statistical Time Estimation -->
+    <string name="setting_enable_time_estimation">Enable Time Estimation</string>
+    <string name="setting_enable_time_estimation_subtitle">Estimate execution times before running capabilities and flows using local timing history</string>
+    <string name="setting_max_time_estimation_samples">Max Timing Samples per Target</string>
+    <string name="setting_max_time_estimation_samples_subtitle">Maximum number of historical execution samples retained per capability or flow (10–500)</string>
+    <string name="setting_clear_estimation_history">Clear Estimation History</string>
+    <string name="setting_clear_estimation_history_subtitle">Remove all stored capability and flow timing samples used for time estimation</string>
+    <string name="setting_clear_estimation_history_confirm_title">Clear Estimation History?</string>
+    <string name="setting_clear_estimation_history_confirm_message">This will permanently delete all locally stored execution timing samples for capabilities and flows. Time estimates will rebuild as new runs complete.</string>
+    <string name="setting_clear_estimation_history_success_toast">Estimation history cleared</string>
+    <string name="setting_clear_estimation_history_error_toast">Failed to clear estimation history</string>
+    <string name="estimate_banner_title">Estimated Duration</string>
+    <string name="estimate_duration_approx">~%1$s</string>
+    <string name="estimate_duration_range">%1$s – %2$s</string>
+    <string name="estimate_confidence_high">High confidence</string>
+    <string name="estimate_confidence_medium">Medium confidence</string>
+    <string name="estimate_confidence_low">Low confidence</string>
+    <string name="estimate_samples_count">%1$d samples</string>
+    <string name="estimate_samples_count_singular">1 sample</string>
+    <string name="estimate_source_deterministic">Deterministic</string>
+    <string name="estimate_source_flow_composite">Flow composite</string>
+    <string name="estimate_source_flow_history">Flow history</string>
+    <string name="estimate_source_target_fallback">Fallback estimate</string>
+    <string name="estimate_baseline_tooltip">Est. %1$s (%2$s)</string>
+    <string name="estimate_baseline_tooltip_range">Est. %1$s (%2$s – %3$s, %4$s)</string>
+    <string name="job_eta_remaining">ETA ~%1$s</string>
+    <string name="job_eta_paused">ETA ~%1$s (paused)</string>
+    <string name="job_predicted_vs_actual_label">Predicted vs Actual</string>
+    <string name="job_predicted_vs_actual_value">~%1$s vs %2$s (%3$s)</string>
 </resources>

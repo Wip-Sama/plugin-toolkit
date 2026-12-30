@@ -605,6 +605,18 @@ class LocalJsonRpcServer(
                 params.reqString("pkg"),
                 params.reqString("capabilityName")
             )
+            RpcMethods.CAPABILITY_ESTIMATE -> {
+                val paramMap = params["parameters"]?.let {
+                    ControlJson.decodeFromJsonElement<Map<String, String>>(it)
+                } ?: emptyMap()
+                ControlJson.encodeToJsonElement(
+                    client.estimateCapability(
+                        pkg = params.reqString("pkg"),
+                        capabilityName = params.reqString("capabilityName"),
+                        parameters = paramMap
+                    )
+                )
+            }
             RpcMethods.CAPABILITY_RUN -> ControlJson.encodeToJsonElement(
                 client.runCapability(ControlJson.decodeFromJsonElement<CapabilityRunRequest>(params))
             )
@@ -651,6 +663,17 @@ class LocalJsonRpcServer(
             )
             RpcMethods.FLOW_INFO -> ControlJson.encodeToJsonElement(client.getFlowInfo(params.reqString("flowName")))
             RpcMethods.FLOW_SCHEMA -> client.getFlowSchema(params.reqString("flowName"))
+            RpcMethods.FLOW_ESTIMATE -> {
+                val paramMap = params["parameters"]?.let {
+                    ControlJson.decodeFromJsonElement<Map<String, String>>(it)
+                } ?: emptyMap()
+                ControlJson.encodeToJsonElement(
+                    client.estimateFlow(
+                        flowName = params.reqString("flowName"),
+                        parameters = paramMap
+                    )
+                )
+            }
             RpcMethods.FLOW_RUN -> ControlJson.encodeToJsonElement(
                 client.runFlow(ControlJson.decodeFromJsonElement<FlowRunRequest>(params))
             )
@@ -824,6 +847,10 @@ class LocalJsonRpcServer(
             }
             RpcMethods.JOB_HISTORY -> ControlJson.encodeToJsonElement(client.getJobHistory(params.optInt("limit")))
             RpcMethods.JOB_CLEAN_SANDBOXES -> JsonPrimitive(client.cleanOrphanSandboxes())
+            RpcMethods.JOB_CLEAR_TIME_ESTIMATES -> {
+                client.clearTimeEstimates()
+                JsonNull
+            }
 
             // Repositories
             RpcMethods.REPO_LIST -> ControlJson.encodeToJsonElement(client.listRepos(params.optString("typeFilter")))

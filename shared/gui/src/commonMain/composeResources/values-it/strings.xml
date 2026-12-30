@@ -1185,4 +1185,34 @@
     <string name="flow_toolbar_no_custom_colors">Nessun colore personalizzato nel flusso</string>
     <string name="tray_open">Apri</string>
     <string name="tray_exit">Esci</string>
+
+    <!-- Statistical Time Estimation -->
+    <string name="setting_enable_time_estimation">Abilita Stima dei Tempi</string>
+    <string name="setting_enable_time_estimation_subtitle">Stima i tempi di esecuzione prima di avviare funzionalità e flussi usando la cronologia locale</string>
+    <string name="setting_max_time_estimation_samples">Campioni Massimi per Obiettivo</string>
+    <string name="setting_max_time_estimation_samples_subtitle">Numero massimo di campioni storici conservati per ogni funzionalità o flusso (10–500)</string>
+    <string name="setting_clear_estimation_history">Svuota Cronologia Stime</string>
+    <string name="setting_clear_estimation_history_subtitle">Rimuovi tutti i campioni di durata salvati per funzionalità e flussi usati per le stime</string>
+    <string name="setting_clear_estimation_history_confirm_title">Svuotare la Cronologia delle Stime?</string>
+    <string name="setting_clear_estimation_history_confirm_message">Questa operazione eliminerà definitivamente tutti i campioni di durata salvati localmente per funzionalità e flussi. Le stime verranno ricostruite con le nuove esecuzioni.</string>
+    <string name="setting_clear_estimation_history_success_toast">Cronologia stime svuotata</string>
+    <string name="setting_clear_estimation_history_error_toast">Impossibile svuotare la cronologia stime</string>
+    <string name="estimate_banner_title">Durata Stimata</string>
+    <string name="estimate_duration_approx">~%1$s</string>
+    <string name="estimate_duration_range">%1$s – %2$s</string>
+    <string name="estimate_confidence_high">Affidabilità alta</string>
+    <string name="estimate_confidence_medium">Affidabilità media</string>
+    <string name="estimate_confidence_low">Affidabilità bassa</string>
+    <string name="estimate_samples_count">%1$d campioni</string>
+    <string name="estimate_samples_count_singular">1 campione</string>
+    <string name="estimate_source_deterministic">Deterministica</string>
+    <string name="estimate_source_flow_composite">Composizione flusso</string>
+    <string name="estimate_source_flow_history">Cronologia flusso</string>
+    <string name="estimate_source_target_fallback">Stima di ripiego</string>
+    <string name="estimate_baseline_tooltip">Stima %1$s (%2$s)</string>
+    <string name="estimate_baseline_tooltip_range">Stima %1$s (%2$s – %3$s, %4$s)</string>
+    <string name="job_eta_remaining">ETA ~%1$s</string>
+    <string name="job_eta_paused">ETA ~%1$s (in pausa)</string>
+    <string name="job_predicted_vs_actual_label">Stimato vs Effettivo</string>
+    <string name="job_predicted_vs_actual_value">~%1$s vs %2$s (%3$s)</string>
 </resources>

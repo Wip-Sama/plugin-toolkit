@@ -27,7 +27,8 @@ data class FlowDetailDto(
     val referencedPlugins: List<String>,
     val subflowDependencies: List<String>,
     val defaultValues: Map<String, JsonElement>,
-    val schema: JsonObject
+    val schema: JsonObject,
+    val baselineEstimate: TimeEstimateDto? = null
 )
 
 @Serializable

@@ -7,6 +7,7 @@ import com.github.ajalt.mordant.table.Borders
 import com.github.ajalt.mordant.table.table
 import com.github.ajalt.mordant.terminal.Terminal
 import com.github.ajalt.mordant.widgets.Padding
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.wip.plugintoolkit.control.protocol.ToolkitErrorCode
@@ -43,15 +44,19 @@ class CliOutputRenderer(
     val isMachineOutput: Boolean
         get() = config.outputMode == OutputMode.JSON || config.outputMode == OutputMode.NDJSON
 
+    @OptIn(ExperimentalSerializationApi::class)
     val prettyJson: Json = Json {
         prettyPrint = true
         encodeDefaults = true
+        explicitNulls = true
         ignoreUnknownKeys = true
     }
 
+    @OptIn(ExperimentalSerializationApi::class)
     val compactJson: Json = Json {
         prettyPrint = false
         encodeDefaults = true
+        explicitNulls = true
         ignoreUnknownKeys = true
     }
 
@@ -102,25 +107,32 @@ class CliOutputRenderer(
     fun emitTable(
         headers: List<String>,
         rows: List<List<String>>,
-        emptyMessage: String = "No items found."
+        emptyMessage: String = "No items found.",
+        asciiOnly: Boolean = false
     ) {
         if (rows.isEmpty()) {
             emitInfo(emptyMessage)
             return
         }
+        val useAscii = asciiOnly || !utf8Output
+        val sanitize: (String) -> String = if (useAscii) {
+            TimeEstimateFormatter::toAsciiSafe
+        } else {
+            ::sanitizeDisplayText
+        }
         val rendered = table {
-            borderType = if (utf8Output) BorderType.SQUARE else BorderType.ASCII
+            borderType = if (useAscii) BorderType.ASCII else BorderType.SQUARE
             tableBorders = Borders.NONE
             cellBorders = Borders.NONE
             padding = Padding(top = 0, right = 2, bottom = 0, left = 0)
             header {
                 style(bold = true)
                 cellBorders = Borders.BOTTOM
-                row(*headers.map(::sanitizeDisplayText).toTypedArray())
+                row(*headers.map(sanitize).toTypedArray())
             }
             body {
                 rows.forEach { cells ->
-                    row(*cells.map(::sanitizeDisplayText).toTypedArray())
+                    row(*cells.map(sanitize).toTypedArray())
                 }
             }
         }

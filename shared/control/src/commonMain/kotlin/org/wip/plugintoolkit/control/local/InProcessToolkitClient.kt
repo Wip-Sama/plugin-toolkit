@@ -48,6 +48,7 @@ import org.wip.plugintoolkit.control.model.ScratchDiskStatusDto
 import org.wip.plugintoolkit.control.model.StartupConfigDto
 import org.wip.plugintoolkit.control.model.SystemPathsDto
 import org.wip.plugintoolkit.control.model.SystemStatusDto
+import org.wip.plugintoolkit.control.model.TimeEstimateDto
 import org.wip.plugintoolkit.control.model.UpdateCheckDto
 import org.wip.plugintoolkit.control.model.UpdateInstallDto
 import org.wip.plugintoolkit.core.SystemConfig
@@ -59,6 +60,8 @@ import org.wip.plugintoolkit.features.flows.logic.FlowTransferService
 import org.wip.plugintoolkit.features.job.logic.JobManager
 import org.wip.plugintoolkit.features.job.logic.SandboxCleanupManager
 import org.wip.plugintoolkit.features.job.logic.ScratchDiskManager
+import org.wip.plugintoolkit.features.job.logic.TimeEstimationService
+import org.wip.plugintoolkit.features.job.logic.TimingHistoryRepository
 import org.wip.plugintoolkit.features.plugin.logic.CapabilityExecutionService
 import org.wip.plugintoolkit.features.plugin.logic.PluginInstaller
 import org.wip.plugintoolkit.features.plugin.logic.PluginLifecycleCoordinator
@@ -97,13 +100,16 @@ class InProcessToolkitClient(
     ownerTypeProvider: () -> String = { "CLI" },
     pidProvider: () -> Long? = { null },
     pluginInstaller: PluginInstaller? = null,
-    pluginLifecycleCoordinator: PluginLifecycleCoordinator? = null
+    pluginLifecycleCoordinator: PluginLifecycleCoordinator? = null,
+    timeEstimationService: TimeEstimationService? = null,
+    timingHistoryRepository: TimingHistoryRepository? = null
 ) : ToolkitClient {
 
     private val jobHandler = JobControlHandler(
         jobManager = jobManager,
         sandboxCleanupManager = sandboxCleanupManager,
-        scratchDiskManager = scratchDiskManager
+        scratchDiskManager = scratchDiskManager,
+        timingHistoryRepository = timingHistoryRepository
     )
 
     private val pluginHandler = PluginControlHandler(
@@ -118,14 +124,16 @@ class InProcessToolkitClient(
         repoInstallService = repoInstallService,
         jobHandler = jobHandler,
         pluginInstaller = pluginInstaller,
-        pluginLifecycleCoordinator = pluginLifecycleCoordinator
+        pluginLifecycleCoordinator = pluginLifecycleCoordinator,
+        timeEstimationService = timeEstimationService
     )
 
     private val flowHandler = FlowControlHandler(
         flowRepository = flowRepository,
         flowExecutionService = flowExecutionService,
         flowTransferService = flowTransferService,
-        jobHandler = jobHandler
+        jobHandler = jobHandler,
+        timeEstimationService = timeEstimationService
     )
 
     private val repoHandler = RepoControlHandler(
@@ -280,6 +288,16 @@ class InProcessToolkitClient(
     override suspend fun getCapabilitySchema(pkg: String, capabilityName: String): JsonObject =
         pluginHandler.getCapabilitySchema(pkg = pkg, capabilityName = capabilityName)
 
+    override suspend fun estimateCapability(
+        pkg: String,
+        capabilityName: String,
+        parameters: Map<String, String>
+    ): TimeEstimateDto = pluginHandler.estimateCapability(
+        pkg = pkg,
+        capabilityName = capabilityName,
+        parameters = parameters
+    )
+
     override suspend fun runCapability(request: CapabilityRunRequest): JobDetailDto =
         pluginHandler.runCapability(request = request)
 
@@ -329,6 +347,9 @@ class InProcessToolkitClient(
     override suspend fun getFlowInfo(flowName: String): FlowDetailDto = flowHandler.getFlowInfo(flowName = flowName)
 
     override suspend fun getFlowSchema(flowName: String): JsonObject = flowHandler.getFlowSchema(flowName = flowName)
+
+    override suspend fun estimateFlow(flowName: String, parameters: Map<String, String>): TimeEstimateDto =
+        flowHandler.estimateFlow(flowName = flowName, parameters = parameters)
 
     override suspend fun runFlow(request: FlowRunRequest): JobDetailDto = flowHandler.runFlow(request = request)
 
@@ -406,6 +427,8 @@ class InProcessToolkitClient(
     override suspend fun getJobHistory(limit: Int?): JobHistoryDto = jobHandler.getJobHistory(limit = limit)
 
     override suspend fun cleanOrphanSandboxes(): Int = jobHandler.cleanOrphanSandboxes()
+
+    override suspend fun clearTimeEstimates() = jobHandler.clearTimeEstimates()
 
     // ── Repositories ─────────────────────────────────────────────────
 

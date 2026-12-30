@@ -77,11 +77,13 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.modules.polymorphic
 import org.jetbrains.compose.resources.stringResource
+import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.wip.plugintoolkit.core.theme.ToolkitTheme
 import org.wip.plugintoolkit.core.utils.PlatformVerticalScrollbar
 import org.wip.plugintoolkit.features.job.model.JobProgress
 import org.wip.plugintoolkit.features.job.model.JobStatus
+import org.wip.plugintoolkit.features.job.viewmodel.JobPredictedDurationTracker
 import org.wip.plugintoolkit.features.job.viewmodel.JobViewModel
 import org.wip.plugintoolkit.shared.components.AdaptiveBackNavigationButton
 import org.wip.plugintoolkit.shared.components.AdaptivePaneHeader
@@ -532,6 +534,8 @@ fun EndedTab(viewModel: JobViewModel) {
     val endedJobs by viewModel.endedJobs.collectAsState()
     val logsMap by viewModel.jobLogs.collectAsState(initial = emptyMap())
     val progressMap by viewModel.jobProgress.collectAsState(initial = emptyMap())
+    val predictedDurationTracker: JobPredictedDurationTracker = koinInject()
+    val predictedTotals by predictedDurationTracker.predictions.collectAsState()
     val listState = rememberLazyListState()
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -581,7 +585,8 @@ fun EndedTab(viewModel: JobViewModel) {
                                 { viewModel.resumeJob(job.id) }
                             } else null,
                             onRestart = { viewModel.restartJob(job.id) },
-                            onClear = { viewModel.clearEndedJob(job.id) }
+                            onClear = { viewModel.clearEndedJob(job.id) },
+                            predictedTotalMs = predictedTotals[job.id]
                         )
                     }
                 }

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PlayCircleOutline
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.Storage
@@ -65,6 +66,8 @@ import plugintoolkit.composeapp.generated.resources.job_memory_label
 import plugintoolkit.composeapp.generated.resources.job_metric_io
 import plugintoolkit.composeapp.generated.resources.job_metric_network
 import plugintoolkit.composeapp.generated.resources.job_peak_memory_label
+import plugintoolkit.composeapp.generated.resources.job_predicted_vs_actual_label
+import plugintoolkit.composeapp.generated.resources.job_predicted_vs_actual_value
 import plugintoolkit.composeapp.generated.resources.job_started_at_label
 import plugintoolkit.composeapp.generated.resources.job_total_memory_label
 import plugintoolkit.composeapp.generated.resources.job_vram_label
@@ -118,6 +121,7 @@ private data class LiveResourceSnapshot(
 @Composable
 internal fun ExecutionInfoSection(
     job: BackgroundJob,
+    estimatedTotalMs: Long? = null,
     modifier: Modifier = Modifier
 ) {
     val metrics = job.executionMetrics
@@ -262,6 +266,30 @@ internal fun ExecutionInfoSection(
                 label = stringResource(Res.string.job_duration_label),
                 value = if (durationMs != null) formatDuration(durationMs) else "—"
             )
+            val isConcluded = job.status == JobStatus.Completed ||
+                job.status == JobStatus.Failed ||
+                job.status == JobStatus.Cancelled
+            val predictedVsActual = if (isConcluded) {
+                computePredictedVsActual(
+                    estimatedTotalMs = estimatedTotalMs,
+                    actualDurationMs = durationMs
+                )
+            } else {
+                null
+            }
+            if (predictedVsActual != null) {
+                MetricTile(
+                    icon = Icons.Default.Schedule,
+                    label = stringResource(Res.string.job_predicted_vs_actual_label),
+                    value = stringResource(
+                        Res.string.job_predicted_vs_actual_value,
+                        predictedVsActual.predicted,
+                        predictedVsActual.actual,
+                        predictedVsActual.signedDeltaText
+                    ),
+                    modifier = Modifier.testTag(PREDICTED_VS_ACTUAL_TILE_TAG)
+                )
+            }
             MetricTile(
                 icon = Icons.Default.Memory,
                 label = stringResource(Res.string.job_peak_memory_label),

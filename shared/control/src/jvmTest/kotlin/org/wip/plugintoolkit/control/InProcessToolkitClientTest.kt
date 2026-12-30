@@ -8,6 +8,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonPrimitive
+import org.wip.plugintoolkit.api.Capability
+import org.wip.plugintoolkit.api.DataType
+import org.wip.plugintoolkit.api.PluginInfo
+import org.wip.plugintoolkit.api.PluginManifest
+import org.wip.plugintoolkit.api.PrimitiveType
+import org.wip.plugintoolkit.api.Requirements
 import org.wip.plugintoolkit.control.local.InProcessToolkitClient
 import org.wip.plugintoolkit.control.model.GuiNavigationTarget
 import org.wip.plugintoolkit.control.model.JobStreamEvent
@@ -17,13 +23,19 @@ import org.wip.plugintoolkit.core.DefaultSystemConfig
 import org.wip.plugintoolkit.features.flows.logic.FlowExecutionService
 import org.wip.plugintoolkit.features.flows.logic.FlowRepository
 import org.wip.plugintoolkit.features.flows.logic.FlowTransferService
+import org.wip.plugintoolkit.features.flows.model.Flow
 import org.wip.plugintoolkit.features.job.logic.JobManager
 import org.wip.plugintoolkit.features.job.logic.SandboxCleanupManager
 import org.wip.plugintoolkit.features.job.logic.ScratchDiskManager
+import org.wip.plugintoolkit.features.job.logic.TimeEstimationService
+import org.wip.plugintoolkit.features.job.logic.TimingHistoryRepository
 import org.wip.plugintoolkit.features.job.model.BackgroundJob
+import org.wip.plugintoolkit.features.job.model.EstimateConfidence
+import org.wip.plugintoolkit.features.job.model.EstimateSource
 import org.wip.plugintoolkit.features.job.model.JobProgress
 import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
+import org.wip.plugintoolkit.features.job.model.TimeEstimate
 import org.wip.plugintoolkit.features.plugin.logic.CapabilityExecutionService
 import org.wip.plugintoolkit.features.plugin.logic.PluginManager
 import org.wip.plugintoolkit.features.plugin.logic.PluginRegistry
@@ -43,16 +55,20 @@ class InProcessToolkitClientTest {
     private fun buildClient(
         settingsRepo: SettingsRepository = mockk(relaxed = true),
         jobManager: JobManager = mockk(relaxed = true),
-        guiBridge: GuiBridge = NoOpGuiBridge
+        guiBridge: GuiBridge = NoOpGuiBridge,
+        pluginManager: PluginManager = mockk(relaxed = true),
+        flowRepo: FlowRepository = mockk<FlowRepository>(relaxed = true) {
+            every { flows } returns MutableStateFlow(emptyList())
+        },
+        capabilityExecutionService: CapabilityExecutionService = mockk(relaxed = true),
+        flowExecutionService: FlowExecutionService = mockk(relaxed = true),
+        timeEstimationService: TimeEstimationService? = null,
+        timingHistoryRepository: TimingHistoryRepository? = null
     ): InProcessToolkitClient {
-        val pluginManager = mockk<PluginManager>(relaxed = true)
         every { pluginManager.installedPlugins } returns MutableStateFlow(emptyList())
         every { pluginManager.loadedPlugins } returns MutableStateFlow(emptySet())
         every { pluginManager.loadingPlugins } returns MutableStateFlow(emptySet())
         every { pluginManager.pluginLocksState } returns MutableStateFlow(emptyMap())
-
-        val flowRepo = mockk<FlowRepository>(relaxed = true)
-        every { flowRepo.flows } returns MutableStateFlow(emptyList())
 
         val repoManager = mockk<RepoManager>(relaxed = true)
         every { repoManager.repositories } returns MutableStateFlow(emptyList())
@@ -73,15 +89,17 @@ class InProcessToolkitClientTest {
             repoManager = repoManager,
             sandboxCleanupManager = mockk<SandboxCleanupManager>(relaxed = true),
             scratchDiskManager = scratchDiskManager,
-            capabilityExecutionService = mockk<CapabilityExecutionService>(relaxed = true),
-            flowExecutionService = mockk<FlowExecutionService>(relaxed = true),
+            capabilityExecutionService = capabilityExecutionService,
+            flowExecutionService = flowExecutionService,
             flowTransferService = mockk<FlowTransferService>(relaxed = true),
             pluginSettingsService = mockk<PluginSettingsService>(relaxed = true),
             repoInstallService = mockk<RepoInstallService>(relaxed = true),
             updateOrchestrator = mockk(relaxed = true),
             guiBridge = guiBridge,
             ownerTypeProvider = { "CLI" },
-            pidProvider = { 999L }
+            pidProvider = { 999L },
+            timeEstimationService = timeEstimationService,
+            timingHistoryRepository = timingHistoryRepository
         )
     }
 
@@ -163,5 +181,73 @@ class InProcessToolkitClientTest {
         val report = client.runDoctor()
         assertTrue(report.healthy)
         assertTrue(report.checks.isNotEmpty())
+    }
+
+    @Test
+    fun testEstimateAndClearTimeEstimatesDelegation() = runTest {
+        val cap = Capability(
+            name = "encode",
+            description = "Encodes media",
+            returnType = DataType.Primitive(PrimitiveType.STRING)
+        )
+        val manifest = PluginManifest(
+            manifestVersion = "1.0",
+            plugin = PluginInfo(id = "org.media", name = "Media", version = "1.0.0", description = "Media"),
+            requirements = Requirements(minMemoryMb = 128, minExecutionTimeMs = 100),
+            capabilities = listOf(cap)
+        )
+        val flow = Flow(name = "pipe")
+        val pluginManager = mockk<PluginManager>(relaxed = true) {
+            every { getManifest("org.media") } returns manifest
+        }
+        val flowRepo = mockk<FlowRepository>(relaxed = true) {
+            every { flows } returns MutableStateFlow(listOf(flow))
+        }
+        val capExec = mockk<CapabilityExecutionService>(relaxed = true) {
+            every { resolveInitialParameters("org.media", cap) } returns emptyMap()
+            every { recomputeAutogeneratedParameters(cap, any(), any()) } answers { secondArg() }
+            every { coerceParameters(cap, any()) } returns emptyMap()
+        }
+        val flowExec = mockk<FlowExecutionService>(relaxed = true) {
+            every { resolveParameterKeys(flow, any()) } returns Result.success(emptyMap())
+            every { coerceFlowParameters(flow, any()) } returns emptyMap()
+        }
+        val estimator = mockk<TimeEstimationService>()
+        coEvery { estimator.estimateCapability("org.media", cap, any(), manifest) } returns TimeEstimate(
+            expectedMs = 2_400L,
+            lowerBoundMs = 2_000L,
+            upperBoundMs = 2_800L,
+            confidence = EstimateConfidence.HIGH,
+            source = EstimateSource.EXACT_MEDIAN,
+            sampleCount = 8
+        )
+        coEvery { estimator.estimateFlow(flow, any()) } returns TimeEstimate(
+            expectedMs = 5_100L,
+            confidence = EstimateConfidence.MEDIUM,
+            source = EstimateSource.FLOW_COMPOSITE,
+            sampleCount = 5
+        )
+        val timingRepo = mockk<TimingHistoryRepository>(relaxed = true)
+        coEvery { timingRepo.clearAll() } returns Unit
+
+        val client = buildClient(
+            pluginManager = pluginManager,
+            flowRepo = flowRepo,
+            capabilityExecutionService = capExec,
+            flowExecutionService = flowExec,
+            timeEstimationService = estimator,
+            timingHistoryRepository = timingRepo
+        )
+
+        val capEstimate = client.estimateCapability("org.media", "encode")
+        assertEquals(2_400L, capEstimate.expectedMs)
+        assertEquals(EstimateConfidence.HIGH, capEstimate.confidence)
+
+        val flowEstimate = client.estimateFlow("pipe")
+        assertEquals(5_100L, flowEstimate.expectedMs)
+        assertEquals(EstimateSource.FLOW_COMPOSITE, flowEstimate.source)
+
+        client.clearTimeEstimates()
+        coVerify(exactly = 1) { timingRepo.clearAll() }
     }
 }

@@ -1,5 +1,7 @@
 package org.wip.plugintoolkit.control.local
 
+import co.touchlab.kermit.Logger
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import org.wip.plugintoolkit.api.CapabilityContext
@@ -11,6 +13,8 @@ import org.wip.plugintoolkit.control.model.FlowRunRequest
 import org.wip.plugintoolkit.control.model.FlowSummaryDto
 import org.wip.plugintoolkit.control.model.FlowValidationDto
 import org.wip.plugintoolkit.control.model.JobDetailDto
+import org.wip.plugintoolkit.control.model.TimeEstimateDto
+import org.wip.plugintoolkit.control.model.toDto
 import org.wip.plugintoolkit.control.protocol.ToolkitErrorCode
 import org.wip.plugintoolkit.control.protocol.ToolkitException
 import org.wip.plugintoolkit.features.flows.logic.FlowExecutionService
@@ -19,6 +23,7 @@ import org.wip.plugintoolkit.features.flows.logic.FlowRepository
 import org.wip.plugintoolkit.features.flows.logic.FlowTransferService
 import org.wip.plugintoolkit.features.flows.logic.getAllReferencedPluginIds
 import org.wip.plugintoolkit.features.flows.model.Flow as FlowModel
+import org.wip.plugintoolkit.features.job.logic.TimeEstimationService
 import org.wip.plugintoolkit.features.plugin.logic.PluginLoader
 import org.wip.plugintoolkit.features.plugin.utils.ManifestJsonSchemaConverter
 import kotlin.io.encoding.Base64
@@ -33,6 +38,7 @@ internal class FlowControlHandler(
     private val flowExecutionService: FlowExecutionService,
     private val flowTransferService: FlowTransferService,
     private val jobHandler: JobControlHandler,
+    private val timeEstimationService: TimeEstimationService? = null,
     private val activeCapabilitiesProvider: () -> Set<String> = ::defaultActiveNonInteractiveCapabilities
 ) {
     fun listFlows(
@@ -56,18 +62,47 @@ internal class FlowControlHandler(
             }
     }
 
-    fun getFlowInfo(flowName: String): FlowDetailDto {
+    suspend fun getFlowInfo(flowName: String): FlowDetailDto {
         val allFlows = flowRepository.flows.value
         val flow = requireFlow(flowName)
         val inputs = flowExecutionService.discoverFlowInputs(flow)
+        val baselineEstimate = timeEstimationService?.let { estimator ->
+            try {
+                estimator.estimateFlow(flow = flow, parameters = flow.defaultValues).toDto()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Logger.w(t) { "FlowControlHandler: Failed to compute baseline estimate for flow '$flowName'" }
+                null
+            }
+        }
         return FlowDetailDto(
             summary = toFlowSummary(flow, getActiveNonInteractiveCapabilities()),
             inputs = inputs,
             referencedPlugins = flow.getAllReferencedPluginIds(allFlows).toList().sorted(),
             subflowDependencies = flowTransferService.getTransitiveSubflowDependencies(flow, allFlows).map { it.name },
             defaultValues = flow.defaultValues,
-            schema = ManifestJsonSchemaConverter.flowInputsToSchema(flow, inputs)
+            schema = ManifestJsonSchemaConverter.flowInputsToSchema(flow, inputs),
+            baselineEstimate = baselineEstimate
         )
+    }
+
+    suspend fun estimateFlow(
+        flowName: String,
+        parameters: Map<String, String> = emptyMap()
+    ): TimeEstimateDto {
+        val estimator = timeEstimationService
+            ?: throw ToolkitException(
+                ToolkitErrorCode.UNSUPPORTED,
+                "Time estimation service is not configured."
+            )
+        val flow = requireFlow(flowName)
+        val resolvedParams = flowExecutionService.resolveParameterKeys(flow, parameters).getOrElse {
+            throw ToolkitException.fromThrowable(it)
+        }
+        val coerced = flowExecutionService.coerceFlowParameters(flow, resolvedParams)
+        val mergedParams = flow.defaultValues + coerced
+        return estimator.estimateFlow(flow = flow, parameters = mergedParams).toDto()
     }
 
     fun getFlowSchema(flowName: String): JsonObject {

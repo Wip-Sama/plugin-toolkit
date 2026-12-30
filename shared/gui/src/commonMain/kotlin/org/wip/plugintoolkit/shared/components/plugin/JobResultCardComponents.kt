@@ -274,7 +274,13 @@ internal fun JobResultProgressSection(
                     )
                 }
             }
-            ElapsedTimeText(job = job)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.small),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LiveEtaText(job = job, progress = progress)
+                ElapsedTimeText(job = job)
+            }
         }
 
         // Secondary Progress Bar
@@ -973,19 +979,17 @@ internal fun ElapsedTimeText(
     job: BackgroundJob,
     modifier: Modifier = Modifier
 ) {
-    var ticker by remember { mutableStateOf(0) }
+    var ticker by remember(job.id, job.status) { mutableStateOf(0) }
     LaunchedEffect(job.id, job.status) {
-        if (job.status == JobStatus.Running) {
+        if (shouldTickLiveTiming(job.status)) {
             while (true) {
-                delay(1000)
+                delay(LIVE_ETA_TICK_INTERVAL_MS)
                 ticker++
             }
         }
     }
     val displayTime = if (ticker >= 0) {
-        val end = job.completedAt ?: Clock.System.now()
-        val start = job.startedAt
-        if (start != null) (end - start).inWholeMilliseconds else 0L
+        computeDisplayedElapsedMs(job = job, now = Clock.System.now())
     } else 0L
 
     Text(

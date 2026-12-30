@@ -18,6 +18,7 @@ import org.wip.plugintoolkit.cli.core.CliExitCodes
 import org.wip.plugintoolkit.cli.core.JobStreamRenderer
 import org.wip.plugintoolkit.cli.core.OutputMode
 import org.wip.plugintoolkit.cli.core.ParameterInputParser
+import org.wip.plugintoolkit.cli.core.TimeEstimateFormatter
 import org.wip.plugintoolkit.cli.core.ToolkitSubcommand
 import org.wip.plugintoolkit.control.StandaloneInitProfile
 import org.wip.plugintoolkit.control.model.CapabilityRunRequest
@@ -30,6 +31,7 @@ class CapabilityCommand : NoOpCliktCommand(name = "cap") {
         subcommands(
             CapListCommand(),
             CapInfoCommand(),
+            CapEstimateCommand(),
             CapRunCommand(),
             CapDefaultsCommand(),
             CapConcurrencyCommand()
@@ -98,11 +100,12 @@ private class CapInfoCommand : ToolkitSubcommand("info", "Inspect capability par
                             entries = listOf(
                                 "Plugin ID" to info.summary.pluginId,
                                 "Context" to info.summary.context.name,
-                                "Description" to (info.summary.description ?: "—"),
+                                "Description" to TimeEstimateFormatter.toAsciiSafe(info.summary.description ?: "-"),
                                 "Pausable / Cancellable" to "${info.summary.isPausable} / ${info.summary.isCancellable}",
                                 "Max Concurrency" to (info.effectiveMaxConcurrent?.toString() ?: "unlimited"),
-                                "Required Locks" to info.summary.requiredLocks.ifEmpty { listOf("—") }.joinToString(", "),
-                                "Required Settings" to info.summary.requiresSettings.ifEmpty { listOf("—") }.joinToString(", ")
+                                "Baseline Estimate" to TimeEstimateFormatter.formatEstimateSummary(info.baselineEstimate),
+                                "Required Locks" to info.summary.requiredLocks.ifEmpty { listOf("-") }.joinToString(", "),
+                                "Required Settings" to info.summary.requiresSettings.ifEmpty { listOf("-") }.joinToString(", ")
                             )
                         )
                         val params = info.capability.parameters.orEmpty()
@@ -122,6 +125,32 @@ private class CapInfoCommand : ToolkitSubcommand("info", "Inspect capability par
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+private class CapEstimateCommand : ToolkitSubcommand("estimate", "Estimate execution time for a plugin capability from timing history.") {
+    private val pkg by argument(name = "pkg", help = "Plugin package ID")
+    private val capability by argument(name = "capability", help = "Capability name")
+    private val params by option("-p", "--param", help = "Parameter key=value (prefix value with @ to read file)").multiple()
+    private val paramsFile by option("--params-file", help = "JSON file containing parameters object")
+    private val paramsJson by option("--params-json", help = "Inline JSON object of parameters")
+    private val stdinParams by option("--stdin-params", help = "Read JSON parameters object from stdin").flag()
+
+    override fun run() {
+        val merged = cliCtx.runHandled {
+            ParameterInputParser.mergeParams(paramsFile, paramsJson, stdinParams, params)
+        }
+        cliCtx.withClient(initProfile = StandaloneInitProfile.FULL_RUNTIME, targetPluginIds = setOf(pkg)) { session ->
+            val estimate = session.client.estimateCapability(pkg, capability, merged)
+            when (cliCtx.config.outputMode) {
+                OutputMode.JSON, OutputMode.NDJSON -> cliCtx.renderer.emitJson(estimate)
+                OutputMode.QUIET -> cliCtx.renderer.emitRaw(estimate.expectedMs?.toString() ?: "")
+                OutputMode.HUMAN -> cliCtx.renderer.emitKeyValues(
+                    title = TimeEstimateFormatter.toAsciiSafe("Time Estimate: $pkg:$capability"),
+                    entries = TimeEstimateFormatter.buildEstimateEntries(estimate)
+                )
             }
         }
     }

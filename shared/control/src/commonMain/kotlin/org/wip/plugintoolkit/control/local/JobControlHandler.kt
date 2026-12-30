@@ -19,6 +19,7 @@ import org.wip.plugintoolkit.features.job.logic.JobManager
 import org.wip.plugintoolkit.features.job.logic.JobReportFormatter
 import org.wip.plugintoolkit.features.job.logic.SandboxCleanupManager
 import org.wip.plugintoolkit.features.job.logic.ScratchDiskManager
+import org.wip.plugintoolkit.features.job.logic.TimingHistoryRepository
 import org.wip.plugintoolkit.features.job.model.BackgroundJob
 import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
@@ -30,7 +31,8 @@ import org.wip.plugintoolkit.features.job.model.JobType
 internal class JobControlHandler(
     private val jobManager: JobManager,
     private val sandboxCleanupManager: SandboxCleanupManager,
-    private val scratchDiskManager: ScratchDiskManager
+    private val scratchDiskManager: ScratchDiskManager,
+    private val timingHistoryRepository: TimingHistoryRepository? = null
 ) {
     fun listJobs(statusFilter: String?, typeFilter: String?): List<JobSummaryDto> {
         val all = (jobManager.jobs.value + jobManager.endedJobs.value).distinctBy { it.id }
@@ -241,6 +243,19 @@ internal class JobControlHandler(
         return removed
     }
 
+    /**
+     * Clears all statistical execution timing history used for time estimation.
+     */
+    suspend fun clearTimeEstimates() {
+        val repo = timingHistoryRepository
+            ?: throw ToolkitException(
+                ToolkitErrorCode.UNSUPPORTED,
+                "Timing history repository is not configured."
+            )
+        repo.clearAll()
+        Logger.i { "JobControlHandler: Cleared all timing estimation history" }
+    }
+
     internal fun findJob(jobId: String): BackgroundJob? =
         jobManager.jobs.value.find { it.id == jobId } ?: jobManager.endedJobs.value.find { it.id == jobId }
 
@@ -264,7 +279,10 @@ internal class JobControlHandler(
             isPausable = job.isPausable,
             isCancellable = job.isCancellable,
             hasResumeState = job.resumeState != null,
-            errorMessage = job.errorMessage
+            errorMessage = job.errorMessage,
+            estimatedRemainingMs = progress?.estimatedRemainingMs,
+            estimatedTotalMs = progress?.estimatedTotalMs,
+            estimateConfidence = progress?.estimateConfidence
         )
     }
 

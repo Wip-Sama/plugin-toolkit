@@ -2,6 +2,7 @@ package org.wip.plugintoolkit.control.model
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
+import org.wip.plugintoolkit.features.job.model.EstimateConfidence
 import org.wip.plugintoolkit.features.job.model.JobExecutionMetrics
 import org.wip.plugintoolkit.features.job.model.JobHistoryEntry
 import org.wip.plugintoolkit.features.job.model.JobProgress
@@ -24,7 +25,10 @@ data class JobSummaryDto(
     val isPausable: Boolean = false,
     val isCancellable: Boolean = true,
     val hasResumeState: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val estimatedRemainingMs: Long? = null,
+    val estimatedTotalMs: Long? = null,
+    val estimateConfidence: EstimateConfidence? = null
 )
 
 @Serializable

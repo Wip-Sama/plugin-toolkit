@@ -88,6 +88,7 @@ object JobStreamRenderer {
         }
 
         var lastPercent = -1
+        var lastEtaText: String? = null
         var exitCode = CliExitCodes.IPC_ERROR
         try {
             client.watchJob(jobId, includeExistingLogs = includeExistingLogs).collect { event ->
@@ -96,8 +97,8 @@ object JobStreamRenderer {
                         if (ctx.config.outputMode == OutputMode.NDJSON) {
                             ctx.renderer.emitJson(event)
                         } else if (ctx.config.outputMode == OutputMode.HUMAN) {
-                            val detail = event.message?.takeIf { it.isNotBlank() }?.let { " — $it" } ?: ""
-                            ctx.renderer.emitInfo("[$jobId] Status: ${event.status}$detail")
+                            val detail = event.message?.takeIf { it.isNotBlank() }?.let { " - $it" } ?: ""
+                            ctx.renderer.emitInfo(TimeEstimateFormatter.toAsciiSafe("[$jobId] Status: ${event.status}$detail"))
                         }
                     }
 
@@ -106,10 +107,19 @@ object JobStreamRenderer {
                             ctx.renderer.emitJson(event)
                         } else if (ctx.config.outputMode == OutputMode.HUMAN) {
                             val pct = (event.progress.mainProgress * 100f).roundToInt().coerceIn(0, 100)
-                            if (pct != lastPercent || !event.progress.mainMessage.isNullOrBlank()) {
+                            val etaText = TimeEstimateFormatter.formatEtaCompact(
+                                remainingMs = event.progress.estimatedRemainingMs,
+                                totalMs = event.progress.estimatedTotalMs,
+                                confidence = event.progress.estimateConfidence
+                            )
+                            val msg = event.progress.mainMessage?.takeIf { it.isNotBlank() }?.let { " $it" } ?: ""
+                            if (pct != lastPercent || etaText != lastEtaText || msg.isNotEmpty()) {
                                 lastPercent = pct
-                                val msg = event.progress.mainMessage?.takeIf { it.isNotBlank() }?.let { " $it" } ?: ""
-                                ctx.renderer.emitInfo("[$jobId] Progress: $pct%$msg")
+                                lastEtaText = etaText
+                                val etaSuffix = etaText?.let { " | ETA: $it" } ?: ""
+                                ctx.renderer.emitInfo(
+                                    TimeEstimateFormatter.toAsciiSafe("[$jobId] Progress: $pct%$etaSuffix$msg")
+                                )
                             }
                         }
                     }

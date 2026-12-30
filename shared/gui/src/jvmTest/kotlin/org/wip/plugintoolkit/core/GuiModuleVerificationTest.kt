@@ -39,6 +39,9 @@ import org.wip.plugintoolkit.features.job.logic.JobManager
 import org.wip.plugintoolkit.features.job.logic.SandboxCleanupManager
 import org.wip.plugintoolkit.features.job.logic.ScratchDiskManager
 import org.wip.plugintoolkit.features.job.logic.SystemNodeExecutorRegistry
+import org.wip.plugintoolkit.features.job.logic.TimeEstimationService
+import org.wip.plugintoolkit.features.job.logic.TimingHistoryRepository
+import org.wip.plugintoolkit.features.job.viewmodel.JobPredictedDurationTracker
 import org.wip.plugintoolkit.features.job.viewmodel.JobViewModel
 import org.wip.plugintoolkit.features.navigation.GuiNavigationBus
 import org.wip.plugintoolkit.features.navigation.viewmodel.AppViewModel
@@ -210,6 +213,9 @@ class GuiModuleVerificationTest {
             assertTrue(pluginManager.loadedPluginEntries.value.isEmpty())
             assertNotNull(koin.get<SandboxCleanupManager>())
             assertNotNull(koin.get<ScratchDiskManager>())
+            assertNotNull(koin.get<TimingHistoryRepository>())
+            assertNotNull(koin.get<TimeEstimationService>())
+            assertNotNull(koin.get<JobPredictedDurationTracker>())
             assertNotNull(koin.get<JobManager>())
             assertNotNull(koin.get<CapabilityExecutionService>())
             assertNotNull(koin.get<PluginSettingsService>())
@@ -301,6 +307,12 @@ class GuiModuleVerificationTest {
 
             val settingsRegistry = koin.get<SettingsRegistry>()
             assertTrue(settingsRegistry.definitions.value.isNotEmpty())
+            val settingIds = settingsRegistry.definitions.value.map { it.id }.toSet()
+            assertTrue("jobs.enableTimeEstimation" in settingIds)
+            assertTrue("jobs.maxTimeEstimationSamplesPerTarget" in settingIds)
+            assertTrue("jobs.clearTimeEstimationHistory" in settingIds)
+            assertNotNull(koin.get<TimingHistoryRepository>())
+            assertNotNull(koin.get<TimeEstimationService>())
 
             val store1 = koin.get<AppUpdateStore>()
             val store2 = koin.get<AppUpdateStore>()

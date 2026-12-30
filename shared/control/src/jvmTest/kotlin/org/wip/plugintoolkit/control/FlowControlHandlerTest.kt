@@ -21,14 +21,20 @@ import org.wip.plugintoolkit.features.flows.logic.FlowRepository
 import org.wip.plugintoolkit.features.flows.logic.FlowTransferService
 import org.wip.plugintoolkit.features.flows.model.Flow
 import org.wip.plugintoolkit.features.job.logic.JobManager
+import org.wip.plugintoolkit.features.job.logic.TimeEstimationService
 import org.wip.plugintoolkit.features.job.model.BackgroundJob
+import org.wip.plugintoolkit.features.job.model.EstimateConfidence
+import org.wip.plugintoolkit.features.job.model.EstimateSource
 import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
+import org.wip.plugintoolkit.features.job.model.NodeTimeEstimate
+import org.wip.plugintoolkit.features.job.model.TimeEstimate
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class FlowControlHandlerTest {
@@ -135,5 +141,87 @@ class FlowControlHandlerTest {
         assertEquals(JsonPrimitive("v"), handler.setFlowDefaults("demo", mapOf("k" to "v"))["k"])
         handler.clearFlowDefaults("demo")
         handler.deleteFlow("demo")
+    }
+
+    @Test
+    fun testFlowInfoBaselineEstimateAndEstimateFlow() = runTest {
+        val sampleFlow = Flow(
+            name = "est-flow",
+            version = "1.0.0",
+            defaultValues = mapOf("1_out" to JsonPrimitive("default-a"))
+        )
+        val flowRepo = mockk<FlowRepository>(relaxed = true) {
+            every { flows } returns MutableStateFlow(listOf(sampleFlow))
+        }
+        val flowExec = mockk<FlowExecutionService>(relaxed = true) {
+            every { discoverFlowInputs(sampleFlow) } returns emptyList()
+            every { resolveParameterKeys(sampleFlow, mapOf("input" to "override-b")) } returns
+                Result.success(mapOf("2_in" to "override-b"))
+            every { coerceFlowParameters(sampleFlow, mapOf("2_in" to "override-b")) } returns
+                mapOf("2_in" to JsonPrimitive("override-b"))
+        }
+        val flowTransfer = mockk<FlowTransferService>(relaxed = true) {
+            every { getTransitiveSubflowDependencies(sampleFlow, any()) } returns emptyList()
+        }
+        val estimator = mockk<TimeEstimationService>()
+        coEvery { estimator.estimateFlow(sampleFlow, sampleFlow.defaultValues) } returns TimeEstimate(
+            expectedMs = 4_000L,
+            lowerBoundMs = 3_000L,
+            upperBoundMs = 5_000L,
+            confidence = EstimateConfidence.MEDIUM,
+            source = EstimateSource.FLOW_COMPOSITE,
+            sampleCount = 4
+        )
+        coEvery {
+            estimator.estimateFlow(
+                sampleFlow,
+                mapOf(
+                    "1_out" to JsonPrimitive("default-a"),
+                    "2_in" to JsonPrimitive("override-b")
+                )
+            )
+        } returns TimeEstimate(
+            expectedMs = 8_500L,
+            lowerBoundMs = 7_000L,
+            upperBoundMs = 10_000L,
+            confidence = EstimateConfidence.HIGH,
+            source = EstimateSource.FLOW_HISTORY,
+            sampleCount = 15,
+            nodeEstimates = listOf(
+                NodeTimeEstimate(
+                    nodeId = 2L,
+                    nodeTitle = "Step 1",
+                    nodeKind = "capability",
+                    expectedMs = 8_500L,
+                    lowerBoundMs = 7_000L,
+                    upperBoundMs = 10_000L,
+                    confidence = EstimateConfidence.HIGH,
+                    source = EstimateSource.EXACT_REGRESSION,
+                    sampleCount = 15
+                )
+            )
+        )
+
+        val jobManager = mockk<JobManager>(relaxed = true) {
+            every { jobProgress } returns MutableStateFlow(emptyMap())
+        }
+        val jobHandler = JobControlHandler(jobManager, mockk(relaxed = true), mockk(relaxed = true))
+        val handler = FlowControlHandler(flowRepo, flowExec, flowTransfer, jobHandler, estimator) { emptySet() }
+
+        val info = handler.getFlowInfo("est-flow")
+        assertEquals(4_000L, info.baselineEstimate?.expectedMs)
+        assertEquals(EstimateSource.FLOW_COMPOSITE, info.baselineEstimate?.source)
+
+        val estimate = handler.estimateFlow("est-flow", mapOf("input" to "override-b"))
+        assertEquals(8_500L, estimate.expectedMs)
+        assertEquals(EstimateConfidence.HIGH, estimate.confidence)
+        assertEquals(1, estimate.nodeEstimates.size)
+        assertEquals("Step 1", estimate.nodeEstimates.single().nodeTitle)
+
+        // Without estimator, info returns null baselineEstimate and estimateFlow throws UNSUPPORTED.
+        val noEstHandler = FlowControlHandler(flowRepo, flowExec, flowTransfer, jobHandler) { emptySet() }
+        assertNull(noEstHandler.getFlowInfo("est-flow").baselineEstimate)
+        val unsupported = assertFailsWith<ToolkitException> { noEstHandler.estimateFlow("est-flow") }
+        assertEquals(ToolkitErrorCode.UNSUPPORTED, unsupported.code)
     }
 }

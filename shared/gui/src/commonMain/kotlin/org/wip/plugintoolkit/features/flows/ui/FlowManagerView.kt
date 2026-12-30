@@ -107,6 +107,8 @@ import org.wip.plugintoolkit.features.flows.model.Flow
 import org.wip.plugintoolkit.features.flows.model.FlowChipFilter
 import org.wip.plugintoolkit.features.flows.model.FlowSortMode
 import org.wip.plugintoolkit.features.flows.model.Node
+import org.wip.plugintoolkit.features.job.logic.TimeEstimationService
+import org.wip.plugintoolkit.shared.components.plugin.rememberFlowBaselineEstimate
 import org.wip.plugintoolkit.features.flows.ui.components.FlowFilterChipsRow
 import org.wip.plugintoolkit.features.flows.ui.components.FlowSortDropdownChip
 import org.wip.plugintoolkit.features.flows.viewmodel.ConflictResolutionAction
@@ -284,6 +286,7 @@ fun FlowManagerView(
     }
 
     val settingsRepository: org.wip.plugintoolkit.features.settings.logic.SettingsRepository = koinInject()
+    val timeEstimationService: TimeEstimationService = koinInject()
     val appSettings by settingsRepository.settings.collectAsState()
     var showSummaryPane by remember(appSettings.appearance.compactPanelsByDefault) {
         mutableStateOf(!appSettings.appearance.compactPanelsByDefault)
@@ -462,6 +465,11 @@ fun FlowManagerView(
                                     val isPaused = remember(flow.name, allJobs) {
                                         viewModel.isFlowPaused(flow.name)
                                     }
+                                    val baselineEstimate = rememberFlowBaselineEstimate(
+                                        flow = flow,
+                                        timeEstimationService = timeEstimationService,
+                                        settingsRepository = settingsRepository
+                                    )
 
                                     FlowItem(
                                         name = flow.name,
@@ -491,7 +499,8 @@ fun FlowManagerView(
                                                     clipboard.setClipEntry(PlatformUtils.clipEntryOf(base64))
                                                 }
                                             })
-                                        }
+                                        },
+                                        baselineEstimate = baselineEstimate
                                     )
                                 }
                             }

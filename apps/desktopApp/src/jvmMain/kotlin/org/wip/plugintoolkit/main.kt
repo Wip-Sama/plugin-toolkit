@@ -52,6 +52,7 @@ import kotlinx.serialization.json.JsonElement
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.KoinIsolatedContext
+import org.koin.core.Koin
 import org.koin.core.qualifier.named
 import org.koin.dsl.koinApplication
 import org.koin.dsl.module
@@ -185,10 +186,48 @@ internal fun createDesktopKoinHolder(
     return DesktopKoinHolder(isolatedApp)
 }
 
+/**
+ * Constructs the Desktop-wired [InProcessToolkitClient] backed by the isolated Desktop [Koin]
+ * container for local JSON-RPC IPC (`LocalJsonRpcServer`).
+ */
+internal fun createDesktopInProcessToolkitClient(
+    koin: Koin,
+    guiBridge: GuiBridge = DesktopGuiBridge(
+        navigationBus = koin.get(),
+        uiSessionManager = koin.getOrNull()
+    ),
+    ownerTypeProvider: () -> String = { LockOwnerType.DESKTOP.name },
+    pidProvider: () -> Long? = { AppLockManager.getCurrentLockPid() }
+): InProcessToolkitClient = InProcessToolkitClient(
+    systemConfig = koin.get(),
+    settingsRepository = koin.get(),
+    pluginManager = koin.get(),
+    pluginRegistry = koin.get(),
+    jobManager = koin.get(),
+    flowRepository = koin.get(),
+    repoManager = koin.get(),
+    sandboxCleanupManager = koin.get(),
+    scratchDiskManager = koin.get(),
+    capabilityExecutionService = koin.get(),
+    flowExecutionService = koin.get(),
+    flowTransferService = koin.get(),
+    pluginSettingsService = koin.get(),
+    repoInstallService = koin.get(),
+    updateOrchestrator = koin.get(),
+    guiBridge = guiBridge,
+    ownerTypeProvider = ownerTypeProvider,
+    pidProvider = pidProvider,
+    pluginInstaller = koin.getOrNull(),
+    pluginLifecycleCoordinator = koin.getOrNull(),
+    timeEstimationService = koin.getOrNull(),
+    timingHistoryRepository = koin.getOrNull()
+)
+
 internal data class DesktopStartupResult(
     val koinHolder: DesktopKoinHolder,
     val viewModel: SettingsViewModel,
     val startMode: WindowStartMode,
+    val inProcessClient: InProcessToolkitClient,
     val controlPlaneManager: DesktopControlPlaneManager,
     val shutdownCoordinator: DesktopShutdownCoordinator
 )
@@ -596,27 +635,9 @@ internal suspend fun performStartup(
             navigationBus = koin.get(),
             uiSessionManager = koin.getOrNull()
         )
-        val inProcessClient = InProcessToolkitClient(
-            systemConfig = appConfig,
-            settingsRepository = settingsRepository,
-            pluginManager = pluginManager,
-            pluginRegistry = registry,
-            jobManager = jobManager,
-            flowRepository = koin.get(),
-            repoManager = repoManager,
-            sandboxCleanupManager = koin.get(),
-            scratchDiskManager = koin.get(),
-            capabilityExecutionService = koin.get(),
-            flowExecutionService = koin.get(),
-            flowTransferService = koin.get(),
-            pluginSettingsService = koin.get(),
-            repoInstallService = koin.get(),
-            updateOrchestrator = koin.get(),
-            guiBridge = guiBridge,
-            ownerTypeProvider = { LockOwnerType.DESKTOP.name },
-            pidProvider = { AppLockManager.getCurrentLockPid() },
-            pluginInstaller = koin.getOrNull(),
-            pluginLifecycleCoordinator = koin.getOrNull()
+        val inProcessClient = createDesktopInProcessToolkitClient(
+            koin = koin,
+            guiBridge = guiBridge
         )
         val adminAuthorizer = DesktopAdminRpcAuthorizer(
             explicitOptIn = resolveAllowAdminRpcOptIn(args),
@@ -686,6 +707,7 @@ internal suspend fun performStartup(
             koinHolder = koinHolder,
             viewModel = viewModel,
             startMode = startMode,
+            inProcessClient = inProcessClient,
             controlPlaneManager = resolvedControlPlane,
             shutdownCoordinator = shutdownCoordinator
         )

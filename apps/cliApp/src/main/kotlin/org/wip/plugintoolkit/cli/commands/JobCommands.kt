@@ -15,9 +15,12 @@ import kotlinx.serialization.json.put
 import org.wip.plugintoolkit.cli.core.CliExitCodes
 import org.wip.plugintoolkit.cli.core.JobStreamRenderer
 import org.wip.plugintoolkit.cli.core.OutputMode
+import org.wip.plugintoolkit.cli.core.TimeEstimateFormatter
 import org.wip.plugintoolkit.cli.core.ToolkitSubcommand
 import org.wip.plugintoolkit.control.StandaloneInitProfile
 import org.wip.plugintoolkit.control.protocol.ToolkitErrorCode
+import org.wip.plugintoolkit.core.utils.FormatUtils
+import org.wip.plugintoolkit.features.job.model.EstimateConfidence
 import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
 import java.io.File
@@ -41,6 +44,7 @@ class JobCommand : NoOpCliktCommand(name = "job") {
             JobRestartCommand(),
             JobReorderCommand(),
             JobClearCommand(),
+            JobClearEstimatesCommand(),
             JobHistoryCommand(),
             JobCleanSandboxesCommand()
         )
@@ -82,11 +86,19 @@ private class JobListCommand : ToolkitSubcommand("list", "List active and ended 
                 OutputMode.JSON, OutputMode.NDJSON -> cliCtx.renderer.emitJson(jobs)
                 OutputMode.QUIET -> jobs.forEach { cliCtx.renderer.emitRaw(it.id) }
                 OutputMode.HUMAN -> cliCtx.renderer.emitTable(
-                    headers = listOf("ID", "Type", "Status", "Progress", "Name"),
+                    headers = listOf("ID", "Type", "Status", "Progress", "ETA", "Name"),
                     rows = jobs.map {
-                        listOf(it.id, it.type.name, it.status.name, "${(it.progress * 100f).roundToInt()}%", it.name)
+                        listOf(
+                            it.id,
+                            it.type.name,
+                            it.status.name,
+                            "${(it.progress * 100f).roundToInt()}%",
+                            TimeEstimateFormatter.formatJobSummaryEta(it),
+                            it.name
+                        )
                     },
-                    emptyMessage = "No jobs found."
+                    emptyMessage = "No jobs found.",
+                    asciiOnly = true
                 )
             }
         }
@@ -109,13 +121,21 @@ private class JobStatusCommand : ToolkitSubcommand("status", "Show detailed stat
                         "Type" to job.summary.type.name,
                         "Status" to job.summary.status.name,
                         "Progress" to "${(job.summary.progress * 100f).roundToInt()}%",
+                        "ETA" to TimeEstimateFormatter.formatJobSummaryEta(job.summary),
+                        "Est. Total" to (
+                            job.summary.estimatedTotalMs
+                                ?.takeIf { job.summary.estimateConfidence != EstimateConfidence.NONE }
+                                ?.let { "~${FormatUtils.formatDuration(it)}" }
+                                ?: "-"
+                            ),
+                        "Est. Confidence" to (job.summary.estimateConfidence?.name ?: "-"),
                         "Plugin" to job.summary.pluginId,
                         "Target" to job.summary.capabilityName,
                         "Enqueued" to job.summary.enqueuedAt,
-                        "Started" to (job.summary.startedAt ?: "—"),
-                        "Completed" to (job.summary.completedAt ?: "—"),
+                        "Started" to (job.summary.startedAt ?: "-"),
+                        "Completed" to (job.summary.completedAt ?: "-"),
                         "Resume State" to job.summary.hasResumeState.toString(),
-                        "Error" to (job.summary.errorMessage ?: "—")
+                        "Error" to TimeEstimateFormatter.toAsciiSafe(job.summary.errorMessage ?: "-")
                     )
                 )
             }
@@ -416,6 +436,21 @@ private class JobClearCommand : ToolkitSubcommand("clear", "Clear a single ended
                 } else {
                     cliCtx.renderer.emitInfo("Cleared ended job '$id'.")
                 }
+            }
+        }
+    }
+}
+
+private class JobClearEstimatesCommand : ToolkitSubcommand("clear-estimates", "Clear all statistical time estimation history.") {
+    override fun run() {
+        cliCtx.withClient(initProfile = StandaloneInitProfile.PLUGINS_METADATA) { session ->
+            session.client.clearTimeEstimates()
+            when (cliCtx.config.outputMode) {
+                OutputMode.JSON, OutputMode.NDJSON -> cliCtx.renderer.emitJson(
+                    buildJsonObject { put("clearedTimeEstimates", true) }
+                )
+                OutputMode.QUIET -> cliCtx.renderer.emitRaw("ok")
+                OutputMode.HUMAN -> cliCtx.renderer.emitInfo("Cleared all statistical time estimation history.")
             }
         }
     }

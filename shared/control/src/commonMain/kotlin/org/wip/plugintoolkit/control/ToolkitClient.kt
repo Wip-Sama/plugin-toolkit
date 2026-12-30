@@ -45,6 +45,7 @@ import org.wip.plugintoolkit.control.model.ScratchDiskStatusDto
 import org.wip.plugintoolkit.control.model.StartupConfigDto
 import org.wip.plugintoolkit.control.model.SystemPathsDto
 import org.wip.plugintoolkit.control.model.SystemStatusDto
+import org.wip.plugintoolkit.control.model.TimeEstimateDto
 import org.wip.plugintoolkit.control.model.UpdateCheckDto
 import org.wip.plugintoolkit.control.model.UpdateInstallDto
 import org.wip.plugintoolkit.features.flows.logic.FlowConflictPolicy
@@ -114,6 +115,11 @@ interface ToolkitClient : AutoCloseable {
 
     suspend fun getCapabilityInfo(pkg: String, capabilityName: String): CapabilityDetailDto
     suspend fun getCapabilitySchema(pkg: String, capabilityName: String): JsonObject
+    suspend fun estimateCapability(
+        pkg: String,
+        capabilityName: String,
+        parameters: Map<String, String> = emptyMap()
+    ): TimeEstimateDto
     suspend fun runCapability(request: CapabilityRunRequest): JobDetailDto
     suspend fun getCapabilityDefaults(pkg: String, capabilityName: String? = null): CapabilityDefaultsDto
     suspend fun setCapabilityDefaults(pkg: String, capabilityName: String, parameters: Map<String, String>): CapabilityDefaultsDto
@@ -131,6 +137,10 @@ interface ToolkitClient : AutoCloseable {
 
     suspend fun getFlowInfo(flowName: String): FlowDetailDto
     suspend fun getFlowSchema(flowName: String): JsonObject
+    suspend fun estimateFlow(
+        flowName: String,
+        parameters: Map<String, String> = emptyMap()
+    ): TimeEstimateDto
     suspend fun runFlow(request: FlowRunRequest): JobDetailDto
     suspend fun restartFlow(request: FlowRunRequest): JobDetailDto
     suspend fun createFlow(name: String, version: String = "1.0.0", description: String? = null): FlowSummaryDto
@@ -163,6 +173,7 @@ interface ToolkitClient : AutoCloseable {
     suspend fun clearAllEndedJobs()
     suspend fun getJobHistory(limit: Int? = null): JobHistoryDto
     suspend fun cleanOrphanSandboxes(): Int
+    suspend fun clearTimeEstimates()
 
     // ── Repositories ─────────────────────────────────────────────────
     suspend fun listRepos(typeFilter: String? = null): List<RepoSummaryDto>
