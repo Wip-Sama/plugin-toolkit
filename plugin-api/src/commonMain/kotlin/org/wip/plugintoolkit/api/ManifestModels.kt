@@ -385,6 +385,14 @@ data class ParameterMetadata @JvmOverloads constructor(
     val condition: ConditionGroup? = null
 )
 
+internal fun normalizeLenientBooleanField(map: MutableMap<String, JsonElement>, key: String) {
+    val raw = (map[key] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase() ?: return
+    when (raw) {
+        "true", "tr", "tru", "t", "1", "yes" -> map[key] = JsonPrimitive(true)
+        "false", "fa", "fal", "fals", "f", "0", "no" -> map[key] = JsonPrimitive(false)
+    }
+}
+
 object ParameterMetadataSerializer : KSerializer<ParameterMetadata> {
     override val descriptor: SerialDescriptor = ParameterMetadataSurrogate.serializer().descriptor
 
@@ -443,14 +451,6 @@ object ParameterMetadataSerializer : KSerializer<ParameterMetadata> {
             isAdvanced = surrogate.isAdvanced,
             condition = surrogate.condition
         )
-    }
-
-    private fun normalizeLenientBooleanField(map: MutableMap<String, JsonElement>, key: String) {
-        val raw = (map[key] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase() ?: return
-        when (raw) {
-            "true", "tr", "tru", "t", "1", "yes" -> map[key] = JsonPrimitive(true)
-            "false", "fa", "fal", "fals", "f", "0", "no" -> map[key] = JsonPrimitive(false)
-        }
     }
 }
 
@@ -513,7 +513,9 @@ object OutputMetadataSerializer : KSerializer<OutputMetadata> {
         } else {
             JsonObject(element.filterKeys { it != "semanticType" })
         }
-        val surrogate = input.json.decodeFromJsonElement(OutputMetadataSurrogate.serializer(), finalElement)
+        val normalizedMap = finalElement.toMutableMap()
+        normalizeLenientBooleanField(normalizedMap, "isAdvanced")
+        val surrogate = input.json.decodeFromJsonElement(OutputMetadataSurrogate.serializer(), JsonObject(normalizedMap))
         return OutputMetadata(
             name = surrogate.name,
             description = surrogate.description,
@@ -522,14 +524,6 @@ object OutputMetadataSerializer : KSerializer<OutputMetadata> {
             isAdvanced = surrogate.isAdvanced,
             condition = surrogate.condition
         )
-    }
-
-    private fun normalizeLenientBooleanField(map: MutableMap<String, JsonElement>, key: String) {
-        val raw = (map[key] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase() ?: return
-        when (raw) {
-            "true", "tr", "tru", "t", "1", "yes" -> map[key] = JsonPrimitive(true)
-            "false", "fa", "fal", "fals", "f", "0", "no" -> map[key] = JsonPrimitive(false)
-        }
     }
 }
 

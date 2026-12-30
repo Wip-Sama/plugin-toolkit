@@ -185,15 +185,20 @@ class TrackingExecutionFileSystem(
 }
 
 /**
- * Tracking wrapper for [HostFileSystem] that counts bytes read and written.
+ * Internal tracking wrapper for [HostFileSystem] that counts bytes read and written and supports
+ * host-controlled dynamic grants. Never expose this instance directly on [DefaultPluginContext];
+ * wrap it in [RestrictedHostFileSystem] instead.
  */
-class TrackingHostFileSystem(
+internal class TrackingHostFileSystem(
     private val delegate: HostFileSystem,
     private val tracker: ResourceUsageTracker
 ) : DynamicHostFileSystem {
 
     override fun grantAccess(absolutePath: String) {
-        (delegate as? DynamicHostFileSystem)?.grantAccess(absolutePath)
+        when (delegate) {
+            is DynamicHostFileSystem -> delegate.grantAccess(absolutePath)
+            is HostFileSystemImpl -> delegate.grantAccess(absolutePath)
+        }
     }
 
     override suspend fun readFile(absolutePath: String): ByteArray? {
@@ -267,6 +272,34 @@ class TrackingHostFileSystem(
         return result
     }
 
+    override suspend fun moveFile(sourceAbsolutePath: String, destinationAbsolutePath: String): Result<Unit> =
+        delegate.moveFile(sourceAbsolutePath, destinationAbsolutePath)
+}
+
+/**
+ * Non-delegating [HostFileSystem] facade exposed to plugin code on [DefaultPluginContext].
+ * Intentionally does NOT implement [DynamicHostFileSystem] and exposes no `grantAccess` method
+ * so plugins cannot cast or reflectively elevate host filesystem permissions.
+ */
+internal class RestrictedHostFileSystem(
+    private val delegate: HostFileSystem
+) : HostFileSystem {
+    override suspend fun readFile(absolutePath: String): ByteArray? = delegate.readFile(absolutePath)
+    override suspend fun readTextFile(absolutePath: String): String? = delegate.readTextFile(absolutePath)
+    override suspend fun writeFile(absolutePath: String, data: ByteArray): Result<Unit> =
+        delegate.writeFile(absolutePath, data)
+    override suspend fun writeTextFile(absolutePath: String, text: String): Result<Unit> =
+        delegate.writeTextFile(absolutePath, text)
+    override suspend fun exists(absolutePath: String): Boolean = delegate.exists(absolutePath)
+    override suspend fun listFiles(absolutePath: String): List<String> = delegate.listFiles(absolutePath)
+    override suspend fun deleteFile(absolutePath: String): Result<Unit> = delegate.deleteFile(absolutePath)
+    override suspend fun createDirectory(absolutePath: String): Result<Unit> =
+        delegate.createDirectory(absolutePath)
+    override suspend fun readStream(absolutePath: String): Flow<ByteArray> = delegate.readStream(absolutePath)
+    override suspend fun writeStream(absolutePath: String, stream: Flow<ByteArray>): Result<Unit> =
+        delegate.writeStream(absolutePath, stream)
+    override suspend fun copyFile(sourceAbsolutePath: String, destinationAbsolutePath: String): Result<Unit> =
+        delegate.copyFile(sourceAbsolutePath, destinationAbsolutePath)
     override suspend fun moveFile(sourceAbsolutePath: String, destinationAbsolutePath: String): Result<Unit> =
         delegate.moveFile(sourceAbsolutePath, destinationAbsolutePath)
 }

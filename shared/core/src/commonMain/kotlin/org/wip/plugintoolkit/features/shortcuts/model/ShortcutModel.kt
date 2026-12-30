@@ -155,6 +155,7 @@ data class EatenEventInfo(
 /**
  * Complete combination of keyboard modifiers, optional key, pointer button, and pointer gesture.
  */
+@Suppress("DEPRECATION")
 @Serializable
 data class ShortcutTrigger(
     val key: ShortcutKey? = null,
@@ -301,6 +302,7 @@ enum class ShortcutInputMode {
 /**
  * Definition of an action that can be bound to one or more shortcut triggers.
  */
+@Suppress("DEPRECATION")
 data class ShortcutAction(
     val id: String,
     val title: LocalizedString,

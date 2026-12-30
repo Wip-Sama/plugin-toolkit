@@ -2701,6 +2701,13 @@ private fun UiContainerBuilder.renderSettingsTab(
                     isTonal = true
                 )
             }
+
+            divider(id = "cfg_diagnostics_divider")
+            errorBoundary(
+                id = "cfg_diagnostics_error_boundary",
+                errorMessage = "Sample isolated node failure boundary (preview only — sibling controls remain interactive).",
+                failedNodeType = "PreviewWidgetNode"
+            )
         }
     }
 }

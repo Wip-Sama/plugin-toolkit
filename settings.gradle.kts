@@ -35,10 +35,12 @@ plugins {
 // Shared modules
 include(":shared:core")
 include(":shared:logic")
+include(":shared:control")
 include(":shared:gui")
 
 // API
 include(":plugin-api")
+include(":plugin-ksp")
 
 // Applications
 include(":apps:desktopApp")

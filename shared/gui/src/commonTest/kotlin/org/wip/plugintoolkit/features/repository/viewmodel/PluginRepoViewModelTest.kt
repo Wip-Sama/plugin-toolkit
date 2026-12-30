@@ -319,9 +319,11 @@ class PluginRepoViewModelTest {
         every { pluginManager.installedPlugins } returns MutableStateFlow(emptyList())
         every { settingsRepository.getSettingsDir() } returns "/app/settings"
         every { appConfig.PLUGINS_DIR_NAME } returns "plugins"
-        every { settingsRepository.loadSettings() } returns org.wip.plugintoolkit.features.settings.model.AppSettings(
-            extensions = org.wip.plugintoolkit.features.settings.model.ExtensionSettings(
-                pluginFolders = emptyList()
+        every { settingsRepository.settings } returns MutableStateFlow(
+            org.wip.plugintoolkit.features.settings.model.AppSettings(
+                extensions = org.wip.plugintoolkit.features.settings.model.ExtensionSettings(
+                    pluginFolders = emptyList()
+                )
             )
         )
 
@@ -348,8 +350,10 @@ class PluginRepoViewModelTest {
         every { pluginManager.installedPlugins } returns MutableStateFlow(emptyList())
         every { settingsRepository.getSettingsDir() } returns "/app/settings"
         every { appConfig.PLUGINS_DIR_NAME } returns "plugins"
-        every { settingsRepository.loadSettings() } returns org.wip.plugintoolkit.features.settings.model.AppSettings(
-            extensions = org.wip.plugintoolkit.features.settings.model.ExtensionSettings(pluginFolders = emptyList())
+        every { settingsRepository.settings } returns MutableStateFlow(
+            org.wip.plugintoolkit.features.settings.model.AppSettings(
+                extensions = org.wip.plugintoolkit.features.settings.model.ExtensionSettings(pluginFolders = emptyList())
+            )
         )
         val jobsFlow = MutableStateFlow<List<BackgroundJob>>(emptyList())
         val progressFlow = MutableStateFlow<Map<String, JobProgress>>(emptyMap())
@@ -395,8 +399,10 @@ class PluginRepoViewModelTest {
         every { pluginManager.installedPlugins } returns MutableStateFlow(emptyList())
         every { settingsRepository.getSettingsDir() } returns "/app/settings"
         every { appConfig.PLUGINS_DIR_NAME } returns "plugins"
-        every { settingsRepository.loadSettings() } returns org.wip.plugintoolkit.features.settings.model.AppSettings(
-            extensions = org.wip.plugintoolkit.features.settings.model.ExtensionSettings(pluginFolders = emptyList())
+        every { settingsRepository.settings } returns MutableStateFlow(
+            org.wip.plugintoolkit.features.settings.model.AppSettings(
+                extensions = org.wip.plugintoolkit.features.settings.model.ExtensionSettings(pluginFolders = emptyList())
+            )
         )
         val jobsFlow = MutableStateFlow<List<BackgroundJob>>(emptyList())
         val progressFlow = MutableStateFlow<Map<String, JobProgress>>(emptyMap())

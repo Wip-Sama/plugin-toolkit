@@ -47,18 +47,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
 import org.wip.plugintoolkit.api.DataType
 import org.wip.plugintoolkit.api.PrimitiveType
 import org.jetbrains.compose.resources.stringResource
+import org.koin.compose.koinInject
 import org.wip.plugintoolkit.api.Capability
 import org.wip.plugintoolkit.api.ParameterRole
 import org.wip.plugintoolkit.api.PluginManifest
+import org.wip.plugintoolkit.features.job.logic.TimeEstimationService
 import org.wip.plugintoolkit.features.job.model.BackgroundJob
 import org.wip.plugintoolkit.features.job.model.JobStatus
+import org.wip.plugintoolkit.features.job.viewmodel.JobPredictedDurationTracker
 import org.wip.plugintoolkit.features.navigation.model.Screen
 import org.wip.plugintoolkit.features.plugin.viewmodel.PluginViewModel
+import org.wip.plugintoolkit.features.settings.logic.SettingsRepository
 import org.wip.plugintoolkit.shared.components.plugin.JobResultCard
+import org.wip.plugintoolkit.shared.components.plugin.PreRunEstimateBanner
+import org.wip.plugintoolkit.shared.components.plugin.rememberDebouncedCapabilityEstimate
 import plugintoolkit.composeapp.generated.resources.Res
 import plugintoolkit.composeapp.generated.resources.action_clear
 import plugintoolkit.composeapp.generated.resources.action_reset_to_default
@@ -98,10 +106,15 @@ fun PluginContent(
                 .sortedByDescending { it.enqueuedAt }
         }
 
-        val pluginManager: org.wip.plugintoolkit.features.plugin.logic.PluginManager = org.koin.compose.koinInject()
+        val pluginManager: org.wip.plugintoolkit.features.plugin.logic.PluginManager = koinInject()
+        val timeEstimationService: TimeEstimationService = koinInject()
+        val settingsRepository: SettingsRepository = koinInject()
+        val predictedDurationTracker: JobPredictedDurationTracker = koinInject()
+        val predictedTotals by predictedDurationTracker.predictions.collectAsState()
         val pluginLocksState by pluginManager.pluginLocksState.collectAsState()
         val pluginSettingsState by pluginManager.pluginSettingsState.collectAsState()
-        val pluginId = viewModel.selectedPlugin?.getManifest()?.getOrNull()?.plugin?.id
+        val selectedManifest = viewModel.selectedPlugin?.getManifest()?.getOrNull()
+        val pluginId = selectedManifest?.plugin?.id
 
         var settingsDialogPkg by remember { mutableStateOf<String?>(null) }
         LaunchedEffect(pluginId, scrollToSetting) {
@@ -121,6 +134,11 @@ fun PluginContent(
         LaunchedEffect(pluginId) {
             if (pluginId != null) {
                 pluginManager.refreshLocks(pluginId)
+                if (pluginId !in pluginManager.pluginSettingsState.value) {
+                    withContext(Dispatchers.IO) {
+                        pluginManager.loadPluginSettings(pluginId)
+                    }
+                }
             }
         }
 
@@ -132,13 +150,18 @@ fun PluginContent(
             }
         }
         val providedSettings = remember(pluginId, pluginSettingsState) {
-            val store = if (pluginId != null) pluginSettingsState[pluginId] ?: pluginManager.loadPluginSettings(pluginId) else null
+            val store = if (pluginId != null) pluginSettingsState[pluginId] else null
             val manifest = viewModel.selectedPlugin?.getManifest()?.getOrNull()
-            val manifestDefaults = (manifest?.settings?.mapValues { (_, meta) ->
-                meta.defaultValue ?: if (meta.type is DataType.Primitive && (meta.type as DataType.Primitive).primitiveType == PrimitiveType.BOOLEAN) {
-                    JsonPrimitive(false)
-                } else null
-            }?.filterValues { it != null } ?: emptyMap()) as Map<String, kotlinx.serialization.json.JsonElement>
+            val manifestDefaults = buildMap<String, kotlinx.serialization.json.JsonElement> {
+                manifest?.settings?.forEach { (key, meta) ->
+                    val value = meta.defaultValue ?: if (meta.type is DataType.Primitive && (meta.type as DataType.Primitive).primitiveType == PrimitiveType.BOOLEAN) {
+                        JsonPrimitive(false)
+                    } else null
+                    if (value != null) {
+                        put(key, value)
+                    }
+                }
+            }
             manifestDefaults + (store?.settings ?: emptyMap()) + (store?.globalParams ?: emptyMap())
         }
 
@@ -178,7 +201,10 @@ fun PluginContent(
                     onNavigateToPluginSetting = onNavigateToPluginSetting,
                     onExecute = { viewModel.executeCapability() },
                     onSetAsDefault = { viewModel.saveCurrentParametersAsDefault() },
-                    onResetDefaults = { viewModel.resetParametersToDefault() }
+                    onResetDefaults = { viewModel.resetParametersToDefault() },
+                    timeEstimationService = timeEstimationService,
+                    settingsRepository = settingsRepository,
+                    manifest = selectedManifest
                 )
 
                 Spacer(modifier = Modifier.height(ToolkitTheme.spacing.extraLarge))
@@ -222,7 +248,8 @@ fun PluginContent(
                                     onCancel = { force -> viewModel.cancelJob(job.id, force) },
                                     onPause = { viewModel.pauseJob(job.id) },
                                     onResume = { viewModel.resumeJob(job.id) },
-                                    onClear = { viewModel.removeEndedJob(job.id) }
+                                    onClear = { viewModel.removeEndedJob(job.id) },
+                                    predictedTotalMs = predictedTotals[job.id]
                                 )
                             }
                         }
@@ -255,7 +282,7 @@ fun PluginHeader(manifest: PluginManifest) {
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Spacer(modifier = Modifier.height(ToolkitTheme.spacing.mediumSmall))
+        Spacer(modifier = Modifier.height(ToolkitTheme.spacing.sm))
         Row(horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.small)) {
             Badge { Text(stringResource(Res.string.plugin_id_format, manifest.plugin.id)) }
             Badge(containerColor = MaterialTheme.colorScheme.secondaryContainer) {
@@ -343,7 +370,10 @@ fun CapabilityTester(
     onNavigateToPluginSetting: ((pluginId: String, settingKey: String) -> Unit)? = null,
     onExecute: () -> Unit,
     onSetAsDefault: () -> Unit = {},
-    onResetDefaults: () -> Unit = {}
+    onResetDefaults: () -> Unit = {},
+    timeEstimationService: TimeEstimationService? = null,
+    settingsRepository: SettingsRepository? = null,
+    manifest: PluginManifest? = null
 ) {
     val capabilityParameters = capability.parameters ?: emptyMap()
     val allParams = capabilityParameters.toMutableMap()
@@ -441,6 +471,23 @@ fun CapabilityTester(
         }
     }
 
+    val preRunEstimate = rememberDebouncedCapabilityEstimate(
+        pluginId = pluginId,
+        capability = capability,
+        parameterValues = parameterValues,
+        providedSettings = providedSettings,
+        timeEstimationService = timeEstimationService,
+        settingsRepository = settingsRepository,
+        manifest = manifest
+    )
+
+    if (preRunEstimate != null && preRunEstimate.hasEstimate) {
+        PreRunEstimateBanner(
+            estimate = preRunEstimate,
+            modifier = Modifier.padding(bottom = ToolkitTheme.spacing.medium)
+        )
+    }
+
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.small),
@@ -491,9 +538,7 @@ fun CapabilityTester(
                     if (onNavigateToPluginSetting != null) {
                         Modifier.lockedClickInterceptor(
                             isLocked = requirementError != null,
-                            pluginId = pluginId,
-                            targetSettingKey = targetSetting,
-                            onNavigateToPluginSetting = onNavigateToPluginSetting
+                            onLockedClick = { onNavigateToPluginSetting(pluginId, targetSetting) }
                         )
                     } else {
                         Modifier.lockedClickInterceptor(
@@ -511,7 +556,7 @@ fun CapabilityTester(
                     strokeWidth = ToolkitTheme.dimensions.circularProgressStrokeWidth,
                     color = MaterialTheme.colorScheme.onPrimary
                 )
-                Spacer(modifier = Modifier.width(ToolkitTheme.spacing.mediumSmall))
+                Spacer(modifier = Modifier.width(ToolkitTheme.spacing.sm))
                 Text(
                     text = stringResource(Res.string.plugin_execute_capability_running, activeJobs.size),
                     maxLines = 1,
@@ -543,9 +588,7 @@ fun CapabilityTester(
                     if (onNavigateToPluginSetting != null) {
                         Modifier.lockedClickInterceptor(
                             isLocked = true,
-                            pluginId = pluginId,
-                            targetSettingKey = targetSetting,
-                            onNavigateToPluginSetting = onNavigateToPluginSetting
+                            onLockedClick = { onNavigateToPluginSetting(pluginId, targetSetting) }
                         )
                     } else {
                         Modifier.lockedClickInterceptor(

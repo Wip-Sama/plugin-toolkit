@@ -2,6 +2,9 @@ package org.wip.plugintoolkit.features.plugin.sdui
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.MouseButton
@@ -15,6 +18,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import coil3.ImageLoader
+import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.test.runTest
 import org.jetbrains.compose.resources.stringResource
 import org.junit.Rule
@@ -22,7 +28,9 @@ import org.wip.plugintoolkit.api.HostFileSystem
 import org.wip.plugintoolkit.api.HttpMethod
 import org.wip.plugintoolkit.api.HttpRequest
 import org.wip.plugintoolkit.api.HttpResponse
+import org.wip.plugintoolkit.api.PluginFileSystem
 import org.wip.plugintoolkit.api.PluginNetworkClient
+import org.wip.plugintoolkit.api.RelativePath
 import org.wip.plugintoolkit.api.sdui.AssetReference
 import org.wip.plugintoolkit.api.sdui.ButtonNode
 import org.wip.plugintoolkit.api.sdui.CardNode
@@ -46,11 +54,14 @@ import plugintoolkit.composeapp.generated.resources.sdui_hide_secret
 import plugintoolkit.composeapp.generated.resources.sdui_resize_pane
 import plugintoolkit.composeapp.generated.resources.sdui_show_secret
 import java.io.File
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -175,6 +186,244 @@ class PluginAssetFetcherAndUiExtensionsTest {
             hostFileSystem = hostFs
         )
         assertNull(fromTraversalDenied, "Path traversal outside granted HostFileSystem directory must return null")
+    }
+
+    @OptIn(ExperimentalEncodingApi::class)
+    @Test
+    fun `decodeDataUri and resolveAssetBytes enforce hard byte cap before allocation`() = runTest {
+        val exactPayload = ByteArray(16) { it.toByte() }
+        val exactDataUri = "data:application/octet-stream;base64,${Base64.encode(exactPayload)}"
+        assertContentEquals(exactPayload, decodeDataUri(exactDataUri, maxBytes = 16))
+        assertNull(decodeDataUri(exactDataUri, maxBytes = 15), "Base64 payload exceeding maxBytes must return null")
+
+        val oversizedPayload = ByteArray(17) { it.toByte() }
+        val oversizedBase64Uri = "data:image/png;base64,${Base64.encode(oversizedPayload)}"
+        assertNull(
+            resolveAssetBytes(
+                data = AssetReference.Uri(oversizedBase64Uri),
+                fileSystem = null,
+                maxBytes = 16
+            ),
+            "Oversized base64 data URI must be rejected"
+        )
+
+        // Plain UTF-8 multi-byte characters: 6 chars * 3 UTF-8 bytes = 18 bytes > 16 byte cap
+        val multibyteUri = "data:text/plain,${"€".repeat(6)}"
+        assertNull(
+            decodeDataUri(multibyteUri, maxBytes = 16),
+            "Multi-byte UTF-8 data URI exceeding byte cap must be rejected before allocation"
+        )
+        val validUtf8Uri = "data:text/plain,${"€".repeat(5)}"
+        assertContentEquals("€".repeat(5).encodeToByteArray(), decodeDataUri(validUtf8Uri, maxBytes = 16))
+
+        // Trimmed direct base64 call and RFC 2397 strict trailing ;base64 parameter check
+        assertContentEquals(
+            "Hello".encodeToByteArray(),
+            decodeDataUri("  data:text/plain;base64,SGVsbG8=  ", maxBytes = 64)
+        )
+        assertContentEquals(
+            "hello".encodeToByteArray(),
+            decodeDataUri("data:text/plain;base64mode=0,hello", maxBytes = 64)
+        )
+
+        // Malformed or empty data URIs must fail cleanly
+        assertNull(decodeDataUri("data:image/png;base64,", maxBytes = 1024))
+        assertNull(decodeDataUri("data:no-comma-present", maxBytes = 1024))
+    }
+
+    @Test
+    fun `resolveAssetBytes restricts remote URLs to safe http and https schemes and respects Content-Length`() = runTest {
+        var requestCount = 0
+        val client = object : PluginNetworkClient {
+            override suspend fun get(url: String, headers: Map<String, String>): ByteArray = ByteArray(0)
+            override suspend fun getText(url: String, headers: Map<String, String>): String = ""
+            override suspend fun post(url: String, body: ByteArray, headers: Map<String, String>): ByteArray = ByteArray(0)
+            override suspend fun postText(url: String, body: String, headers: Map<String, String>): String = ""
+            override suspend fun request(request: HttpRequest): HttpResponse {
+                requestCount++
+                return HttpResponse(
+                    statusCode = 200,
+                    headers = mapOf("Content-Length" to listOf((MAX_ASSET_BYTES + 100L).toString())),
+                    body = byteArrayOf(1, 2, 3)
+                )
+            }
+        }
+
+        val disallowedUris = listOf(
+            "ftp://example.com/image.png",
+            "javascript:alert(1)",
+            "jar:https://example.com/plugin.jar!/icon.png",
+            "gopher://example.com/1",
+            "http://",
+            "https:///no-host.png",
+            "https://user:pass@example.com/image.png",
+            "https://example.com\\evil.png",
+            "https://example.com:0/image.png",
+            "https://example.com:99999/image.png",
+            "https://example.com/\u0085image.png",
+            "file://attacker/share/image.png",
+            "file:///%2fattacker/share/image.png",
+            "file:%5c%5cattacker%5cshare%5cimage.png",
+            "file:relative.png",
+            "\\\\attacker\\share\\image.png",
+            "//attacker/share/image.png"
+        )
+        for (uri in disallowedUris) {
+            assertNull(
+                resolveAssetBytes(
+                    data = AssetReference.Uri(uri),
+                    fileSystem = null,
+                    networkClient = client
+                ),
+                "Unsafe asset URI must be rejected: '$uri'"
+            )
+        }
+        assertNull(extractLocalFilePath("file:///%2fattacker/share/image.png"))
+        assertNull(extractLocalFilePath("file:%5c%5cattacker%5cshare%5cimage.png"))
+        assertNull(extractLocalFilePath("file:relative.png"))
+        assertEquals(0, requestCount, "Disallowed URIs must never invoke PluginNetworkClient")
+
+        // Valid URL whose response declares oversized Content-Length must be rejected
+        assertNull(
+            resolveAssetBytes(
+                data = AssetReference.Uri("https://cdn.example.com/oversized-header.png"),
+                fileSystem = null,
+                networkClient = client
+            ),
+            "Response declaring Content-Length > maxBytes must be rejected"
+        )
+        assertEquals(1, requestCount)
+    }
+
+    @Test
+    fun `resolveAssetBytes rejects oversized local host and plugin files before reading bytes`() = runTest {
+        val bigFile = File(tempDir, "huge.png").apply { writeBytes(ByteArray(64) { 1 }) }
+
+        var hostReadCalled = false
+        val spyHostFs = object : HostFileSystem {
+            override suspend fun exists(absolutePath: String): Boolean = absolutePath == bigFile.absolutePath
+            override suspend fun readFile(absolutePath: String): ByteArray? {
+                hostReadCalled = true
+                return bigFile.readBytes()
+            }
+            override suspend fun readTextFile(absolutePath: String): String? = null
+            override suspend fun writeFile(absolutePath: String, data: ByteArray): Result<Unit> = Result.success(Unit)
+            override suspend fun writeTextFile(absolutePath: String, text: String): Result<Unit> = Result.success(Unit)
+            override suspend fun listFiles(absolutePath: String): List<String> = emptyList()
+            override suspend fun deleteFile(absolutePath: String): Result<Unit> = Result.success(Unit)
+            override suspend fun createDirectory(absolutePath: String): Result<Unit> = Result.success(Unit)
+        }
+
+        assertNull(
+            resolveAssetBytes(
+                data = AssetReference.Uri(bigFile.absolutePath),
+                fileSystem = null,
+                hostFileSystem = spyHostFs,
+                maxBytes = 32
+            ),
+            "Oversized host file must be rejected"
+        )
+        assertFalse(hostReadCalled, "HostFileSystem.readFile must not be called when disk file size exceeds maxBytes")
+
+        var pluginReadCalled = false
+        val spyPluginFs = object : PluginFileSystem {
+            override fun getBasePath(): String = tempDir.absolutePath
+            override suspend fun readFile(relativePath: RelativePath): ByteArray? {
+                pluginReadCalled = true
+                return bigFile.readBytes()
+            }
+            override suspend fun readTextFile(relativePath: RelativePath): String? = null
+            override suspend fun writeFile(relativePath: RelativePath, data: ByteArray): Result<Unit> = Result.success(Unit)
+            override suspend fun writeTextFile(relativePath: RelativePath, text: String): Result<Unit> = Result.success(Unit)
+            override suspend fun exists(relativePath: RelativePath): Boolean = true
+            override suspend fun listFiles(relativePath: RelativePath): List<String> = emptyList()
+            override suspend fun deleteFile(relativePath: RelativePath): Result<Unit> = Result.success(Unit)
+            override suspend fun extractResource(resourcePath: String, targetRelativePath: RelativePath): Result<Unit> =
+                Result.success(Unit)
+        }
+
+        assertNull(
+            resolveAssetBytes(
+                data = AssetReference.Relative("huge.png"),
+                fileSystem = spyPluginFs,
+                maxBytes = 32
+            ),
+            "Oversized plugin file must be rejected"
+        )
+        assertFalse(pluginReadCalled, "PluginFileSystem.readFile must not be called when disk file size exceeds maxBytes")
+
+        // Denied or oversized Unix-style absolute host path must NOT fall back to PluginFileSystem
+        var fallbackPluginReadCalled = false
+        val fallbackPluginFs = object : PluginFileSystem {
+            override fun getBasePath(): String = ""
+            override suspend fun readFile(relativePath: RelativePath): ByteArray {
+                fallbackPluginReadCalled = true
+                return byteArrayOf(1, 2, 3)
+            }
+            override suspend fun readTextFile(relativePath: RelativePath): String? = null
+            override suspend fun writeFile(relativePath: RelativePath, data: ByteArray): Result<Unit> = Result.success(Unit)
+            override suspend fun writeTextFile(relativePath: RelativePath, text: String): Result<Unit> = Result.success(Unit)
+            override suspend fun exists(relativePath: RelativePath): Boolean = true
+            override suspend fun listFiles(relativePath: RelativePath): List<String> = emptyList()
+            override suspend fun deleteFile(relativePath: RelativePath): Result<Unit> = Result.success(Unit)
+            override suspend fun extractResource(resourcePath: String, targetRelativePath: RelativePath): Result<Unit> =
+                Result.success(Unit)
+        }
+        val denyingHostFs = object : HostFileSystem {
+            override suspend fun exists(absolutePath: String): Boolean = throw SecurityException("Denied")
+            override suspend fun readFile(absolutePath: String): ByteArray? = throw SecurityException("Denied")
+            override suspend fun readTextFile(absolutePath: String): String? = null
+            override suspend fun writeFile(absolutePath: String, data: ByteArray): Result<Unit> = Result.success(Unit)
+            override suspend fun writeTextFile(absolutePath: String, text: String): Result<Unit> = Result.success(Unit)
+            override suspend fun listFiles(absolutePath: String): List<String> = emptyList()
+            override suspend fun deleteFile(absolutePath: String): Result<Unit> = Result.success(Unit)
+            override suspend fun createDirectory(absolutePath: String): Result<Unit> = Result.success(Unit)
+        }
+        assertNull(
+            resolveAssetBytes(
+                data = AssetReference.Uri("/etc/passwd"),
+                fileSystem = fallbackPluginFs,
+                hostFileSystem = denyingHostFs,
+                maxBytes = 32
+            ),
+            "SecurityException on absolute host path must fail closed without falling back to PluginFileSystem"
+        )
+        assertFalse(fallbackPluginReadCalled, "Rejected host path must never fall back to PluginFileSystem")
+    }
+
+    @Test
+    fun `rememberPluginAssetImageLoader shuts down ImageLoader on context change and disposal`() {
+        val firstLoader = mockk<ImageLoader>(relaxed = true)
+        val secondLoader = mockk<ImageLoader>(relaxed = true)
+        val createdLoaders = ArrayDeque(listOf(firstLoader, secondLoader))
+
+        val firstFs = mockk<PluginFileSystem>(relaxed = true)
+        val secondFs = mockk<PluginFileSystem>(relaxed = true)
+
+        var active by mutableStateOf(true)
+        var currentContext by mutableStateOf(PluginAssetContext(fileSystem = firstFs))
+
+        composeTestRule.setContent {
+            if (active) {
+                rememberPluginAssetImageLoader(
+                    assetContext = currentContext,
+                    loaderFactory = { _, _ -> createdLoaders.removeFirst() }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        verify(exactly = 0) { firstLoader.shutdown() }
+
+        // Switching assetContext must shut down the old ImageLoader cleanly
+        currentContext = PluginAssetContext(fileSystem = secondFs)
+        composeTestRule.waitForIdle()
+        verify(exactly = 1) { firstLoader.shutdown() }
+        verify(exactly = 0) { secondLoader.shutdown() }
+
+        // Leaving composition must shut down the active ImageLoader cleanly
+        active = false
+        composeTestRule.waitForIdle()
+        verify(exactly = 1) { secondLoader.shutdown() }
     }
 
     @Test

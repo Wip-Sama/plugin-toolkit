@@ -38,21 +38,21 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import org.jetbrains.compose.resources.stringResource
-import org.koin.compose.koinInject
+import org.koin.compose.viewmodel.koinViewModel
 import org.wip.plugintoolkit.core.notification.NotificationRecord
 import org.wip.plugintoolkit.core.notification.NotificationType
 import org.wip.plugintoolkit.features.settings.viewmodel.NotificationViewModel
 import plugintoolkit.composeapp.generated.resources.Res
 import plugintoolkit.composeapp.generated.resources.history_clear_all
 import plugintoolkit.composeapp.generated.resources.history_empty
-import kotlinx.datetime.Instant
+import kotlin.time.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import org.wip.plugintoolkit.core.theme.ToolkitTheme
 import plugintoolkit.composeapp.generated.resources.*
 
 @Composable
-fun NotificationHistoryView(viewModel: NotificationViewModel = koinInject()) {
+fun NotificationHistoryView(viewModel: NotificationViewModel = koinViewModel()) {
     val history by viewModel.history.collectAsState()
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -125,7 +125,7 @@ private fun NotificationItem(
         )
     ) {
         Row(
-            modifier = Modifier.padding(ToolkitTheme.spacing.mediumSmall), verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier.padding(ToolkitTheme.spacing.sm), verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier.size(ToolkitTheme.dimensions.progressBoxSize)
@@ -172,7 +172,7 @@ private fun formatTimestamp(timestamp: Long): String {
     val instant = Instant.fromEpochMilliseconds(timestamp)
     val localDateTime = instant.toLocalDateTime(TimeZone.currentSystemDefault())
     val monthStr = localDateTime.month.name.take(3).lowercase().replaceFirstChar { it.uppercase() }
-    val dayStr = localDateTime.dayOfMonth.toString().padStart(2, '0')
+    val dayStr = localDateTime.day.toString().padStart(2, '0')
     val hourStr = localDateTime.hour.toString().padStart(2, '0')
     val minStr = localDateTime.minute.toString().padStart(2, '0')
     val secStr = localDateTime.second.toString().padStart(2, '0')

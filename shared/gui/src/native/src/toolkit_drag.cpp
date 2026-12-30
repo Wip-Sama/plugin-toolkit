@@ -75,6 +75,20 @@ static inline HWND to_hwnd(jlong hwnd) {
     return reinterpret_cast<HWND>(static_cast<LONG_PTR>(hwnd));
 }
 
+/**
+ * Verifies that [hWnd] is a live Win32 window handle belonging to the current process.
+ * Rejects arbitrary/forged HWNDs or windows owned by other processes before subclassing
+ * or modifying window state.
+ */
+static inline bool is_owned_window(HWND hWnd) {
+    if (hWnd == nullptr || !IsWindow(hWnd)) {
+        return false;
+    }
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hWnd, &pid);
+    return pid != 0 && pid == GetCurrentProcessId();
+}
+
 // Title bar dimensions and rectangles in density-independent pixels (DIPs)
 static int g_titleBarHeightDp = 38;
 static int g_rightControlsWidthDp = 138;
@@ -647,6 +661,7 @@ Java_org_wip_plugintoolkit_ui_titlebar_NativeDrag_initWindow(
 {
     if (hwnd == 0) return JNI_FALSE;
     HWND hWnd = to_hwnd(hwnd);
+    if (!is_owned_window(hWnd)) return JNI_FALSE;
 
     if (titleBarHeightDp > 0) {
         g_titleBarHeightDp = titleBarHeightDp;
@@ -704,6 +719,7 @@ Java_org_wip_plugintoolkit_ui_titlebar_NativeDrag_setMaximizeButtonRect(
 {
     if (hwnd == 0) return JNI_FALSE;
     HWND hWnd = to_hwnd(hwnd);
+    if (!is_owned_window(hWnd)) return JNI_FALSE;
     {
         std::lock_guard<std::recursive_mutex> lock(g_configMutex);
         auto& cfg = g_windowConfigs[hWnd];
@@ -728,6 +744,7 @@ Java_org_wip_plugintoolkit_ui_titlebar_NativeDrag_setLeftOffset(
 {
     if (hwnd == 0) return JNI_FALSE;
     HWND hWnd = to_hwnd(hwnd);
+    if (!is_owned_window(hWnd)) return JNI_FALSE;
     {
         std::lock_guard<std::recursive_mutex> lock(g_configMutex);
         g_windowConfigs[hWnd].leftOffsetDp = leftOffsetDp;
@@ -747,6 +764,7 @@ Java_org_wip_plugintoolkit_ui_titlebar_NativeDrag_setNonDraggableRects(
 {
     if (hwnd == 0) return JNI_FALSE;
     HWND hWnd = to_hwnd(hwnd);
+    if (!is_owned_window(hWnd)) return JNI_FALSE;
 
     std::vector<TitleBarRect> rects;
     if (rectsArray != nullptr) {
@@ -782,6 +800,7 @@ Java_org_wip_plugintoolkit_ui_titlebar_NativeDrag_setDraggableRects(
 {
     if (hwnd == 0) return JNI_FALSE;
     HWND hWnd = to_hwnd(hwnd);
+    if (!is_owned_window(hWnd)) return JNI_FALSE;
 
     std::vector<TitleBarRect> rects;
     if (rectsArray != nullptr) {
@@ -819,6 +838,7 @@ Java_org_wip_plugintoolkit_ui_titlebar_NativeDrag_startWindowMove(
 {
     if (hwnd == 0) return JNI_FALSE;
     HWND hWnd = to_hwnd(hwnd);
+    if (!is_owned_window(hWnd)) return JNI_FALSE;
 
     // Release mouse capture so Windows OS move loop can capture and track the cursor
     ReleaseCapture();
@@ -837,8 +857,10 @@ Java_org_wip_plugintoolkit_ui_titlebar_NativeDrag_enableDropShadow(
     JNIEnv* env, jclass cls, jlong hwnd)
 {
     if (hwnd == 0) return;
+    HWND hWnd = to_hwnd(hwnd);
+    if (!is_owned_window(hWnd)) return;
     MARGINS margins = {1, 1, 1, 1};
-    DwmExtendFrameIntoClientArea(to_hwnd(hwnd), &margins);
+    DwmExtendFrameIntoClientArea(hWnd, &margins);
 }
 
 /**
@@ -850,8 +872,10 @@ Java_org_wip_plugintoolkit_ui_titlebar_NativeDrag_enableRoundedCorners(
     JNIEnv* env, jclass cls, jlong hwnd)
 {
     if (hwnd == 0) return;
+    HWND hWnd = to_hwnd(hwnd);
+    if (!is_owned_window(hWnd)) return;
     DWM_WINDOW_CORNER_PREFERENCE pref = DWMWCP_ROUND;
-    DwmSetWindowAttribute(to_hwnd(hwnd), DWMWA_WINDOW_CORNER_PREFERENCE, &pref, sizeof(pref));
+    DwmSetWindowAttribute(hWnd, DWMWA_WINDOW_CORNER_PREFERENCE, &pref, sizeof(pref));
 }
 
 } // extern "C"

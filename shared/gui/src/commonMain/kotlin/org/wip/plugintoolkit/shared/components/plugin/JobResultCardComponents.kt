@@ -3,7 +3,6 @@ package org.wip.plugintoolkit.shared.components.plugin
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -23,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
@@ -65,9 +65,8 @@ import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import kotlin.time.Clock
@@ -87,8 +86,6 @@ import org.wip.plugintoolkit.features.job.model.JobProgress
 import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
 import org.wip.plugintoolkit.features.job.ui.StatusBadge
-import org.wip.plugintoolkit.features.shortcuts.model.ShortcutActionId
-import org.wip.plugintoolkit.features.shortcuts.ui.LocalShortcutManager
 import plugintoolkit.composeapp.generated.resources.Res
 import plugintoolkit.composeapp.generated.resources.action_clear
 import plugintoolkit.composeapp.generated.resources.action_collapse_terminal
@@ -277,7 +274,13 @@ internal fun JobResultProgressSection(
                     )
                 }
             }
-            ElapsedTimeText(job = job)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.small),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LiveEtaText(job = job, progress = progress)
+                ElapsedTimeText(job = job)
+            }
         }
 
         // Secondary Progress Bar
@@ -589,7 +592,7 @@ internal fun calculateToggledLogHeight(
 @Composable
 internal fun JobResultConsoleSection(
     logs: List<String>,
-    scrollState: ScrollState,
+    listState: LazyListState,
     logHeight: Dp,
     onLogHeightChange: (Dp) -> Unit,
     minLogHeight: Dp,
@@ -694,7 +697,7 @@ internal fun JobResultConsoleSection(
             ) {
                 TerminalView(
                     logs = logs,
-                    scrollState = scrollState,
+                    listState = listState,
                     onOpenUrl = { url -> uriHandler.openUri(url) },
                     onOpenFolder = { path -> PlatformUtils.openFolder(path) }
                 )
@@ -799,8 +802,7 @@ internal fun JobResultActionsRow(
 ) {
     val coroutineScope = rememberCoroutineScope()
     val notificationService: NotificationService = koinInject()
-    val clipboardManager = LocalClipboardManager.current
-    val shortcutManager = LocalShortcutManager.current
+    val clipboard = LocalClipboard.current
 
     Row(
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -834,8 +836,10 @@ internal fun JobResultActionsRow(
                 val copySuccessMsg = stringResource(Res.string.job_copy_logs_success_toast)
                 TextButton(
                     onClick = {
-                        clipboardManager.setText(AnnotatedString(logs.joinToString("\n")))
-                        notificationService.toast(copySuccessMsg)
+                        coroutineScope.launch {
+                            clipboard.setClipEntry(PlatformUtils.clipEntryOf(logs.joinToString("\n")))
+                            notificationService.toast(copySuccessMsg)
+                        }
                     }
                 ) {
                     Icon(
@@ -938,15 +942,7 @@ internal fun JobResultActionsRow(
                     onClick = { onCancel(isForceCancelPressed) },
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     modifier = Modifier.onPointerEvent(PointerEventType.Press) {
-                        val isForce = shortcutManager?.isActionTriggered(
-                            ShortcutActionId.JOB_FORCE_CANCEL,
-                            it.keyboardModifiers
-                        ) ?: false
-                        val isSkip = shortcutManager?.isActionTriggered(
-                            ShortcutActionId.SKIP_CONFIRMATION,
-                            it.keyboardModifiers
-                        ) ?: false
-                        isForceCancelPressed = isForce || isSkip || (shortcutManager == null && it.keyboardModifiers.isShiftPressed)
+                        isForceCancelPressed = it.keyboardModifiers.isShiftPressed
                     }
                 ) {
                     Icon(
@@ -983,19 +979,17 @@ internal fun ElapsedTimeText(
     job: BackgroundJob,
     modifier: Modifier = Modifier
 ) {
-    var ticker by remember { mutableStateOf(0) }
+    var ticker by remember(job.id, job.status) { mutableStateOf(0) }
     LaunchedEffect(job.id, job.status) {
-        if (job.status == JobStatus.Running) {
+        if (shouldTickLiveTiming(job.status)) {
             while (true) {
-                delay(1000)
+                delay(LIVE_ETA_TICK_INTERVAL_MS)
                 ticker++
             }
         }
     }
     val displayTime = if (ticker >= 0) {
-        val end = job.completedAt ?: Clock.System.now()
-        val start = job.startedAt
-        if (start != null) (end - start).inWholeMilliseconds else 0L
+        computeDisplayedElapsedMs(job = job, now = Clock.System.now())
     } else 0L
 
     Text(

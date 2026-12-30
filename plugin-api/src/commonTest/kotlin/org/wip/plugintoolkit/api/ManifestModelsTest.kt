@@ -72,4 +72,89 @@ class ManifestModelsTest {
         assertTrue(param.isAdvanced)
         assertFalse(param.required)
     }
+
+    @Test
+    fun testParameterMetadataRoleAndSemanticTypesDeserialization() {
+        val jsonString = """{
+            "description": "First input file",
+            "type": {
+                "type": "primitive",
+                "primitiveType": "STRING"
+            },
+            "required": true,
+            "semanticTypes": [
+                {
+                    "namespace": "file",
+                    "name": "text",
+                    "variant": null
+                }
+            ],
+            "role": "INPUT_LOCATION"
+        }"""
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val parsed = json.decodeFromString<ParameterMetadata>(jsonString)
+        assertEquals(ParameterRole.INPUT_LOCATION, parsed.role)
+        assertEquals(listOf(SemanticType("file", "text", null)), parsed.semanticTypes)
+    }
+
+    @Test
+    fun testOutputMetadataToleratesStringEncodedIsAdvanced() {
+        val strictJson = Json { ignoreUnknownKeys = true }
+        val lenientJson = Json { ignoreUnknownKeys = true; isLenient = true }
+
+        val trueCases = listOf("\"true\"", "\"yes\"", "\"1\"", "\"tr\"")
+        for (raw in trueCases) {
+            val payload = """
+                {
+                  "name": "report",
+                  "description": "Generated report",
+                  "type": { "type": "primitive", "primitiveType": "STRING" },
+                  "isAdvanced": $raw
+                }
+            """.trimIndent()
+            val parsed = strictJson.decodeFromString(OutputMetadataSerializer, payload)
+            assertTrue(parsed.isAdvanced, "Expected isAdvanced=true for $raw")
+        }
+
+        val falseCases = listOf("\"false\"", "\"0\"", "\"fa\"")
+        for (raw in falseCases) {
+            val payload = """
+                {
+                  "name": "report",
+                  "description": "Generated report",
+                  "type": { "type": "primitive", "primitiveType": "STRING" },
+                  "isAdvanced": $raw
+                }
+            """.trimIndent()
+            val parsed = strictJson.decodeFromString(OutputMetadataSerializer, payload)
+            assertFalse(parsed.isAdvanced, "Expected isAdvanced=false for $raw")
+        }
+
+        val capabilityPayload = """
+            {
+              "name": "legacy_outputs_cap",
+              "description": "Legacy cap with string-encoded output flags",
+              "returnType": { "type": "primitive", "primitiveType": "UNIT" },
+              "outputs": [
+                {
+                  "name": "adv",
+                  "description": "Advanced output",
+                  "type": { "type": "primitive", "primitiveType": "STRING" },
+                  "isAdvanced": "true"
+                },
+                {
+                  "name": "basic",
+                  "description": "Basic output",
+                  "type": { "type": "primitive", "primitiveType": "STRING" },
+                  "isAdvanced": "false"
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsedCap = lenientJson.decodeFromString(CapabilitySerializer, capabilityPayload)
+        val outputs = parsedCap.outputs!!
+        assertEquals(2, outputs.size)
+        assertTrue(outputs[0].isAdvanced)
+        assertFalse(outputs[1].isAdvanced)
+    }
 }

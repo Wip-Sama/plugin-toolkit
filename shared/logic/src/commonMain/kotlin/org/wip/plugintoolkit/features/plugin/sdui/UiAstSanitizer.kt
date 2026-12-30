@@ -1,17 +1,22 @@
 package org.wip.plugintoolkit.features.plugin.sdui
 
 import org.wip.plugintoolkit.api.sdui.AccordionNode
+import org.wip.plugintoolkit.api.sdui.AlertBannerNode
+import org.wip.plugintoolkit.api.sdui.AssetReference
+import org.wip.plugintoolkit.api.sdui.BadgeNode
 import org.wip.plugintoolkit.api.sdui.BoardLayer
 import org.wip.plugintoolkit.api.sdui.BoardNode
 import org.wip.plugintoolkit.api.sdui.BoxNode
 import org.wip.plugintoolkit.api.sdui.BreadcrumbsNode
 import org.wip.plugintoolkit.api.sdui.ButtonGroupNode
+import org.wip.plugintoolkit.api.sdui.ButtonNode
 import org.wip.plugintoolkit.api.sdui.CardNode
 import org.wip.plugintoolkit.api.sdui.CodeBlockNode
 import org.wip.plugintoolkit.api.sdui.ColorPickerNode
 import org.wip.plugintoolkit.api.sdui.ColumnNode
 import org.wip.plugintoolkit.api.sdui.DatePickerNode
 import org.wip.plugintoolkit.api.sdui.DialogNode
+import org.wip.plugintoolkit.api.sdui.EmptyStateNode
 import org.wip.plugintoolkit.api.sdui.ErrorBoundaryNode
 import org.wip.plugintoolkit.api.sdui.FabMenuNode
 import org.wip.plugintoolkit.api.sdui.FabNode
@@ -21,6 +26,7 @@ import org.wip.plugintoolkit.api.sdui.FloatingToolbarNode
 import org.wip.plugintoolkit.api.sdui.FlowRowNode
 import org.wip.plugintoolkit.api.sdui.GridNode
 import org.wip.plugintoolkit.api.sdui.ImageCompareNode
+import org.wip.plugintoolkit.api.sdui.ImageNode
 import org.wip.plugintoolkit.api.sdui.KeyValueListNode
 import org.wip.plugintoolkit.api.sdui.ListItemNode
 import org.wip.plugintoolkit.api.sdui.LoadingIndicatorNode
@@ -45,6 +51,7 @@ import org.wip.plugintoolkit.api.sdui.SplitPaneNode
 import org.wip.plugintoolkit.api.sdui.StepperNode
 import org.wip.plugintoolkit.api.sdui.TableNode
 import org.wip.plugintoolkit.api.sdui.TabsNode
+import org.wip.plugintoolkit.api.sdui.TextInputNode
 import org.wip.plugintoolkit.api.sdui.TextNode
 import org.wip.plugintoolkit.api.sdui.TimePickerNode
 import org.wip.plugintoolkit.api.sdui.TreeNodeItem
@@ -57,12 +64,29 @@ import org.wip.plugintoolkit.api.sdui.UiNodeTree
  * UiNodeTree snapshot is emitted to the Compose Recomposer.
  *
  * Guarantees crash-resilience by enforcing nesting limits, detecting ID collisions that
- * would crash Compose's key(node.id) runtime with an IllegalArgumentException, and validating
+ * would crash Compose's key(node.id) runtime with an IllegalArgumentException, capping
+ * collection/text sizes against resource DoS, validating asset URI schemes, and enforcing
  * layout/component invariant ranges.
  */
 object UiAstSanitizer {
     const val DEFAULT_MAX_DEPTH = 32
     const val DEFAULT_MAX_NODES = 4000
+    const val DEFAULT_MAX_TREE_DEPTH = 32
+    const val DEFAULT_MAX_TREE_ITEMS = 4000
+    const val DEFAULT_MAX_TABLE_COLUMNS = 100
+    const val DEFAULT_MAX_TABLE_ROWS = 10_000
+    const val DEFAULT_MAX_TABLE_CELLS = 100_000
+    const val DEFAULT_MAX_BOARD_LAYERS = 2_000
+    const val DEFAULT_MAX_BOARD_PATH_POINTS = 10_000
+    const val DEFAULT_MAX_BOARD_TOTAL_PATH_POINTS = 100_000
+    const val DEFAULT_MAX_TEXT_LENGTH = 100_000
+    const val DEFAULT_MAX_COLLECTION_ITEMS = 4_000
+    const val DEFAULT_MAX_URI_LENGTH = 8_192
+    const val DEFAULT_MAX_DATA_URI_LENGTH = 5 * 1024 * 1024
+
+    private val WINDOWS_ABSOLUTE_PATH_REGEX = Regex("^[a-zA-Z]:[\\\\/].+")
+    private val URI_SCHEME_REGEX = Regex("^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$", RegexOption.DOT_MATCHES_ALL)
+    private val ISO_DATE_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
 
     fun sanitize(
         tree: UiNodeTree,
@@ -71,11 +95,21 @@ object UiAstSanitizer {
     ): UiNodeTree {
         val seenIds = mutableSetOf<String>()
         var nodeCount = 0
+        var errorIdCounter = 0
+
+        fun uniqueErrorId(base: String): String {
+            var candidate = base
+            while (!seenIds.add(candidate)) {
+                errorIdCounter++
+                candidate = "${base}_$errorIdCounter"
+            }
+            return candidate
+        }
 
         fun sanitizeNode(node: UiNode, depth: Int): UiNode {
             if (depth > maxDepth) {
                 return ErrorBoundaryNode(
-                    id = "${node.id}_depth_exceeded",
+                    id = uniqueErrorId("${node.id}_depth_exceeded"),
                     errorMessage = "Maximum UI nesting depth of $maxDepth exceeded",
                     failedNodeType = node::class.simpleName
                 )
@@ -83,7 +117,7 @@ object UiAstSanitizer {
 
             if (nodeCount >= maxNodes) {
                 return ErrorBoundaryNode(
-                    id = "${node.id}_node_count_exceeded",
+                    id = uniqueErrorId("${node.id}_node_count_exceeded"),
                     errorMessage = "Maximum UI node count of $maxNodes exceeded",
                     failedNodeType = node::class.simpleName
                 )
@@ -94,7 +128,7 @@ object UiAstSanitizer {
             // Check for blank node IDs
             if (node.id.isBlank()) {
                 return ErrorBoundaryNode(
-                    id = "blank_id_$nodeCount",
+                    id = uniqueErrorId("blank_id_$nodeCount"),
                     errorMessage = "Node ID must not be blank",
                     failedNodeType = node::class.simpleName
                 )
@@ -103,7 +137,7 @@ object UiAstSanitizer {
             // Check for duplicate node.id collisions
             if (node.id in seenIds) {
                 return ErrorBoundaryNode(
-                    id = "${node.id}_collision_$nodeCount",
+                    id = uniqueErrorId("${node.id}_collision_$nodeCount"),
                     errorMessage = "Duplicate node ID collision detected: '${node.id}'",
                     failedNodeType = node::class.simpleName
                 )
@@ -231,6 +265,21 @@ object UiAstSanitizer {
                         failedNodeType = node::class.simpleName
                     )
                 }
+                if (menuItem.label.length > DEFAULT_MAX_TEXT_LENGTH) {
+                    return ErrorBoundaryNode(
+                        id = node.id,
+                        errorMessage = "contextMenu item on '${node.id}' exceeds maximum text length of $DEFAULT_MAX_TEXT_LENGTH",
+                        failedNodeType = node::class.simpleName
+                    )
+                }
+            }
+
+            if ((node.modifier.tooltip?.length ?: 0) > DEFAULT_MAX_TEXT_LENGTH) {
+                return ErrorBoundaryNode(
+                    id = node.id,
+                    errorMessage = "Tooltip on '${node.id}' exceeds maximum text length of $DEFAULT_MAX_TEXT_LENGTH",
+                    failedNodeType = node::class.simpleName
+                )
             }
 
             // Validate component-specific invariants
@@ -241,6 +290,68 @@ object UiAstSanitizer {
                         id = node.id,
                         errorMessage = "Invalid TextNode '${node.id}': maxLines=$maxLines must be > 0",
                         failedNodeType = "TextNode"
+                    )
+                }
+                if (node.text.length > DEFAULT_MAX_TEXT_LENGTH) {
+                    return ErrorBoundaryNode(
+                        id = node.id,
+                        errorMessage = "TextNode '${node.id}' exceeds maximum text length of $DEFAULT_MAX_TEXT_LENGTH",
+                        failedNodeType = "TextNode"
+                    )
+                }
+            }
+
+            if (node is TextInputNode && node.text.length > DEFAULT_MAX_TEXT_LENGTH) {
+                return ErrorBoundaryNode(
+                    id = node.id,
+                    errorMessage = "TextInputNode '${node.id}' exceeds maximum text length of $DEFAULT_MAX_TEXT_LENGTH",
+                    failedNodeType = "TextInputNode"
+                )
+            }
+
+            if (node is ButtonNode && node.label.length > DEFAULT_MAX_TEXT_LENGTH) {
+                return ErrorBoundaryNode(
+                    id = node.id,
+                    errorMessage = "ButtonNode '${node.id}' exceeds maximum text length of $DEFAULT_MAX_TEXT_LENGTH",
+                    failedNodeType = "ButtonNode"
+                )
+            }
+
+            if (node is BadgeNode && node.text.length > DEFAULT_MAX_TEXT_LENGTH) {
+                return ErrorBoundaryNode(
+                    id = node.id,
+                    errorMessage = "BadgeNode '${node.id}' exceeds maximum text length of $DEFAULT_MAX_TEXT_LENGTH",
+                    failedNodeType = "BadgeNode"
+                )
+            }
+
+            if (node is AlertBannerNode &&
+                (node.message.length > DEFAULT_MAX_TEXT_LENGTH || (node.title?.length ?: 0) > DEFAULT_MAX_TEXT_LENGTH)
+            ) {
+                return ErrorBoundaryNode(
+                    id = node.id,
+                    errorMessage = "AlertBannerNode '${node.id}' exceeds maximum text length of $DEFAULT_MAX_TEXT_LENGTH",
+                    failedNodeType = "AlertBannerNode"
+                )
+            }
+
+            if (node is EmptyStateNode &&
+                (node.title.length > DEFAULT_MAX_TEXT_LENGTH || (node.description?.length ?: 0) > DEFAULT_MAX_TEXT_LENGTH)
+            ) {
+                return ErrorBoundaryNode(
+                    id = node.id,
+                    errorMessage = "EmptyStateNode '${node.id}' exceeds maximum text length of $DEFAULT_MAX_TEXT_LENGTH",
+                    failedNodeType = "EmptyStateNode"
+                )
+            }
+
+            if (node is ImageNode) {
+                val assetError = validateAssetReference(node.asset)
+                if (assetError != null) {
+                    return ErrorBoundaryNode(
+                        id = node.id,
+                        errorMessage = "Invalid ImageNode '${node.id}' asset: $assetError",
+                        failedNodeType = "ImageNode"
                     )
                 }
             }
@@ -282,10 +393,21 @@ object UiAstSanitizer {
                         failedNodeType = "CodeBlockNode"
                     )
                 }
+                if (node.code.length > DEFAULT_MAX_TEXT_LENGTH) {
+                    return ErrorBoundaryNode(
+                        id = node.id,
+                        errorMessage = "CodeBlockNode '${node.id}' exceeds maximum text length of $DEFAULT_MAX_TEXT_LENGTH",
+                        failedNodeType = "CodeBlockNode"
+                    )
+                }
             }
 
             if (node is SliderNode) {
-                if (node.min.isNaN() || node.max.isNaN() || node.value.isNaN() || node.min >= node.max) {
+                if (node.min.isNaN() || node.min.isInfinite() ||
+                    node.max.isNaN() || node.max.isInfinite() ||
+                    node.value.isNaN() || node.value.isInfinite() ||
+                    node.min >= node.max
+                ) {
                     return ErrorBoundaryNode(
                         id = node.id,
                         errorMessage = "Malformed slider range: min=${node.min}, max=${node.max}, value=${node.value}",
@@ -338,6 +460,20 @@ object UiAstSanitizer {
                         failedNodeType = "TableNode"
                     )
                 }
+                if (node.columns.size > DEFAULT_MAX_TABLE_COLUMNS) {
+                    return ErrorBoundaryNode(
+                        id = node.id,
+                        errorMessage = "TableNode '${node.id}' exceeds maximum column count of $DEFAULT_MAX_TABLE_COLUMNS",
+                        failedNodeType = "TableNode"
+                    )
+                }
+                if (node.rows.size > DEFAULT_MAX_TABLE_ROWS) {
+                    return ErrorBoundaryNode(
+                        id = node.id,
+                        errorMessage = "TableNode '${node.id}' exceeds maximum row count of $DEFAULT_MAX_TABLE_ROWS",
+                        failedNodeType = "TableNode"
+                    )
+                }
                 val seenColumnKeys = mutableSetOf<String>()
                 for (column in node.columns) {
                     val invalidWidth = column.weight.isNaN() || column.weight.isInfinite() || column.weight <= 0f ||
@@ -349,8 +485,16 @@ object UiAstSanitizer {
                             failedNodeType = "TableNode"
                         )
                     }
+                    if (column.title.length > DEFAULT_MAX_TEXT_LENGTH) {
+                        return ErrorBoundaryNode(
+                            id = node.id,
+                            errorMessage = "TableNode '${node.id}' column title exceeds maximum text length of $DEFAULT_MAX_TEXT_LENGTH",
+                            failedNodeType = "TableNode"
+                        )
+                    }
                 }
                 val seenRowKeys = mutableSetOf<String>()
+                var totalCells = 0
                 for (row in node.rows) {
                     if (row.key.isBlank() || !seenRowKeys.add(row.key)) {
                         return ErrorBoundaryNode(
@@ -359,16 +503,47 @@ object UiAstSanitizer {
                             failedNodeType = "TableNode"
                         )
                     }
+                    totalCells += row.cells.size
+                    if (totalCells > DEFAULT_MAX_TABLE_CELLS) {
+                        return ErrorBoundaryNode(
+                            id = node.id,
+                            errorMessage = "TableNode '${node.id}' exceeds maximum cell count of $DEFAULT_MAX_TABLE_CELLS",
+                            failedNodeType = "TableNode"
+                        )
+                    }
+                    for (cellValue in row.cells.values) {
+                        if (cellValue.length > DEFAULT_MAX_TEXT_LENGTH) {
+                            return ErrorBoundaryNode(
+                                id = node.id,
+                                errorMessage = "TableNode '${node.id}' cell exceeds maximum text length of $DEFAULT_MAX_TEXT_LENGTH",
+                                failedNodeType = "TableNode"
+                            )
+                        }
+                    }
                 }
             }
 
             if (node is KeyValueListNode) {
+                if (node.entries.size > DEFAULT_MAX_COLLECTION_ITEMS) {
+                    return ErrorBoundaryNode(
+                        id = node.id,
+                        errorMessage = "KeyValueListNode '${node.id}' exceeds maximum entry count of $DEFAULT_MAX_COLLECTION_ITEMS",
+                        failedNodeType = "KeyValueListNode"
+                    )
+                }
                 val seenEntryKeys = mutableSetOf<String>()
                 for (entry in node.entries) {
                     if (entry.key.isBlank() || entry.label.isBlank() || !seenEntryKeys.add(entry.key)) {
                         return ErrorBoundaryNode(
                             id = node.id,
                             errorMessage = "Invalid KeyValueListNode entry '${entry.key}' in '${node.id}': keys and labels must be non-blank and unique",
+                            failedNodeType = "KeyValueListNode"
+                        )
+                    }
+                    if (entry.label.length > DEFAULT_MAX_TEXT_LENGTH || entry.value.length > DEFAULT_MAX_TEXT_LENGTH) {
+                        return ErrorBoundaryNode(
+                            id = node.id,
+                            errorMessage = "KeyValueListNode '${node.id}' entry exceeds maximum text length of $DEFAULT_MAX_TEXT_LENGTH",
                             failedNodeType = "KeyValueListNode"
                         )
                     }
@@ -381,6 +556,13 @@ object UiAstSanitizer {
                     return ErrorBoundaryNode(
                         id = node.id,
                         errorMessage = "Invalid MarkdownTextNode '${node.id}': maxLines=$maxLines must be > 0",
+                        failedNodeType = "MarkdownTextNode"
+                    )
+                }
+                if (node.markdown.length > DEFAULT_MAX_TEXT_LENGTH) {
+                    return ErrorBoundaryNode(
+                        id = node.id,
+                        errorMessage = "MarkdownTextNode '${node.id}' exceeds maximum text length of $DEFAULT_MAX_TEXT_LENGTH",
                         failedNodeType = "MarkdownTextNode"
                     )
                 }
@@ -422,22 +604,16 @@ object UiAstSanitizer {
                         failedNodeType = "TreeViewNode"
                     )
                 }
-                val seenKeys = mutableSetOf<String>()
-                fun validateTreeItems(items: List<TreeNodeItem>): String? {
-                    for (item in items) {
-                        if (item.key.isBlank() || item.label.isBlank() || !seenKeys.add(item.key)) {
-                            return item.key
-                        }
-                        val invalidChild = validateTreeItems(item.children)
-                        if (invalidChild != null) return invalidChild
-                    }
-                    return null
-                }
-                val badKey = validateTreeItems(node.items)
-                if (badKey != null) {
+                val treeValidationError = validateTreeItems(
+                    rootItems = node.items,
+                    nodeId = node.id,
+                    maxTreeDepth = minOf(maxDepth, DEFAULT_MAX_TREE_DEPTH),
+                    maxTreeItems = DEFAULT_MAX_TREE_ITEMS
+                )
+                if (treeValidationError != null) {
                     return ErrorBoundaryNode(
                         id = node.id,
-                        errorMessage = "Invalid or duplicate TreeNodeItem key '$badKey' in TreeViewNode '${node.id}'",
+                        errorMessage = treeValidationError,
                         failedNodeType = "TreeViewNode"
                     )
                 }
@@ -552,11 +728,64 @@ object UiAstSanitizer {
                 }
             }
 
-            if (node is SideSheetNode && node.title.isBlank()) {
+            if (node is SideSheetNode) {
+                if (node.title.isBlank()) {
+                    return ErrorBoundaryNode(
+                        id = node.id,
+                        errorMessage = "Invalid SideSheetNode '${node.id}': title must not be blank",
+                        failedNodeType = "SideSheetNode"
+                    )
+                }
+                if (node.title.length > DEFAULT_MAX_TEXT_LENGTH) {
+                    return ErrorBoundaryNode(
+                        id = node.id,
+                        errorMessage = "SideSheetNode '${node.id}' exceeds maximum text length of $DEFAULT_MAX_TEXT_LENGTH",
+                        failedNodeType = "SideSheetNode"
+                    )
+                }
+            }
+
+            if (node is CardNode && (node.title?.length ?: 0) > DEFAULT_MAX_TEXT_LENGTH) {
                 return ErrorBoundaryNode(
                     id = node.id,
-                    errorMessage = "Invalid SideSheetNode '${node.id}': title must not be blank",
-                    failedNodeType = "SideSheetNode"
+                    errorMessage = "CardNode '${node.id}' exceeds maximum text length of $DEFAULT_MAX_TEXT_LENGTH",
+                    failedNodeType = "CardNode"
+                )
+            }
+
+            if (node is DialogNode && node.title.length > DEFAULT_MAX_TEXT_LENGTH) {
+                return ErrorBoundaryNode(
+                    id = node.id,
+                    errorMessage = "DialogNode '${node.id}' exceeds maximum text length of $DEFAULT_MAX_TEXT_LENGTH",
+                    failedNodeType = "DialogNode"
+                )
+            }
+
+            if (node is FloatingPanelNode && (node.title?.length ?: 0) > DEFAULT_MAX_TEXT_LENGTH) {
+                return ErrorBoundaryNode(
+                    id = node.id,
+                    errorMessage = "FloatingPanelNode '${node.id}' exceeds maximum text length of $DEFAULT_MAX_TEXT_LENGTH",
+                    failedNodeType = "FloatingPanelNode"
+                )
+            }
+
+            if (node is AccordionNode &&
+                (node.title.length > DEFAULT_MAX_TEXT_LENGTH || (node.subtitle?.length ?: 0) > DEFAULT_MAX_TEXT_LENGTH)
+            ) {
+                return ErrorBoundaryNode(
+                    id = node.id,
+                    errorMessage = "AccordionNode '${node.id}' exceeds maximum text length of $DEFAULT_MAX_TEXT_LENGTH",
+                    failedNodeType = "AccordionNode"
+                )
+            }
+
+            if (node is ListItemNode &&
+                (node.title.length > DEFAULT_MAX_TEXT_LENGTH || (node.subtitle?.length ?: 0) > DEFAULT_MAX_TEXT_LENGTH)
+            ) {
+                return ErrorBoundaryNode(
+                    id = node.id,
+                    errorMessage = "ListItemNode '${node.id}' exceeds maximum text length of $DEFAULT_MAX_TEXT_LENGTH",
+                    failedNodeType = "ListItemNode"
                 )
             }
 
@@ -595,7 +824,17 @@ object UiAstSanitizer {
                 }
                 is BreadcrumbsNode -> node.copy(maxVisibleItems = node.maxVisibleItems.coerceAtLeast(2))
                 is TabsNode -> node.copy(content = sanitizeNode(node.content, depth + 1))
-                is ListItemNode -> node.copy(trailingContent = node.trailingContent.map { sanitizeNode(it, depth + 1) })
+                is ListItemNode -> {
+                    val assetError = node.leadingAsset?.let { validateAssetReference(it) }
+                    if (assetError != null) {
+                        return ErrorBoundaryNode(
+                            id = node.id,
+                            errorMessage = "Invalid ListItemNode '${node.id}' leadingAsset: $assetError",
+                            failedNodeType = "ListItemNode"
+                        )
+                    }
+                    node.copy(trailingContent = node.trailingContent.map { sanitizeNode(it, depth + 1) })
+                }
                 is DialogNode -> node.copy(children = node.children.map { sanitizeNode(it, depth + 1) })
                 is SideSheetNode -> node.copy(children = node.children.map { sanitizeNode(it, depth + 1) })
                 is DatePickerNode -> node.copy(
@@ -608,6 +847,22 @@ object UiAstSanitizer {
                     minute = node.minute.coerceIn(0, 59)
                 )
                 is ImageCompareNode -> {
+                    val beforeError = validateAssetReference(node.beforeAsset)
+                    if (beforeError != null) {
+                        return ErrorBoundaryNode(
+                            id = node.id,
+                            errorMessage = "Invalid ImageCompareNode '${node.id}' beforeAsset: $beforeError",
+                            failedNodeType = "ImageCompareNode"
+                        )
+                    }
+                    val afterError = validateAssetReference(node.afterAsset)
+                    if (afterError != null) {
+                        return ErrorBoundaryNode(
+                            id = node.id,
+                            errorMessage = "Invalid ImageCompareNode '${node.id}' afterAsset: $afterError",
+                            failedNodeType = "ImageCompareNode"
+                        )
+                    }
                     val safeSplit = if (node.splitPosition.isNaN() || node.splitPosition.isInfinite()) {
                         0.5f
                     } else {
@@ -615,7 +870,17 @@ object UiAstSanitizer {
                     }
                     node.copy(splitPosition = safeSplit)
                 }
-                is MediaPlayerNode -> node
+                is MediaPlayerNode -> {
+                    val assetError = validateAssetReference(node.asset)
+                    if (assetError != null) {
+                        return ErrorBoundaryNode(
+                            id = node.id,
+                            errorMessage = "Invalid MediaPlayerNode '${node.id}' asset: $assetError",
+                            failedNodeType = "MediaPlayerNode"
+                        )
+                    }
+                    node
+                }
                 is SplitPaneNode -> {
                     val safeFraction = if (node.splitFraction.isNaN() || node.splitFraction.isInfinite()) {
                         0.35f
@@ -634,8 +899,8 @@ object UiAstSanitizer {
                     rightSidebar = node.rightSidebar?.let { sanitizeNode(it, depth + 1) },
                     topBar = node.topBar?.let { sanitizeNode(it, depth + 1) },
                     bottomBar = node.bottomBar?.let { sanitizeNode(it, depth + 1) },
-                    floatingPanels = node.floatingPanels.map {
-                        sanitizeNode(it, depth + 1) as? FloatingPanelNode ?: it
+                    floatingPanels = node.floatingPanels.mapNotNull {
+                        sanitizeNode(it, depth + 1) as? FloatingPanelNode
                     }
                 )
                 is FloatingPanelNode -> node.copy(children = node.children.map { sanitizeNode(it, depth + 1) })
@@ -655,8 +920,24 @@ object UiAstSanitizer {
                 }
                 is AccordionNode -> node.copy(children = node.children.map { sanitizeNode(it, depth + 1) })
                 is BoardNode -> {
+                    val bgError = node.backgroundAsset?.let { validateAssetReference(it) }
+                    if (bgError != null) {
+                        return ErrorBoundaryNode(
+                            id = node.id,
+                            errorMessage = "Invalid BoardNode '${node.id}' backgroundAsset: $bgError",
+                            failedNodeType = "BoardNode"
+                        )
+                    }
+                    if (node.layers.size > DEFAULT_MAX_BOARD_LAYERS) {
+                        return ErrorBoundaryNode(
+                            id = node.id,
+                            errorMessage = "BoardNode '${node.id}' exceeds maximum layer count of $DEFAULT_MAX_BOARD_LAYERS",
+                            failedNodeType = "BoardNode"
+                        )
+                    }
                     val seenLayerIds = mutableSetOf<String>()
                     val sanitizedLayers = mutableListOf<BoardLayer>()
+                    var totalPathPoints = 0
                     for (layer in node.layers) {
                         if (layer.id.isBlank() || !seenLayerIds.add(layer.id)) {
                             return ErrorBoundaryNode(
@@ -666,20 +947,57 @@ object UiAstSanitizer {
                             )
                         }
                         val sanitizedLayer = when (layer) {
-                            is BoardLayer.PathLayer -> layer.copy(
-                                path = layer.path.copy(
-                                    points = layer.path.points.map { it.coercedInBounds() }
+                            is BoardLayer.PathLayer -> {
+                                val pointCount = layer.path.points.size
+                                if (pointCount > DEFAULT_MAX_BOARD_PATH_POINTS) {
+                                    return ErrorBoundaryNode(
+                                        id = node.id,
+                                        errorMessage = "BoardNode '${node.id}' path layer '${layer.id}' exceeds maximum point count of $DEFAULT_MAX_BOARD_PATH_POINTS",
+                                        failedNodeType = "BoardNode"
+                                    )
+                                }
+                                totalPathPoints += pointCount
+                                if (totalPathPoints > DEFAULT_MAX_BOARD_TOTAL_PATH_POINTS) {
+                                    return ErrorBoundaryNode(
+                                        id = node.id,
+                                        errorMessage = "BoardNode '${node.id}' exceeds maximum total path point count of $DEFAULT_MAX_BOARD_TOTAL_PATH_POINTS",
+                                        failedNodeType = "BoardNode"
+                                    )
+                                }
+                                layer.copy(
+                                    path = layer.path.copy(
+                                        points = layer.path.points.map { it.coercedInBounds() }
+                                    )
                                 )
-                            )
-                            is BoardLayer.TextLayer -> layer.copy(
-                                position = layer.position.coercedInBounds(),
-                                size = layer.size?.coercedInBounds()
-                            )
-                            is BoardLayer.ImageLayer -> layer.copy(
-                                position = layer.position.coercedInBounds(),
-                                size = layer.size.coercedInBounds(),
-                                opacity = layer.opacity.coerceIn(0f, 1f)
-                            )
+                            }
+                            is BoardLayer.TextLayer -> {
+                                if (layer.text.length > DEFAULT_MAX_TEXT_LENGTH) {
+                                    return ErrorBoundaryNode(
+                                        id = node.id,
+                                        errorMessage = "BoardNode '${node.id}' text layer '${layer.id}' exceeds maximum text length of $DEFAULT_MAX_TEXT_LENGTH",
+                                        failedNodeType = "BoardNode"
+                                    )
+                                }
+                                layer.copy(
+                                    position = layer.position.coercedInBounds(),
+                                    size = layer.size?.coercedInBounds()
+                                )
+                            }
+                            is BoardLayer.ImageLayer -> {
+                                val layerAssetError = validateAssetReference(layer.asset)
+                                if (layerAssetError != null) {
+                                    return ErrorBoundaryNode(
+                                        id = node.id,
+                                        errorMessage = "Invalid BoardNode '${node.id}' image layer '${layer.id}' asset: $layerAssetError",
+                                        failedNodeType = "BoardNode"
+                                    )
+                                }
+                                layer.copy(
+                                    position = layer.position.coercedInBounds(),
+                                    size = layer.size.coercedInBounds(),
+                                    opacity = sanitizeUnitFraction(layer.opacity) ?: 1f
+                                )
+                            }
                             is BoardLayer.ShapeLayer -> layer.copy(
                                 position = layer.position.coercedInBounds(),
                                 size = layer.size.coercedInBounds()
@@ -697,13 +1015,15 @@ object UiAstSanitizer {
                     val safeMaxScale = if (vp.maxScale.isNaN() || vp.maxScale.isInfinite()) 4.0f else vp.maxScale.coerceIn(safeMinScale, 4.0f)
                     val safeInitialScale = if (vp.initialScale.isNaN() || vp.initialScale.isInfinite()) 1.0f else vp.initialScale.coerceIn(safeMinScale, safeMaxScale)
                     val safeGridStep = if (vp.gridStep.isNaN() || vp.gridStep.isInfinite()) 0.025f else vp.gridStep.coerceIn(0.01f, 0.25f)
+                    val safeAspectRatio = vp.artboardAspectRatio?.takeIf { !it.isNaN() && !it.isInfinite() && it > 0f }
                     node.copy(
                         layers = sanitizedLayers,
                         viewportConfig = vp.copy(
                             minScale = safeMinScale,
                             maxScale = safeMaxScale,
                             initialScale = safeInitialScale,
-                            gridStep = safeGridStep
+                            gridStep = safeGridStep,
+                            artboardAspectRatio = safeAspectRatio
                         )
                     )
                 }
@@ -715,6 +1035,150 @@ object UiAstSanitizer {
         return tree.copy(root = sanitizedRoot)
     }
 
+    /**
+     * Iteratively validates [TreeNodeItem] hierarchies with explicit depth and total item caps
+     * so deeply nested trees cannot trigger a [StackOverflowError] or memory exhaustion.
+     */
+    private fun validateTreeItems(
+        rootItems: List<TreeNodeItem>,
+        nodeId: String,
+        maxTreeDepth: Int,
+        maxTreeItems: Int
+    ): String? {
+        val seenKeys = mutableSetOf<String>()
+        var itemCount = 0
+        val stack = ArrayDeque<Pair<TreeNodeItem, Int>>()
+        for (i in rootItems.indices.reversed()) {
+            stack.addLast(rootItems[i] to 1)
+        }
+        while (stack.isNotEmpty()) {
+            val (item, depth) = stack.removeLast()
+            if (depth > maxTreeDepth) {
+                return "TreeViewNode '$nodeId' exceeds maximum nesting depth of $maxTreeDepth"
+            }
+            itemCount++
+            if (itemCount > maxTreeItems) {
+                return "TreeViewNode '$nodeId' exceeds maximum item count of $maxTreeItems"
+            }
+            if (item.key.isBlank() || item.label.isBlank() || !seenKeys.add(item.key)) {
+                return "Invalid or duplicate TreeNodeItem key '${item.key}' in TreeViewNode '$nodeId'"
+            }
+            if (item.label.length > DEFAULT_MAX_TEXT_LENGTH) {
+                return "TreeNodeItem '${item.key}' in TreeViewNode '$nodeId' exceeds maximum text length of $DEFAULT_MAX_TEXT_LENGTH"
+            }
+            val children = item.children
+            for (i in children.indices.reversed()) {
+                stack.addLast(children[i] to (depth + 1))
+            }
+        }
+        return null
+    }
+
+    /**
+     * Validates an [AssetReference] for safe URI schemes, absence of control characters,
+     * and bounded lengths. Allows `https`, `http`, local `file:///` / `file://localhost/` / `file:/`,
+     * bounded `data:` URIs, and explicit local absolute filesystem paths (gated downstream by `HostFileSystem`).
+     */
+    internal fun validateAssetReference(asset: AssetReference): String? {
+        return when (asset) {
+            is AssetReference.Relative -> {
+                val path = asset.path
+                if (path.isBlank() || path.length > DEFAULT_MAX_URI_LENGTH || hasControlChars(path)) {
+                    "Relative asset path is invalid or exceeds length limit"
+                } else {
+                    null
+                }
+            }
+            is AssetReference.Cached -> {
+                val id = asset.assetId
+                if (id.isBlank() || id.length > DEFAULT_MAX_URI_LENGTH || hasControlChars(id)) {
+                    "Cached asset ID is invalid or exceeds length limit"
+                } else {
+                    null
+                }
+            }
+            is AssetReference.Uri -> validateAssetUriString(asset.uriString)
+        }
+    }
+
+    private fun validateAssetUriString(rawUri: String): String? {
+        val uri = rawUri.trim()
+        if (uri.isEmpty()) return "Asset URI must not be blank"
+        if (hasControlChars(uri)) return "Asset URI contains illegal control characters"
+
+        // Local Windows absolute path (e.g. C:\path\file.png) or POSIX absolute path (not UNC //host)
+        if (WINDOWS_ABSOLUTE_PATH_REGEX.matches(uri) || (uri.startsWith("/") && !uri.startsWith("//"))) {
+            return if (uri.length > DEFAULT_MAX_URI_LENGTH) {
+                "Asset path exceeds maximum length of $DEFAULT_MAX_URI_LENGTH"
+            } else {
+                null
+            }
+        }
+
+        val schemeMatch = URI_SCHEME_REGEX.matchEntire(uri)
+            ?: return "Asset URI must use an allowed scheme (https, http, file, data) or an absolute local path"
+
+        val scheme = schemeMatch.groupValues[1].lowercase()
+        val remainder = schemeMatch.groupValues[2]
+
+        return when (scheme) {
+            "https", "http" -> {
+                if (uri.length > DEFAULT_MAX_URI_LENGTH) {
+                    "HTTP(S) asset URI exceeds maximum length of $DEFAULT_MAX_URI_LENGTH"
+                } else if (uri.any { it.isWhitespace() }) {
+                    "HTTP(S) asset URI must not contain whitespace"
+                } else if (!remainder.startsWith("//")) {
+                    "HTTP(S) asset URI must include '//' authority"
+                } else {
+                    val authority = remainder.substring(2).substringBefore('/').substringBefore('?').substringBefore('#')
+                    val hostPart = authority.substringAfter('@').substringBefore(':')
+                    if (hostPart.isBlank()) "HTTP(S) asset URI is missing host" else null
+                }
+            }
+            "file" -> {
+                if (uri.length > DEFAULT_MAX_URI_LENGTH) {
+                    "File asset URI exceeds maximum length of $DEFAULT_MAX_URI_LENGTH"
+                } else {
+                    val localPath = when {
+                        remainder.startsWith("///") -> remainder.substring(3)
+                        remainder.startsWith("//localhost/", ignoreCase = true) ->
+                            remainder.substring("//localhost/".length)
+                        remainder.startsWith("/") && !remainder.startsWith("//") -> remainder.substring(1)
+                        else -> null
+                    }
+                    val lowerLocal = localPath?.lowercase()
+                    val isUncOrRemote = lowerLocal == null ||
+                        lowerLocal.isEmpty() ||
+                        lowerLocal.startsWith("/") ||
+                        lowerLocal.startsWith("\\") ||
+                        lowerLocal.startsWith("%2f") ||
+                        lowerLocal.startsWith("%5c") ||
+                        lowerLocal.contains("\\\\") ||
+                        lowerLocal.contains("%5c%5c")
+                    if (isUncOrRemote) {
+                        "Remote or UNC file:// asset URIs are not permitted"
+                    } else {
+                        null
+                    }
+                }
+            }
+            "data" -> {
+                if (uri.length > DEFAULT_MAX_DATA_URI_LENGTH) {
+                    "Inline data: asset URI exceeds maximum length of $DEFAULT_MAX_DATA_URI_LENGTH"
+                } else if (',' !in remainder) {
+                    "Malformed data: asset URI (missing comma payload separator)"
+                } else {
+                    null
+                }
+            }
+            else -> "Unsupported or unsafe asset URI scheme '$scheme'"
+        }
+    }
+
+    private fun hasControlChars(value: String): Boolean {
+        return value.any { it.code < 0x20 || it.code == 0x7F }
+    }
+
     private fun sanitizeUnitFraction(value: Float?): Float? {
         if (value == null) return null
         return if (value.isNaN() || value.isInfinite()) null else value.coerceIn(0f, 1f)
@@ -723,8 +1187,7 @@ object UiAstSanitizer {
     private fun sanitizeIsoDateOrNull(value: String?): String? {
         if (value.isNullOrBlank()) return null
         val trimmed = value.trim()
-        val isoRegex = Regex("^\\d{4}-\\d{2}-\\d{2}$")
-        if (!isoRegex.matches(trimmed)) return null
+        if (!ISO_DATE_REGEX.matches(trimmed)) return null
         val month = trimmed.substring(5, 7).toIntOrNull() ?: return null
         val day = trimmed.substring(8, 10).toIntOrNull() ?: return null
         return if (month in 1..12 && day in 1..31) trimmed else null

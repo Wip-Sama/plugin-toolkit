@@ -11,6 +11,12 @@ import kotlin.test.assertTrue
 class SplashScreenTest {
 
     @Test
+    fun testLoadSplashLogoFromClasspath() {
+        val logo = loadSplashLogo()
+        assertNotNull(logo, "Splash logo should load from classpath resource $SPLASH_LOGO_CLASSPATH_RESOURCE")
+    }
+
+    @Test
     fun testSplashWindowLifecycle() {
         if (GraphicsEnvironment.isHeadless()) {
             println("Skipping testSplashWindowLifecycle in headless environment")
@@ -30,7 +36,11 @@ class SplashScreenTest {
         instance.updateText("Initializing test modules...")
         instance.updateText("Loading components...")
 
-        // Dispose should cleanly stop the animation timer and dispose the underlying window
+        // Dispose should cleanly stop and join the render thread and dispose the underlying window
+        instance.dispose()
+        assertFalse(instance.isRenderThreadAlive(), "SplashRenderThread should terminate before dispose returns")
+
+        // Calling dispose twice must be safely idempotent
         instance.dispose()
 
         // Allow EDT events to drain
@@ -57,6 +67,7 @@ class SplashScreenTest {
 
         instance.updateText("Ready")
         instance.dispose()
+        assertFalse(instance.isRenderThreadAlive(), "SplashRenderThread should stop cleanly on dispose")
 
         SwingUtilities.invokeAndWait {
             assertFalse(instance.window.isVisible, "Splash window should not be visible after dispose")

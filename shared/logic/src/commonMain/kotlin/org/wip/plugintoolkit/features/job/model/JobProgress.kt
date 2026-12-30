@@ -54,5 +54,8 @@ data class JobProgress(
     val secondaryUnit: String? = null,
     val secondaryDisplayMode: ProgressDisplayMode = ProgressDisplayMode.PERCENTAGE,
     val capabilitiesProgress: Map<String, Float> = emptyMap(),
-    val capabilitiesDetailedProgress: Map<String, CapabilityProgressItem> = emptyMap()
+    val capabilitiesDetailedProgress: Map<String, CapabilityProgressItem> = emptyMap(),
+    val estimatedRemainingMs: Long? = null,
+    val estimatedTotalMs: Long? = null,
+    val estimateConfidence: EstimateConfidence? = null
 )

@@ -45,7 +45,7 @@ class SystemNodesRegistryTest {
         val targetTypePort = inputs.find { it.id == "target_type" }
         assertNotNull(targetTypePort, "Convert node should have target_type input")
         assertTrue(targetTypePort.dataType is DataType.Enum)
-        val enumType = targetTypePort.dataType as DataType.Enum
+        val enumType = targetTypePort.dataType
         assertTrue(enumType.options.contains("STRING"))
         assertTrue(enumType.options.contains("INT"))
         assertTrue(enumType.options.contains("DOUBLE"))

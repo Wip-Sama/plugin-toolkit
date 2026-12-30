@@ -53,7 +53,9 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.onPointerEvent
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
 import org.wip.plugintoolkit.api.Capability
@@ -399,16 +401,28 @@ private fun PluginCapabilitiesSidebarPane(
     val plugin = loadedPlugins.find { it.getManifest().getOrNull()?.plugin?.id == pluginId } ?: return
     val manifest = plugin.getManifest().getOrThrow()
     val pluginManager: PluginManager = koinInject()
-    val settingsStore = pluginManager.loadPluginSettings(pluginId)
-    val settings = settingsStore.settings + settingsStore.globalParams
+    val pluginSettingsState by pluginManager.pluginSettingsState.collectAsState()
+    LaunchedEffect(pluginId) {
+        if (pluginId !in pluginManager.pluginSettingsState.value) {
+            withContext(Dispatchers.IO) {
+                pluginManager.loadPluginSettings(pluginId)
+            }
+        }
+    }
+    val settingsStore = pluginSettingsState[pluginId]
+    val settings = remember(settingsStore) {
+        if (settingsStore != null) settingsStore.settings + settingsStore.globalParams else emptyMap()
+    }
     val pluginLocksState by pluginManager.pluginLocksState.collectAsState()
-    val locks = pluginLocksState[pluginId] ?: pluginLocksState.values.fold(emptyMap<String, Boolean>()) { acc, map -> acc + map }
+    val locks = remember(pluginId, pluginLocksState) {
+        pluginLocksState[pluginId] ?: pluginLocksState.values.fold(emptyMap<String, Boolean>()) { acc, map -> acc + map }
+    }
 
     val filteredCapabilities = if (isInteractiveOnly) {
         val interactiveCaps = manifest.capabilities.filter { capability ->
             (capability.isInteractive || capability.context == CapabilityContext.INTERACTIVE_ONLY) &&
                 (capability.name.contains(capabilitySearchQuery, ignoreCase = true) ||
-                    (capability.description != null && capability.description.contains(capabilitySearchQuery, ignoreCase = true)))
+                    capability.description.contains(capabilitySearchQuery, ignoreCase = true))
         }
         if (interactiveCaps.isEmpty() && plugin.getInteractiveProcessor() != null) {
             listOf(
@@ -429,7 +443,7 @@ private fun PluginCapabilitiesSidebarPane(
                 !capability.isInteractive &&
                 capability.context != CapabilityContext.INTERACTIVE_ONLY &&
                 (capability.name.contains(capabilitySearchQuery, ignoreCase = true) ||
-                    (capability.description != null && capability.description.contains(capabilitySearchQuery, ignoreCase = true)))
+                    capability.description.contains(capabilitySearchQuery, ignoreCase = true))
         }
     }
 
@@ -440,7 +454,7 @@ private fun PluginCapabilitiesSidebarPane(
             id = capability,
             icon = if (isLocked) Icons.Default.Lock else Icons.Default.Bolt,
             title = capability.name.localized,
-            description = capability.description?.localized
+            description = capability.description.localized
         )
     }
 
@@ -554,12 +568,9 @@ private fun PluginCapabilitiesSidebarPane(
                         val isLocked = lockStatus is CapabilityLockStatus.Locked
 
                         if (isLocked) {
-                            val targetSettingKey = when (lockStatus) {
-                                is CapabilityLockStatus.Locked -> lockStatus.missingLocks.firstOrNull()
-                                    ?: lockStatus.missingSettings.firstOrNull()
-                                    ?: ""
-                                else -> cap.requiredLocks.firstOrNull() ?: cap.requiresSettings.firstOrNull() ?: ""
-                            }
+                            val targetSettingKey = lockStatus.missingLocks.firstOrNull()
+                                ?: lockStatus.missingSettings.firstOrNull()
+                                ?: ""
                             if (onNavigateToPluginSetting != null) {
                                 onNavigateToPluginSetting(manifest.plugin.id, targetSettingKey)
                             } else {

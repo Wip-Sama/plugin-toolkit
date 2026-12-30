@@ -92,6 +92,9 @@ class PluginPluginInstallationTest {
 
     @Test
     fun testRemoteInstallationAndUpdating() = runTest {
+        mockkObject(PluginSecurity)
+        every { PluginSecurity.verify(any(), eq("test-key")) } returns true
+
         var remoteVersion = "1.0.0"
         var remoteJarName = "test.jar"
 
@@ -103,6 +106,7 @@ class PluginPluginInstallationTest {
                         content = """
                             {
                                 "name": "Test Repo",
+                                "signPublicKey": "test-key",
                                 "plugins": [
                                     {
                                         "name": "Test Plugin",
@@ -191,6 +195,7 @@ class PluginPluginInstallationTest {
         assertTrue(updateResult.isSuccess)
         assertEquals("1.1.0", registry.getPlugin("org.test.plugin")?.version)
         assertTrue(fileSystem.exists("target/org.test.plugin/test_v2.jar"))
+        unmockkObject(PluginSecurity)
     }
 
     @Test

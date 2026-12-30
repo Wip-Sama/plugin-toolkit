@@ -121,12 +121,19 @@ fun RemotePluginInstallDialog(
                 Spacer(modifier = Modifier.height(ToolkitTheme.spacing.medium))
 
                 // List
+                val distinctFilteredPlugins = remember(filteredPlugins) {
+                    filteredPlugins.distinctBy { it.pkg }
+                }
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(ToolkitTheme.spacing.medium),
                     verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.small)
                 ) {
-                    items(filteredPlugins) { plugin ->
+                    items(
+                        items = distinctFilteredPlugins,
+                        key = { it.pkg },
+                        contentType = { "remote_plugin" }
+                    ) { plugin ->
                         val isInstalled = installedPackageNames.contains(plugin.pkg)
                         val progress = activeJobs[plugin.pkg]
 
@@ -209,8 +216,8 @@ fun RemotePluginCard(
                                 Text(
                                     stringResource(Res.string.plugin_status_installed),
                                     modifier = Modifier.padding(
-                                        horizontal = ToolkitTheme.spacing.badgeHorizontal,
-                                        vertical = ToolkitTheme.spacing.badgeVertical
+                                        horizontal = ToolkitTheme.spacing.xs,
+                                        vertical = ToolkitTheme.spacing.xxs
                                     ),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer
@@ -254,7 +261,7 @@ fun RemotePluginCard(
                             onClick = onInstall,
                             enabled = isCompatible,
                             contentPadding = PaddingValues(
-                                horizontal = ToolkitTheme.spacing.mediumSmall,
+                                horizontal = ToolkitTheme.spacing.sm,
                                 vertical = ToolkitTheme.spacing.small
                             )
                         ) {
@@ -311,7 +318,7 @@ fun RemotePluginCard(
 
 @Composable
 fun InfoRow(label: String, value: String) {
-    Row(modifier = Modifier.padding(vertical = ToolkitTheme.spacing.badgeVertical)) {
+    Row(modifier = Modifier.padding(vertical = ToolkitTheme.spacing.xxs)) {
         Text(
             "$label: ",
             style = MaterialTheme.typography.labelSmall,

@@ -97,6 +97,7 @@ import androidx.compose.ui.text.font.FontWeight
 import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
+import org.koin.compose.viewmodel.koinViewModel
 import org.wip.plugintoolkit.api.PluginAction
 import org.wip.plugintoolkit.core.theme.ToolkitTheme
 import org.wip.plugintoolkit.core.utils.VersionUtils
@@ -179,7 +180,7 @@ import plugintoolkit.composeapp.generated.resources.plugin_switch_repo_action
 )
 @Composable
 fun PluginManagerView(
-    viewModel: PluginManagerViewModel = koinInject(),
+    viewModel: PluginManagerViewModel = koinViewModel(),
     initialPluginId: String? = null,
     initialScrollToSetting: String? = null,
     onOpenPlugin: (String) -> Unit,
@@ -191,6 +192,8 @@ fun PluginManagerView(
     val settingsPkg by viewModel.settingsPkg.collectAsState()
     val activities by viewModel.pluginActivities.collectAsState()
     val activeInstallationJobs by viewModel.activePluginInstallationJobs.collectAsState()
+    val availableUpdates by viewModel.availableUpdates.collectAsState()
+    val pluginActions by viewModel.pluginActions.collectAsState()
     val alternateRepoUpdates by viewModel.alternateRepoUpdates.collectAsState()
     val lockedPlugins by viewModel.lockedPlugins.collectAsState()
 
@@ -459,13 +462,13 @@ fun PluginManagerView(
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.medium)
                             ) {
-                                items(filteredPlugins, key = { it.pkg }) { plugin ->
-                                    val hasUpdate = remember(plugin.pkg, plugin.version) {
-                                        viewModel.getUpdate(plugin.pkg) != null
-                                    }
-                                    val customActions = remember(plugin.pkg, plugin.version) {
-                                        viewModel.getActions(plugin.pkg)
-                                    }
+                                items(
+                                    items = filteredPlugins,
+                                    key = { it.pkg },
+                                    contentType = { "plugin_card" }
+                                ) { plugin ->
+                                    val hasUpdate = availableUpdates.containsKey(plugin.pkg)
+                                    val customActions = pluginActions[plugin.pkg].orEmpty()
                                     val activity = activities[plugin.pkg]
                                     val alternateUpdate = alternateRepoUpdates[plugin.pkg]
                                     PluginCard(

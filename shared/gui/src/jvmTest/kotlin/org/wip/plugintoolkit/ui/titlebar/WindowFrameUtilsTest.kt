@@ -2,6 +2,8 @@ package org.wip.plugintoolkit.ui.titlebar
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class WindowFrameUtilsTest {
     @Test
@@ -48,6 +50,25 @@ class WindowFrameUtilsTest {
                 colorPrevalence = 1,
                 accentColorAbgr = null,
                 colorizationArgb = null
+            )
+        )
+    }
+
+    @Test
+    fun accentCacheRefreshHonorsTtlWindow() {
+        assertTrue(WindowFrameUtils.shouldRefreshAccentCache(cached = null, nowMs = 1_000L))
+
+        val fresh = WindowFrameUtils.CachedAccentColor(colorRef = 0x001E42D9, timestampMs = 1_000L)
+        assertFalse(
+            WindowFrameUtils.shouldRefreshAccentCache(
+                cached = fresh,
+                nowMs = 1_000L + WindowFrameUtils.ACCENT_CACHE_TTL_MS - 1L
+            )
+        )
+        assertTrue(
+            WindowFrameUtils.shouldRefreshAccentCache(
+                cached = fresh,
+                nowMs = 1_000L + WindowFrameUtils.ACCENT_CACHE_TTL_MS
             )
         )
     }

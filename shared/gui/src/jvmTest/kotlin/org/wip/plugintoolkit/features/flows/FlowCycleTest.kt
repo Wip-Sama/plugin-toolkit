@@ -5,6 +5,8 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
@@ -12,46 +14,122 @@ import kotlinx.io.buffered
 import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
 import kotlinx.io.writeString
+import kotlinx.serialization.json.Json
+import org.wip.plugintoolkit.core.SystemConfig
 import org.wip.plugintoolkit.features.flows.logic.FlowRepository
+import org.wip.plugintoolkit.features.flows.model.Connection
 import org.wip.plugintoolkit.features.flows.model.Flow
+import org.wip.plugintoolkit.features.flows.viewmodel.FlowEditorState
 import org.wip.plugintoolkit.features.flows.viewmodel.FlowEditorViewModel
 import org.wip.plugintoolkit.features.flows.viewmodel.FlowEvent
+import org.wip.plugintoolkit.features.flows.viewmodel.ReadOnlyReason
 import org.wip.plugintoolkit.features.plugin.logic.PluginManager
 import org.wip.plugintoolkit.features.settings.logic.SettingsPersistence
 import org.wip.plugintoolkit.features.settings.model.AppSettings
+import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-class MockSettingsPersistence : SettingsPersistence {
+private const val TEMP_DIR_PREFIX = "flow_cycle_test"
+private const val POLL_MAX_ATTEMPTS = 200
+private const val POLL_INTERVAL_MS = 10L
+private val FLOW_FILE_UNSAFE_CHARS_REGEX = Regex("[\\\\/:*?\"<>|]")
+
+class MockSettingsPersistence(
+    private val settingsDir: String? = null
+) : SettingsPersistence {
+
+    private val resolvedDir: String by lazy {
+        settingsDir ?: Files.createTempDirectory(TEMP_DIR_PREFIX).also {
+            it.toFile().deleteOnExit()
+        }.toAbsolutePath().toString()
+    }
 
     override suspend fun load(): AppSettings = AppSettings()
     override suspend fun save(settings: AppSettings) {}
-    override fun getSettingsDir(): String = "build/tmp/test_flows"
-    override fun getJobsDir(): String = "build/tmp/test_flows/jobs"
+    override fun getSettingsDir(): String = resolvedDir
+    override fun getJobsDir(): String = "$resolvedDir/jobs"
     override fun openLogFolder() {}
     override fun openLatestLog() {}
 }
 
 class FlowCycleTest {
 
+    private val flowJson = Json {
+        prettyPrint = true
+        encodeDefaults = true
+    }
+
+    private inline fun <T> withIsolatedTestDir(
+        block: (settingsDir: String, scopes: MutableList<CoroutineScope>) -> T
+    ): T {
+        val tempDir = Files.createTempDirectory(TEMP_DIR_PREFIX)
+        val scopes = mutableListOf<CoroutineScope>()
+        return try {
+            block(tempDir.toAbsolutePath().toString(), scopes)
+        } finally {
+            scopes.forEach { it.cancel() }
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    private fun seedFlowFile(appDataDir: String, flow: Flow) {
+        val flowsDir = Path("$appDataDir/flows")
+        if (!SystemFileSystem.exists(flowsDir)) {
+            SystemFileSystem.createDirectories(flowsDir)
+        }
+        val safeName = flow.name.replace(FLOW_FILE_UNSAFE_CHARS_REGEX, "_")
+        val flowPath = Path("$appDataDir/flows/$safeName.json")
+        SystemFileSystem.sink(flowPath).buffered().use {
+            it.writeString(flowJson.encodeToString(Flow.serializer(), flow))
+        }
+    }
+
+    private fun createFlowRepository(
+        settingsDir: String,
+        scopes: MutableList<CoroutineScope>
+    ): Pair<MockSettingsPersistence, FlowRepository> {
+        val persistence = MockSettingsPersistence(settingsDir)
+        val mockPluginManager = mockk<PluginManager>(relaxed = true)
+        every { mockPluginManager.installedPlugins } returns MutableStateFlow(emptyList())
+        val mockAppConfig = mockk<SystemConfig>(relaxed = true)
+        every { mockAppConfig.FLOWS_FILE_NAME } returns "flows.json"
+        val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined).also { scopes.add(it) }
+        val repo = FlowRepository(
+            settingsPersistence = persistence,
+            pluginManager = mockPluginManager,
+            scope = repoScope,
+            appConfig = mockAppConfig
+        )
+        return persistence to repo
+    }
+
+    private suspend fun awaitCondition(
+        maxAttempts: Int = POLL_MAX_ATTEMPTS,
+        intervalMs: Long = POLL_INTERVAL_MS,
+        condition: () -> Boolean
+    ): Boolean {
+        for (attempt in 1..maxAttempts) {
+            if (condition()) return true
+            delay(intervalMs)
+        }
+        return condition()
+    }
+
     @Test
-    fun testCyclePrevention() {
-        val mockAppConfig = mockk<org.wip.plugintoolkit.core.SystemConfig>(relaxed = true)
-        val mockFlowRepo = mockk<org.wip.plugintoolkit.features.flows.logic.FlowRepository>(relaxed = true)
-        io.mockk.every { mockFlowRepo.flows } returns kotlinx.coroutines.flow.MutableStateFlow(emptyList())
+    fun testCyclePrevention() = withIsolatedTestDir { settingsDir, _ ->
+        val mockFlowRepo = mockk<FlowRepository>(relaxed = true)
+        every { mockFlowRepo.flows } returns MutableStateFlow(emptyList())
         val viewModel = FlowEditorViewModel(
             initialFlowName = "Default Flow",
-            settingsPersistence = MockSettingsPersistence(),
+            settingsPersistence = MockSettingsPersistence(settingsDir),
             notificationService = null,
             flowRepository = mockFlowRepo
         )
         runBlocking {
-            for (i in 1..50) {
-                if (viewModel.state.value.flow.name == "Default Flow") break
-                delay(10)
-            }
+            awaitCondition { viewModel.state.value.flow.name == "Default Flow" }
         }
 
         // 1. Add some system nodes: Node A (Log), Node B (Log), Node C (Log)
@@ -97,232 +175,155 @@ class FlowCycleTest {
 
     @Test
     fun testNestedFlowCyclePrevention() = runBlocking {
-        val appDataDir = "build/tmp/test_flows"
-        val flowsDir = Path("$appDataDir/flows")
+        withIsolatedTestDir { appDataDir, scopes ->
+            // Seed Flow A, Flow B, Flow C using exact FlowRepository.getFlowPath() filenames
+            seedFlowFile(appDataDir, Flow("Flow A"))
+            seedFlowFile(appDataDir, Flow("Flow B"))
+            seedFlowFile(appDataDir, Flow("Flow C"))
 
-        // Clean up or ensure directory exists
-        if (SystemFileSystem.exists(flowsDir)) {
-            SystemFileSystem.list(flowsDir).forEach { SystemFileSystem.delete(it) }
-        } else {
-            SystemFileSystem.createDirectories(flowsDir)
-        }
+            // 1. Load Flow A
+            val (persistenceA, realFlowRepoA) = createFlowRepository(appDataDir, scopes)
+            val viewModelA = FlowEditorViewModel(
+                initialFlowName = "Flow A",
+                settingsPersistence = persistenceA,
+                notificationService = null,
+                flowRepository = realFlowRepoA
+            ).apply { bypassReadOnlyForTesting = true }
 
-        // Create Flow A, Flow B, Flow C
-        val flowA = Flow("Flow A")
-        val flowB = Flow("Flow B")
-        val flowC = Flow("Flow C")
+            val loadedA = awaitCondition { viewModelA.state.value.flows.size >= 3 }
+            assertTrue(loadedA, "Flows failed to load in Flow A editor")
 
-        val json = kotlinx.serialization.json.Json { prettyPrint = true }
-
-        // Write Flow B and Flow C to files so they can be loaded as other flows
-        SystemFileSystem.sink(Path("$appDataDir/flows/Flow_B.json")).buffered().use {
-            it.writeString(json.encodeToString(Flow.serializer(), flowB))
-        }
-        SystemFileSystem.sink(Path("$appDataDir/flows/Flow_C.json")).buffered().use {
-            it.writeString(json.encodeToString(Flow.serializer(), flowC))
-        }
-        // Write Flow A initially so it exists
-        SystemFileSystem.sink(Path("$appDataDir/flows/Flow_A.json")).buffered().use {
-            it.writeString(json.encodeToString(Flow.serializer(), flowA))
-        }
-
-        // 1. Load Flow A
-        val persistenceA = MockSettingsPersistence()
-        val mockPluginManagerA = mockk<PluginManager>(relaxed = true)
-        every { mockPluginManagerA.installedPlugins } returns MutableStateFlow(emptyList())
-        val realFlowRepoA = FlowRepository(persistenceA, mockPluginManagerA, CoroutineScope(Dispatchers.Unconfined), mockk<org.wip.plugintoolkit.core.SystemConfig>(relaxed = true))
-        val viewModelA = FlowEditorViewModel(
-            initialFlowName = "Flow A",
-            settingsPersistence = persistenceA,
-            notificationService = null,
-            flowRepository = realFlowRepoA
-        ).apply { bypassReadOnlyForTesting = true }
-
-        // Wait until loadFlow completes and populates state.value.flows
-        var loadedA = false
-        for (i in 1..50) {
-            if (viewModelA.state.value.flows.size >= 3) {
-                loadedA = true
-                break
+            // 2. Add Flow B as a subflow in Flow A and wait for persistence to complete
+            viewModelA.onEvent(FlowEvent.AddSubFlowNode("Flow B", Offset(100f, 100f)))
+            viewModelA.onEvent(FlowEvent.Save)
+            val savedA = awaitCondition {
+                realFlowRepoA.flows.value.find { it.name == "Flow A" }?.nodes?.isNotEmpty() == true
             }
-            delay(10)
-        }
-        assertTrue(loadedA, "Flows failed to load in Flow A editor")
+            assertTrue(savedA, "Flow A failed to persist after adding Flow B subflow")
 
-        // 2. Add Flow B as a subflow in Flow A
-        viewModelA.onEvent(FlowEvent.AddSubFlowNode("Flow B", Offset(100f, 100f)))
-        viewModelA.onEvent(FlowEvent.Save)
-        delay(50) // Wait for save to disk to finish
+            // 3. Load Flow B
+            val (persistenceB, realFlowRepoB) = createFlowRepository(appDataDir, scopes)
+            val viewModelB = FlowEditorViewModel(
+                initialFlowName = "Flow B",
+                settingsPersistence = persistenceB,
+                notificationService = null,
+                flowRepository = realFlowRepoB
+            ).apply { bypassReadOnlyForTesting = true }
 
-        // 3. Load Flow B
-        val persistenceB = MockSettingsPersistence()
-        val mockPluginManagerB = mockk<PluginManager>(relaxed = true)
-        every { mockPluginManagerB.installedPlugins } returns MutableStateFlow(emptyList())
-        val realFlowRepoB = FlowRepository(persistenceB, mockPluginManagerB, CoroutineScope(Dispatchers.Unconfined), mockk<org.wip.plugintoolkit.core.SystemConfig>(relaxed = true))
-        val viewModelB = FlowEditorViewModel(
-            initialFlowName = "Flow B",
-            settingsPersistence = persistenceB,
-            notificationService = null,
-            flowRepository = realFlowRepoB
-        ).apply { bypassReadOnlyForTesting = true }
-
-        var loadedB = false
-        for (i in 1..50) {
-            if (viewModelB.state.value.flows.size >= 3) {
-                loadedB = true
-                break
+            val loadedB = awaitCondition {
+                viewModelB.state.value.flows.size >= 3 &&
+                    viewModelB.state.value.flows.find { it.name == "Flow A" }?.nodes?.isNotEmpty() == true
             }
-            delay(10)
-        }
-        assertTrue(loadedB, "Flows failed to load in Flow B editor")
+            assertTrue(loadedB, "Flows failed to load in Flow B editor")
 
-        // 4. Add Flow C as a subflow in Flow B
-        viewModelB.onEvent(FlowEvent.AddSubFlowNode("Flow C", Offset(100f, 100f)))
-        viewModelB.onEvent(FlowEvent.Save)
-        delay(50)
-
-        // 5. Load Flow C
-        val persistenceC = MockSettingsPersistence()
-        val mockPluginManagerC = mockk<PluginManager>(relaxed = true)
-        every { mockPluginManagerC.installedPlugins } returns MutableStateFlow(emptyList())
-        val realFlowRepoC = FlowRepository(persistenceC, mockPluginManagerC, CoroutineScope(Dispatchers.Unconfined), mockk<org.wip.plugintoolkit.core.SystemConfig>(relaxed = true))
-        val viewModelC = FlowEditorViewModel(
-            initialFlowName = "Flow C",
-            settingsPersistence = persistenceC,
-            notificationService = null,
-            flowRepository = realFlowRepoC
-        ).apply { bypassReadOnlyForTesting = true }
-
-        var loadedC = false
-        for (i in 1..50) {
-            if (viewModelC.state.value.flows.size >= 3) {
-                loadedC = true
-                break
+            // 4. Add Flow C as a subflow in Flow B and wait for persistence to complete
+            viewModelB.onEvent(FlowEvent.AddSubFlowNode("Flow C", Offset(100f, 100f)))
+            viewModelB.onEvent(FlowEvent.Save)
+            val savedB = awaitCondition {
+                realFlowRepoB.flows.value.find { it.name == "Flow B" }?.nodes?.isNotEmpty() == true
             }
-            delay(10)
+            assertTrue(savedB, "Flow B failed to persist after adding Flow C subflow")
+
+            // 5. Load Flow C
+            val (persistenceC, realFlowRepoC) = createFlowRepository(appDataDir, scopes)
+            val viewModelC = FlowEditorViewModel(
+                initialFlowName = "Flow C",
+                settingsPersistence = persistenceC,
+                notificationService = null,
+                flowRepository = realFlowRepoC
+            ).apply { bypassReadOnlyForTesting = true }
+
+            val loadedC = awaitCondition {
+                viewModelC.state.value.flows.size >= 3 &&
+                    viewModelC.state.value.flows.find { it.name == "Flow B" }?.nodes?.isNotEmpty() == true
+            }
+            assertTrue(loadedC, "Flows failed to load in Flow C editor")
+
+            // 6. Try to add Flow A as a subflow inside Flow C - This should form a cycle: A -> B -> C -> A
+            val initialNodesCount = viewModelC.state.value.flow.nodes.size
+            viewModelC.onEvent(FlowEvent.AddSubFlowNode("Flow A", Offset(100f, 100f)))
+
+            // Connection/Add should be rejected, so nodes count should remain unchanged
+            assertEquals(
+                initialNodesCount,
+                viewModelC.state.value.flow.nodes.size,
+                "Should reject subflow addition that forms a cycle"
+            )
+
+            // 7. Try to add Flow C to itself as a subflow (self-dependency)
+            viewModelC.onEvent(FlowEvent.AddSubFlowNode("Flow C", Offset(100f, 100f)))
+            assertEquals(
+                initialNodesCount,
+                viewModelC.state.value.flow.nodes.size,
+                "Should reject self-referential subflow addition"
+            )
         }
-        assertTrue(loadedC, "Flows failed to load in Flow C editor")
-
-        // 6. Try to add Flow A as a subflow inside Flow C - This should form a cycle: A -> B -> C -> A
-        val initialNodesCount = viewModelC.state.value.flow.nodes.size
-        viewModelC.onEvent(FlowEvent.AddSubFlowNode("Flow A", Offset(100f, 100f)))
-
-        // Connection/Add should be rejected, so nodes count should remain unchanged
-        assertEquals(
-            initialNodesCount,
-            viewModelC.state.value.flow.nodes.size,
-            "Should reject subflow addition that forms a cycle"
-        )
-
-        // 7. Try to add Flow C to itself as a subflow (self-dependency)
-        viewModelC.onEvent(FlowEvent.AddSubFlowNode("Flow C", Offset(100f, 100f)))
-        assertEquals(
-            initialNodesCount,
-            viewModelC.state.value.flow.nodes.size,
-            "Should reject self-referential subflow addition"
-        )
     }
 
     @Test
     fun testReadOnlyStateReasons() = runBlocking {
-        val appDataDir = "build/tmp/test_flows"
-        val flowsDir = Path("$appDataDir/flows")
+        withIsolatedTestDir { appDataDir, scopes ->
+            // Seed Flow A and Flow B using exact FlowRepository.getFlowPath() filenames
+            seedFlowFile(appDataDir, Flow("Flow A"))
+            seedFlowFile(appDataDir, Flow("Flow B"))
 
-        // Clean up or ensure directory exists
-        if (SystemFileSystem.exists(flowsDir)) {
-            SystemFileSystem.list(flowsDir).forEach { SystemFileSystem.delete(it) }
-        } else {
-            SystemFileSystem.createDirectories(flowsDir)
-        }
+            // 1. Load Flow A and add Flow B as a subflow
+            val (persistenceA, realFlowRepoA) = createFlowRepository(appDataDir, scopes)
+            val viewModelA = FlowEditorViewModel(
+                initialFlowName = "Flow A",
+                settingsPersistence = persistenceA,
+                notificationService = null,
+                flowRepository = realFlowRepoA
+            ).apply { bypassReadOnlyForTesting = true }
 
-        // Create Flow A and Flow B
-        val flowA = Flow("Flow A")
-        val flowB = Flow("Flow B")
+            val loadedA = awaitCondition { viewModelA.state.value.flows.size >= 2 }
+            assertTrue(loadedA, "Flows failed to load in Flow A editor")
 
-        val json = kotlinx.serialization.json.Json { prettyPrint = true }
-
-        // Write Flow B to file so it can be loaded
-        SystemFileSystem.sink(Path("$appDataDir/flows/Flow_B.json")).buffered().use {
-            it.writeString(json.encodeToString(Flow.serializer(), flowB))
-        }
-        // Write Flow A initially so it exists
-        SystemFileSystem.sink(Path("$appDataDir/flows/Flow_A.json")).buffered().use {
-            it.writeString(json.encodeToString(Flow.serializer(), flowA))
-        }
-
-        // 1. Load Flow A and add Flow B as a subflow
-        val persistenceA = MockSettingsPersistence()
-        val mockPluginManagerA = mockk<PluginManager>(relaxed = true)
-        every { mockPluginManagerA.installedPlugins } returns MutableStateFlow(emptyList())
-        val realFlowRepoA = FlowRepository(persistenceA, mockPluginManagerA, CoroutineScope(Dispatchers.Unconfined), mockk<org.wip.plugintoolkit.core.SystemConfig>(relaxed = true))
-        val viewModelA = FlowEditorViewModel(
-            initialFlowName = "Flow A",
-            settingsPersistence = persistenceA,
-            notificationService = null,
-            flowRepository = realFlowRepoA
-        ).apply { bypassReadOnlyForTesting = true }
-
-        var loadedA = false
-        for (i in 1..50) {
-            if (viewModelA.state.value.flows.size >= 2) {
-                loadedA = true
-                break
+            viewModelA.onEvent(FlowEvent.AddSubFlowNode("Flow B", Offset(100f, 100f)))
+            viewModelA.onEvent(FlowEvent.Save)
+            val savedA = awaitCondition {
+                realFlowRepoA.flows.value.find { it.name == "Flow A" }?.nodes?.isNotEmpty() == true
             }
-            delay(10)
-        }
-        assertTrue(loadedA, "Flows failed to load in Flow A editor")
+            assertTrue(savedA, "Flow A failed to persist after adding Flow B subflow")
 
-        viewModelA.onEvent(FlowEvent.AddSubFlowNode("Flow B", Offset(100f, 100f)))
-        viewModelA.onEvent(FlowEvent.Save)
-        delay(50) // Wait for save to disk to finish
+            // 2. Load Flow B without bypassing read-only
+            val (persistenceB, realFlowRepoB) = createFlowRepository(appDataDir, scopes)
+            val viewModelB = FlowEditorViewModel(
+                initialFlowName = "Flow B",
+                settingsPersistence = persistenceB,
+                notificationService = null,
+                flowRepository = realFlowRepoB
+            )
 
-        // 2. Load Flow B without bypassing read-only
-        val persistenceB = MockSettingsPersistence()
-        val mockPluginManagerB = mockk<PluginManager>(relaxed = true)
-        every { mockPluginManagerB.installedPlugins } returns MutableStateFlow(emptyList())
-        val realFlowRepoB = FlowRepository(persistenceB, mockPluginManagerB, CoroutineScope(Dispatchers.Unconfined), mockk<org.wip.plugintoolkit.core.SystemConfig>(relaxed = true))
-        val viewModelB = FlowEditorViewModel(
-            initialFlowName = "Flow B",
-            settingsPersistence = persistenceB,
-            notificationService = null,
-            flowRepository = realFlowRepoB
-        )
-
-        var loadedB = false
-        for (i in 1..50) {
-            if (viewModelB.state.value.flows.size >= 2) {
-                loadedB = true
-                break
+            val loadedB = awaitCondition {
+                viewModelB.state.value.flows.size >= 2 &&
+                    viewModelB.state.value.flows.find { it.name == "Flow A" }?.nodes?.isNotEmpty() == true
             }
-            delay(10)
+            assertTrue(loadedB, "Flows failed to load in Flow B editor")
+
+            viewModelB.updateReadOnlyState()
+
+            val stateB = viewModelB.state.value
+            assertTrue(stateB.isReadOnly, "Flow B should be read-only because it is used in Flow A")
+            assertTrue(
+                stateB.readOnlyReasons.contains(ReadOnlyReason.UsedInOtherFlows),
+                "Reason should be UsedInOtherFlows"
+            )
         }
-        assertTrue(loadedB, "Flows failed to load in Flow B editor")
-
-        viewModelB.updateReadOnlyState()
-
-        val stateB = viewModelB.state.value
-        assertTrue(stateB.isReadOnly, "Flow B should be read-only because it is used in Flow A")
-        assertTrue(
-            stateB.readOnlyReasons.contains(org.wip.plugintoolkit.features.flows.viewmodel.ReadOnlyReason.UsedInOtherFlows),
-            "Reason should be UsedInOtherFlows"
-        )
     }
 
     @Test
-    fun testConnectionOrderUpdateOnDelete() {
-        val mockFlowRepo = mockk<org.wip.plugintoolkit.features.flows.logic.FlowRepository>(relaxed = true)
-        io.mockk.every { mockFlowRepo.flows } returns kotlinx.coroutines.flow.MutableStateFlow(emptyList())
+    fun testConnectionOrderUpdateOnDelete() = withIsolatedTestDir { settingsDir, _ ->
+        val mockFlowRepo = mockk<FlowRepository>(relaxed = true)
+        every { mockFlowRepo.flows } returns MutableStateFlow(emptyList())
         val viewModel = FlowEditorViewModel(
             initialFlowName = "Default Flow",
-            settingsPersistence = MockSettingsPersistence(),
+            settingsPersistence = MockSettingsPersistence(settingsDir),
             notificationService = null,
             flowRepository = mockFlowRepo
         )
         runBlocking {
-            for (i in 1..50) {
-                if (viewModel.state.value.flow.name == "Default Flow") break
-                delay(10)
-            }
+            awaitCondition { viewModel.state.value.flow.name == "Default Flow" }
         }
 
         viewModel.onEvent(FlowEvent.AddSystemNode("Log", Offset(100f, 100f)))
@@ -341,15 +342,15 @@ class FlowCycleTest {
         // Create a list port on Node D to accept multiple connections (Wait, Log node might not have list ports, let's just make connections and force list port)
         // Actually, auto connect handles orderIndex if target port is a list port.
         // Let's manually add connections with orderIndex.
-        val conn1 = org.wip.plugintoolkit.features.flows.model.Connection(
+        val conn1 = Connection(
             sourceNodeId = nodeA.id, sourcePortId = "output",
             targetNodeId = nodeD.id, targetPortId = "list_input", orderIndex = 0
         )
-        val conn2 = org.wip.plugintoolkit.features.flows.model.Connection(
+        val conn2 = Connection(
             sourceNodeId = nodeB.id, sourcePortId = "output",
             targetNodeId = nodeD.id, targetPortId = "list_input", orderIndex = 1
         )
-        val conn3 = org.wip.plugintoolkit.features.flows.model.Connection(
+        val conn3 = Connection(
             sourceNodeId = nodeC.id, sourcePortId = "output",
             targetNodeId = nodeD.id, targetPortId = "list_input", orderIndex = 2
         )
@@ -357,8 +358,8 @@ class FlowCycleTest {
         // Inject connections
         val stateField = FlowEditorViewModel::class.java.getDeclaredField("_state")
         stateField.isAccessible = true
-        val _state =
-            stateField.get(viewModel) as kotlinx.coroutines.flow.MutableStateFlow<org.wip.plugintoolkit.features.flows.viewmodel.FlowEditorState>
+        @Suppress("UNCHECKED_CAST")
+        val _state = stateField.get(viewModel) as MutableStateFlow<FlowEditorState>
         _state.value = _state.value.copy(flow = flow.copy(connections = listOf(conn1, conn2, conn3)))
 
         // Delete conn2
@@ -374,20 +375,17 @@ class FlowCycleTest {
     }
 
     @Test
-    fun testTryConnectPorts() {
-        val mockFlowRepo = mockk<org.wip.plugintoolkit.features.flows.logic.FlowRepository>(relaxed = true)
-        io.mockk.every { mockFlowRepo.flows } returns kotlinx.coroutines.flow.MutableStateFlow(emptyList())
+    fun testTryConnectPorts() = withIsolatedTestDir { settingsDir, _ ->
+        val mockFlowRepo = mockk<FlowRepository>(relaxed = true)
+        every { mockFlowRepo.flows } returns MutableStateFlow(emptyList())
         val viewModel = FlowEditorViewModel(
             initialFlowName = "Default Flow",
-            settingsPersistence = MockSettingsPersistence(),
+            settingsPersistence = MockSettingsPersistence(settingsDir),
             notificationService = null,
             flowRepository = mockFlowRepo
         )
         runBlocking {
-            for (i in 1..50) {
-                if (viewModel.state.value.flow.name == "Default Flow") break
-                delay(10)
-            }
+            awaitCondition { viewModel.state.value.flow.name == "Default Flow" }
         }
 
         viewModel.onEvent(FlowEvent.AddSystemNode("Log", Offset(100f, 100f)))

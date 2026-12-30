@@ -1,6 +1,7 @@
 package org.wip.plugintoolkit.features.plugin.logic
 
 import co.touchlab.kermit.Logger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,6 +18,8 @@ import org.wip.plugintoolkit.api.PluginManifest
 import org.wip.plugintoolkit.features.plugin.model.InstalledPlugin
 import org.wip.plugintoolkit.features.plugin.utils.PluginCompatibilityUtils
 import org.wip.plugintoolkit.features.settings.logic.SettingsRepository
+import org.wip.plugintoolkit.features.settings.logic.writeTextAtomically
+import java.io.File
 
 /**
  * Handles the state and persistence of installed plugins across managed folders.
@@ -72,12 +75,12 @@ class PluginRegistry(
      * Returns all unique managed folders, including the default one.
      */
     fun getManagedFolders(): List<String> {
-        val savedFolders = settingsRepository.loadSettings().extensions.pluginFolders
+        val savedFolders = settingsRepository.settings.value.extensions.pluginFolders
         return (listOf(defaultPluginFolder) + savedFolders).distinct()
     }
 
     private fun normalizePath(path: String): String {
-        return path.replace('\\', '/').removeSuffix("/")
+        return PluginPathValidation.normalizeManagedFolderPath(path)
     }
 
     /**
@@ -214,11 +217,15 @@ class PluginRegistry(
         val folders = getManagedFolders()
         folders.forEach { folderPath ->
             val normalizedFolder = normalizePath(folderPath)
-            val folderPlugins = plugins.filter { normalizePath(it.installPath).startsWith(normalizedFolder) }
+            val folderPlugins = plugins.filter {
+                PluginPathValidation.isPathWithinManagedFolder(it.installPath, normalizedFolder)
+            }
             val file = "$normalizedFolder/${appConfig.INSTALLED_PLUGINS_FILE_NAME}"
 
             try {
-                FileUtils.writeFile(file, json.encodeToString(folderPlugins))
+                writeTextAtomically(File(file), json.encodeToString(folderPlugins))
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 Logger.e(t) { "Failed to save plugins to $file" }
             }

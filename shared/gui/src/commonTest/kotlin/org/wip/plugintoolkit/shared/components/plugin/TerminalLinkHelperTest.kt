@@ -63,4 +63,31 @@ class TerminalLinkHelperTest {
         assertEquals(1, spans.size)
         assertEquals("C:\\Program Files\\App\\tool.exe", spans[0].target)
     }
+
+    @Test
+    fun testPerLineLinkSpanCacheReusesResultsAndClears() {
+        TerminalLinkHelper.clearLineCache()
+        var statCalls = 0
+        val line = "Loading C:\\cached\\tool.exe"
+
+        val first = TerminalLinkHelper.findLinkSpansCached(line) { path ->
+            statCalls++
+            path == "C:\\cached\\tool.exe"
+        }
+        assertEquals(1, first.size)
+        assertEquals(1, statCalls)
+
+        val cached = TerminalLinkHelper.getCachedLinkSpans(line)
+        assertEquals(first, cached)
+
+        val second = TerminalLinkHelper.findLinkSpansCached(line) {
+            statCalls++
+            false
+        }
+        assertEquals(first, second)
+        assertEquals(1, statCalls, "Cached line should not re-invoke pathExists predicate")
+
+        TerminalLinkHelper.clearLineCache()
+        assertEquals(null, TerminalLinkHelper.getCachedLinkSpans(line))
+    }
 }

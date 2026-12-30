@@ -29,9 +29,6 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import org.wip.plugintoolkit.features.shortcuts.logic.ShortcutManager
 import org.wip.plugintoolkit.features.shortcuts.model.ShortcutActionId
-import org.wip.plugintoolkit.features.shortcuts.model.ShortcutGesture
-import org.wip.plugintoolkit.features.shortcuts.model.ShortcutPointerButton
-import org.wip.plugintoolkit.features.shortcuts.ui.shortcutDrag
 import org.wip.plugintoolkit.features.controls.model.CanvasControlScheme
 import org.wip.plugintoolkit.features.controls.model.PointerButton
 import org.wip.plugintoolkit.features.flows.model.Connection
@@ -120,6 +117,7 @@ fun isPointerOverAnyLabel(
     }
 }
 
+@Composable
 fun Modifier.boardConnectionTapGesture(
     interactionState: BoardInteractionState,
     connections: List<Connection>,
@@ -145,93 +143,102 @@ fun Modifier.boardConnectionTapGesture(
     orthogonalPortLead: Boolean = false,
     groups: List<FlowGroup> = emptyList(),
     labels: List<FlowLabel> = emptyList()
-): Modifier = this.pointerInput(
-    connections,
-    getPortBoardPosition,
-    scale,
-    offset,
-    nodes,
-    nodeSizes,
-    isPaintToolActive,
-    isWashToolActive,
-    isEyedropperActive,
-    junctions,
-    curveStyle,
-    roundness,
-    orthogonalStepMode,
-    orthogonalPortLead,
-    groups,
-    labels
-) {
-    val d = density?.density ?: 1f
-    detectTapGestures(
-        onTap = { tapOffset ->
-            val collapsedGroupNodeIds = groups.filter { it.isCollapsed }.flatMap { it.nodeIds }.toSet()
-            val isOverNode = isPointerOverAnyNode(
-                screenPos = tapOffset,
-                nodes = nodes,
-                nodeSizes = nodeSizes,
-                scale = scale,
-                offset = offset,
-                defaultNodeWidthPx = defaultNodeWidthPx,
-                densityValue = d,
-                collapsedGroupNodeIds = collapsedGroupNodeIds,
-                hoveredNodeId = interactionState.hoveredNodeId
-            )
-            val isOverGroup = isPointerOverAnyGroup(tapOffset, groups, scale, offset)
-            val isOverLabel = isPointerOverAnyLabel(tapOffset, labels, scale, offset, d)
-            if (isOverNode || isOverGroup || isOverLabel) {
-                return@detectTapGestures
-            }
-            focusRequester.requestFocus()
-            val bestConnection = ConnectionHitTester.findClosestConnection(
-                position = tapOffset,
-                connections = connections,
-                getPortBoardPosition = getPortBoardPosition,
-                scale = scale,
-                offset = offset,
-                junctions = junctions,
-                curveStyle = curveStyle,
-                roundness = roundness,
-                groups = groups,
-                density = d,
-                stepMode = orthogonalStepMode,
-                orthogonalPortLead = orthogonalPortLead,
-                nodes = nodes
-            )
-            if (bestConnection != null) {
-                if (isEyedropperActive && onSampleColor != null) {
-                    onSampleColor(bestConnection.color ?: "#808080")
-                } else if (isPaintToolActive && onPaintConnection != null) {
-                    onPaintConnection(bestConnection)
-                } else if (isWashToolActive && onWashConnection != null) {
-                    onWashConnection(bestConnection)
+): Modifier {
+    val currentConnections by rememberUpdatedState(connections)
+    val currentScale by rememberUpdatedState(scale)
+    val currentOffset by rememberUpdatedState(offset)
+    val currentGetPortBoardPosition by rememberUpdatedState(getPortBoardPosition)
+    val currentFocusRequester by rememberUpdatedState(focusRequester)
+    val currentNodes by rememberUpdatedState(nodes)
+    val currentNodeSizes by rememberUpdatedState(nodeSizes)
+    val currentDensity by rememberUpdatedState(density)
+    val currentDefaultNodeWidthPx by rememberUpdatedState(defaultNodeWidthPx)
+    val currentOnClearSelection by rememberUpdatedState(onClearSelection)
+    val currentIsPaintToolActive by rememberUpdatedState(isPaintToolActive)
+    val currentIsWashToolActive by rememberUpdatedState(isWashToolActive)
+    val currentIsEyedropperActive by rememberUpdatedState(isEyedropperActive)
+    val currentOnPaintConnection by rememberUpdatedState(onPaintConnection)
+    val currentOnWashConnection by rememberUpdatedState(onWashConnection)
+    val currentOnSampleColor by rememberUpdatedState(onSampleColor)
+    val currentJunctions by rememberUpdatedState(junctions)
+    val currentCurveStyle by rememberUpdatedState(curveStyle)
+    val currentRoundness by rememberUpdatedState(roundness)
+    val currentOrthogonalStepMode by rememberUpdatedState(orthogonalStepMode)
+    val currentOrthogonalPortLead by rememberUpdatedState(orthogonalPortLead)
+    val currentGroups by rememberUpdatedState(groups)
+    val currentLabels by rememberUpdatedState(labels)
+
+    return this.pointerInput(interactionState) {
+        detectTapGestures(
+            onTap = { tapOffset ->
+                val d = currentDensity?.density ?: 1f
+                val groupsSnapshot = currentGroups
+                val nodesSnapshot = currentNodes
+                val scaleSnapshot = currentScale
+                val offsetSnapshot = currentOffset
+                val collapsedGroupNodeIds = groupsSnapshot.filter { it.isCollapsed }.flatMap { it.nodeIds }.toSet()
+                val isOverNode = isPointerOverAnyNode(
+                    screenPos = tapOffset,
+                    nodes = nodesSnapshot,
+                    nodeSizes = currentNodeSizes,
+                    scale = scaleSnapshot,
+                    offset = offsetSnapshot,
+                    defaultNodeWidthPx = currentDefaultNodeWidthPx,
+                    densityValue = d,
+                    collapsedGroupNodeIds = collapsedGroupNodeIds,
+                    hoveredNodeId = interactionState.hoveredNodeId
+                )
+                val isOverGroup = isPointerOverAnyGroup(tapOffset, groupsSnapshot, scaleSnapshot, offsetSnapshot)
+                val isOverLabel = isPointerOverAnyLabel(tapOffset, currentLabels, scaleSnapshot, offsetSnapshot, d)
+                if (isOverNode || isOverGroup || isOverLabel) {
+                    return@detectTapGestures
                 }
-            } else {
-                interactionState.selectedConnection = null
-                interactionState.selectedJunctionId = null
-                onClearSelection()
+                currentFocusRequester.requestFocus()
+                val bestConnection = ConnectionHitTester.findClosestConnection(
+                    position = tapOffset,
+                    connections = currentConnections,
+                    getPortBoardPosition = currentGetPortBoardPosition,
+                    scale = scaleSnapshot,
+                    offset = offsetSnapshot,
+                    junctions = currentJunctions,
+                    curveStyle = currentCurveStyle,
+                    roundness = currentRoundness,
+                    groups = groupsSnapshot,
+                    density = d,
+                    stepMode = currentOrthogonalStepMode,
+                    orthogonalPortLead = currentOrthogonalPortLead,
+                    nodes = nodesSnapshot
+                )
+                if (bestConnection != null) {
+                    if (currentIsEyedropperActive && currentOnSampleColor != null) {
+                        currentOnSampleColor?.invoke(bestConnection.color ?: "#808080")
+                    } else if (currentIsPaintToolActive && currentOnPaintConnection != null) {
+                        currentOnPaintConnection?.invoke(bestConnection)
+                    } else if (currentIsWashToolActive && currentOnWashConnection != null) {
+                        currentOnWashConnection?.invoke(bestConnection)
+                    }
+                } else {
+                    interactionState.selectedConnection = null
+                    interactionState.selectedJunctionId = null
+                    currentOnClearSelection()
+                }
             }
-        }
-    )
+        )
+    }
 }
 
+@Composable
 fun Modifier.boardPanGesture(
     focusRequester: FocusRequester,
     controlScheme: CanvasControlScheme? = null,
     shortcutManager: ShortcutManager? = null,
     onPan: (Offset) -> Unit
 ): Modifier {
-    if (controlScheme == null) {
-        return this.shortcutDrag(
-            shortcutManager = shortcutManager,
-            actionId = ShortcutActionId.FLOW_PAN_CANVAS,
-            onDragStart = { focusRequester.requestFocus() },
-            onDrag = onPan
-        )
-    }
+    val currentFocusRequester by rememberUpdatedState(focusRequester)
+    val currentOnPan by rememberUpdatedState(onPan)
+    val effectiveScheme = controlScheme ?: CanvasControlScheme()
 
-    return this.pointerInput(controlScheme) {
+    return this.pointerInput(effectiveScheme) {
         awaitPointerEventScope {
             while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -244,7 +251,7 @@ fun Modifier.boardPanGesture(
                         isForward = event.buttons.isForwardPressed
                     )
                     val km = event.keyboardModifiers
-                    if (button != null && controlScheme.isPanTriggered(
+                    if (button != null && effectiveScheme.isPanTriggered(
                             button = button,
                             ctrl = km.isCtrlPressed,
                             shift = km.isShiftPressed,
@@ -254,7 +261,7 @@ fun Modifier.boardPanGesture(
                     ) {
                         val change = event.changes.firstOrNull() ?: continue
                         event.changes.forEach { it.consume() }
-                        focusRequester.requestFocus()
+                        currentFocusRequester.requestFocus()
                         var lastPos = change.position
 
                         while (true) {
@@ -273,7 +280,7 @@ fun Modifier.boardPanGesture(
                                 val currentPos = dragEvent.changes.firstOrNull()?.position ?: lastPos
                                 val delta = currentPos - lastPos
                                 dragEvent.changes.forEach { it.consume() }
-                                onPan(delta)
+                                currentOnPan(delta)
                                 lastPos = currentPos
                             }
                         }
@@ -335,32 +342,21 @@ fun Modifier.boardSelectionBoxGesture(
         awaitPointerEventScope {
             while (true) {
                 val event = awaitPointerEvent()
-                val isBoxSelectTriggered = if (currentControlScheme != null) {
-                    val button = PointerButton.fromButtons(
-                        isPrimary = event.buttons.isPrimaryPressed,
-                        isSecondary = event.buttons.isSecondaryPressed,
-                        isTertiary = event.buttons.isTertiaryPressed,
-                        isBack = event.buttons.isBackPressed,
-                        isForward = event.buttons.isForwardPressed
-                    )
-                    button != null && currentControlScheme!!.isBoxSelectTriggered(
-                        button = button,
-                        ctrl = event.keyboardModifiers.isCtrlPressed,
-                        shift = event.keyboardModifiers.isShiftPressed,
-                        alt = event.keyboardModifiers.isAltPressed,
-                        meta = event.keyboardModifiers.isMetaPressed
-                    )
-                } else if (currentShortcutManager != null) {
-                    currentShortcutManager!!.matchesPointer(ShortcutActionId.FLOW_BOX_SELECT, event, ShortcutGesture.Drag)
-                } else {
-                    !event.keyboardModifiers.isCtrlPressed &&
-                    !event.keyboardModifiers.isShiftPressed &&
-                    !event.keyboardModifiers.isAltPressed &&
-                    !event.keyboardModifiers.isMetaPressed &&
-                    event.buttons.isPrimaryPressed &&
-                    !event.buttons.isSecondaryPressed &&
-                    !event.buttons.isTertiaryPressed
-                }
+                val effectiveScheme = currentControlScheme ?: CanvasControlScheme()
+                val button = PointerButton.fromButtons(
+                    isPrimary = event.buttons.isPrimaryPressed,
+                    isSecondary = event.buttons.isSecondaryPressed,
+                    isTertiary = event.buttons.isTertiaryPressed,
+                    isBack = event.buttons.isBackPressed,
+                    isForward = event.buttons.isForwardPressed
+                )
+                val isBoxSelectTriggered = button != null && effectiveScheme.isBoxSelectTriggered(
+                    button = button,
+                    ctrl = event.keyboardModifiers.isCtrlPressed,
+                    shift = event.keyboardModifiers.isShiftPressed,
+                    alt = event.keyboardModifiers.isAltPressed,
+                    meta = event.keyboardModifiers.isMetaPressed
+                )
 
                 if (event.type == PointerEventType.Press && isBoxSelectTriggered) {
                     val startChange = event.changes.firstOrNull() ?: continue
@@ -398,52 +394,18 @@ fun Modifier.boardSelectionBoxGesture(
                     val modelStart = (startScreenPos - currentOffset) / currentScale
                     var dragStarted = false
 
-                    // Determine active pointer button from effective triggers or CanvasControlScheme
-                    val activePointerButton = if (currentControlScheme != null) {
-                        when (currentControlScheme!!.boxSelectBinding.button) {
-                            PointerButton.Primary -> ShortcutPointerButton.Left
-                            PointerButton.Secondary -> ShortcutPointerButton.Right
-                            PointerButton.Tertiary -> ShortcutPointerButton.Middle
-                            PointerButton.Back -> ShortcutPointerButton.Back
-                            PointerButton.Forward -> ShortcutPointerButton.Forward
-                        }
-                    } else {
-                        val effectiveTriggers = currentShortcutManager?.getEffectiveTriggers(ShortcutActionId.FLOW_BOX_SELECT)
-                        val matchedTrigger = effectiveTriggers?.firstOrNull { trigger ->
-                            val modMatch = trigger.matchesModifiers(
-                                ctrl = event.keyboardModifiers.isCtrlPressed,
-                                shift = event.keyboardModifiers.isShiftPressed,
-                                alt = event.keyboardModifiers.isAltPressed,
-                                meta = event.keyboardModifiers.isMetaPressed
-                            )
-                            if (!modMatch) return@firstOrNull false
-                            when (trigger.pointerButton) {
-                                ShortcutPointerButton.Left -> event.buttons.isPrimaryPressed && !event.buttons.isSecondaryPressed && !event.buttons.isTertiaryPressed
-                                ShortcutPointerButton.Right -> event.buttons.isSecondaryPressed
-                                ShortcutPointerButton.Middle -> event.buttons.isTertiaryPressed
-                                ShortcutPointerButton.Back -> event.buttons.isBackPressed
-                                ShortcutPointerButton.Forward -> event.buttons.isForwardPressed
-                                ShortcutPointerButton.None -> event.buttons.isPrimaryPressed
-                            }
-                        }
-                        matchedTrigger?.pointerButton ?: when {
-                            event.buttons.isPrimaryPressed -> ShortcutPointerButton.Left
-                            event.buttons.isSecondaryPressed -> ShortcutPointerButton.Right
-                            event.buttons.isTertiaryPressed -> ShortcutPointerButton.Middle
-                            else -> ShortcutPointerButton.Left
-                        }
-                    }
+                    // Determine active pointer button from effective CanvasControlScheme
+                    val activePointerButton = effectiveScheme.boxSelectBinding.button
 
                     try {
                         while (true) {
                             val dragEvent = awaitPointerEvent()
                             val isButtonDown = when (activePointerButton) {
-                                ShortcutPointerButton.Left -> dragEvent.buttons.isPrimaryPressed
-                                ShortcutPointerButton.Right -> dragEvent.buttons.isSecondaryPressed
-                                ShortcutPointerButton.Middle -> dragEvent.buttons.isTertiaryPressed
-                                ShortcutPointerButton.Back -> dragEvent.buttons.isBackPressed
-                                ShortcutPointerButton.Forward -> dragEvent.buttons.isForwardPressed
-                                ShortcutPointerButton.None -> dragEvent.buttons.isPrimaryPressed
+                                PointerButton.Primary -> dragEvent.buttons.isPrimaryPressed
+                                PointerButton.Secondary -> dragEvent.buttons.isSecondaryPressed
+                                PointerButton.Tertiary -> dragEvent.buttons.isTertiaryPressed
+                                PointerButton.Back -> dragEvent.buttons.isBackPressed
+                                PointerButton.Forward -> dragEvent.buttons.isForwardPressed
                             }
 
                             if (!isButtonDown || dragEvent.type == PointerEventType.Release) {
@@ -479,19 +441,11 @@ fun Modifier.boardSelectionBoxGesture(
                                         currentFocusRequester.requestFocus()
                                         interactionState.selectionStart = modelStart
                                         interactionState.selectionEnd = currentModelPos
-                                        if (currentControlScheme != null) {
-                                            currentChange.consume()
-                                        } else {
-                                            currentShortcutManager?.eat(dragEvent, ShortcutActionId.FLOW_BOX_SELECT) ?: currentChange.consume()
-                                        }
+                                        currentChange.consume()
                                     }
                                 } else {
                                     interactionState.selectionEnd = currentModelPos
-                                    if (currentControlScheme != null) {
-                                        currentChange.consume()
-                                    } else {
-                                        currentShortcutManager?.eat(dragEvent, ShortcutActionId.FLOW_BOX_SELECT) ?: currentChange.consume()
-                                    }
+                                    currentChange.consume()
 
                                     val selectLeft = minOf(modelStart.x, currentModelPos.x)
                                     val selectRight = maxOf(modelStart.x, currentModelPos.x)
@@ -732,7 +686,7 @@ private fun handleActiveDragsOnMove(
             val delta = (position - prevPointerPosition) / ctx.scale()
             ctx.onMoveJunction?.invoke(draggingJuncId, delta.toModelOffset())
         }
-        ctx.shortcutManager()?.eat(event, ShortcutActionId.FLOW_MOVE_POINT) ?: event.changes.forEach { it.consume() }
+        event.changes.forEach { it.consume() }
     }
 
     val draggingWp = interactionState.draggingWaypoint
@@ -743,14 +697,14 @@ private fun handleActiveDragsOnMove(
             boardPos = boardPos.snapToGrid()
         }
         ctx.onMoveWaypoint?.invoke(draggingWp.first, draggingWp.second, boardPos.toModelOffset())
-        ctx.shortcutManager()?.eat(event, ShortcutActionId.FLOW_MOVE_POINT) ?: event.changes.forEach { it.consume() }
+        event.changes.forEach { it.consume() }
     }
 
     val draggingSeg = interactionState.draggingSegment
     if (draggingSeg != null) {
         val delta = (position - prevPointerPosition) / ctx.scale()
         ctx.onMoveSegment?.invoke(draggingSeg.connection, draggingSeg.segmentIndex, delta.toModelOffset())
-        ctx.shortcutManager()?.eat(event, ShortcutActionId.FLOW_MOVE_POINT) ?: event.changes.forEach { it.consume() }
+        event.changes.forEach { it.consume() }
     }
 }
 
@@ -1177,10 +1131,10 @@ private fun handleElementPress(
             ctx.onWashConnection.invoke(wp.first)
             event.changes.forEach { it.consume() }
         } else {
-            val actId = if (isShift) ShortcutActionId.FLOW_DELETE_SELECTED else ShortcutActionId.FLOW_MOVE_POINT
             if (isShift) {
                 ctx.onDeleteWaypoint?.invoke(wp.first, wp.second)
                 interactionState.hoveredWaypoint = null
+                ctx.shortcutManager()?.eat(event, ShortcutActionId.FLOW_DELETE_SELECTED) ?: event.changes.forEach { it.consume() }
             } else {
                 if (!isCtrl) {
                     ctx.onSelectPoints?.invoke(emptySet())
@@ -1191,8 +1145,8 @@ private fun handleElementPress(
                 }
                 interactionState.startDraggingWaypoint(wp.first, wp.second)
                 interactionState.lastPointerPosition = position
+                event.changes.forEach { it.consume() }
             }
-            ctx.shortcutManager()?.eat(event, actId) ?: event.changes.forEach { it.consume() }
         }
     } else if (hitJunc != null) {
         val juncId = hitJunc.id
@@ -1219,7 +1173,7 @@ private fun handleElementPress(
                 livePos = (position - ctx.offset()) / ctx.scale(),
                 isStructured = true
             )
-            ctx.shortcutManager()?.eat(event, ShortcutActionId.FLOW_CREATE_RAMIFICATION) ?: event.changes.forEach { it.consume() }
+            event.changes.forEach { it.consume() }
         } else if (isShift) {
             ctx.onDeleteJunction?.invoke(juncId)
             interactionState.hoveredJunctionId = null
@@ -1258,7 +1212,7 @@ private fun handleElementPress(
             interactionState.lastPointerPosition = position
             session.junctionDragStartPointerPosition = position
             session.junctionLastDispatchedBoardPos = hitJunc.position.toComposeOffset()
-            ctx.shortcutManager()?.eat(event, ShortcutActionId.FLOW_MOVE_POINT) ?: event.changes.forEach { it.consume() }
+            event.changes.forEach { it.consume() }
         }
     } else {
         val connProj = ConnectionHitTester.findClosestConnectionWithProjection(
@@ -1311,7 +1265,7 @@ private fun handleElementPress(
                 session.junctionDragStartGroupPositions = emptyMap()
                 session.junctionDragStartLabelPositions = emptyMap()
                 session.junctionLastDispatchedBoardPos = connProj.projectedPoint
-                ctx.shortcutManager()?.eat(event, ShortcutActionId.FLOW_MOVE_POINT) ?: event.changes.forEach { it.consume() }
+                event.changes.forEach { it.consume() }
             }
         }
     }

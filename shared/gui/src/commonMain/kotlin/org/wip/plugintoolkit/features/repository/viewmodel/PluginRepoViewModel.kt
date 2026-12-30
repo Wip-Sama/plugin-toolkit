@@ -16,7 +16,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
-import org.koin.mp.KoinPlatform
 import io.ktor.http.encodeURLPathPart
 import org.wip.plugintoolkit.core.SystemConfig
 import org.wip.plugintoolkit.core.notification.NotificationService
@@ -30,6 +29,7 @@ import org.wip.plugintoolkit.features.job.logic.JobManager
 import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
 import org.wip.plugintoolkit.features.repository.logic.AddRepoResult
+import org.wip.plugintoolkit.features.repository.logic.RepoInstallService
 import org.wip.plugintoolkit.features.repository.logic.RepoManager
 import org.wip.plugintoolkit.features.repository.model.ExtensionFlow
 import org.wip.plugintoolkit.features.repository.model.ExtensionPlugin
@@ -57,7 +57,11 @@ class PluginRepoViewModel(
     private val dialogService: org.wip.plugintoolkit.core.ui.DialogService,
     private val settingsRepository: org.wip.plugintoolkit.features.settings.logic.SettingsRepository,
     private val jobManager: JobManager,
-    private val appConfig: SystemConfig
+    private val appConfig: SystemConfig,
+    private val json: Json = Json {
+        ignoreUnknownKeys = true
+        coerceInputValues = true
+    }
 ) : ViewModel() {
 
     private val ResStrings = plugintoolkit.composeapp.generated.resources.Res.string
@@ -99,19 +103,7 @@ class PluginRepoViewModel(
 
     // pkg -> List of repos offering it
     val conflicts: StateFlow<Map<String, List<ExtensionRepo>>> = repoManager.plugins.map { pluginsMap ->
-        val pkgToRepos = mutableMapOf<String, MutableList<String>>()
-        pluginsMap.forEach { (url, plugins) ->
-            plugins.forEach { plugin ->
-                pkgToRepos.getOrPut(plugin.pkg) { mutableListOf() }.add(url)
-            }
-        }
-
-        val repoUrlsWithConflicts = pkgToRepos.filter { it.value.size > 1 }
-        val repos = repositories.value.associateBy { it.url }
-
-        repoUrlsWithConflicts.mapValues { (_, urls) ->
-            urls.mapNotNull { repos[it] }
-        }
+        RepoInstallService.detectPackageConflicts(pluginsMap, repositories.value)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     val packageSourceOverrides: StateFlow<Map<String, String>> = settingsRepository.settings
@@ -425,7 +417,7 @@ class PluginRepoViewModel(
 
     private fun pickInstallLocation(onDismiss: () -> Unit = {}, onSelected: (String) -> Unit) {
         val defaultPath = settingsRepository.getSettingsDir() + "/" + appConfig.PLUGINS_DIR_NAME
-        val savedFolders = settingsRepository.loadSettings().extensions.pluginFolders
+        val savedFolders = settingsRepository.settings.value.extensions.pluginFolders
         val allFolders = (listOf(defaultPath) + savedFolders).distinct()
 
         if (allFolders.size == 1) {
@@ -488,7 +480,7 @@ class PluginRepoViewModel(
                 if (flow.fileName.endsWith(".json")) {
                     try {
                         val flowContent = bytes.decodeToString()
-                        val parsedFlow = KoinPlatform.getKoin().get<Json>()
+                        val parsedFlow = json
                             .decodeFromString<Flow>(flowContent)
 
                         val subflows =
@@ -531,7 +523,7 @@ class PluginRepoViewModel(
         if (flow.fileName.endsWith(".json")) {
             try {
                 val flowContent = bytes.decodeToString()
-                val parsedFlow = KoinPlatform.getKoin().get<Json>()
+                val parsedFlow = json
                     .decodeFromString<Flow>(flowContent)
 
                 val subflows =

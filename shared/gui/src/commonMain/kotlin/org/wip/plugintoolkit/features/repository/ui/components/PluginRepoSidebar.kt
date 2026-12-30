@@ -128,7 +128,7 @@ fun PluginRepoSidebar(
         topContent = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.smallMedium)
+                verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.sm)
             ) {
                 // Material 3 Segmented Tabs: All, Remote, Local
                 RepoSegmentedButton(
@@ -191,9 +191,13 @@ fun PluginRepoSidebar(
                     contentPadding = PaddingValues(end = ToolkitTheme.dimensions.sduiScrollbarEndPadding),
                     verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.small)
                 ) {
-                items(repositories) { repo ->
+                items(
+                    items = repositories,
+                    key = { it.url },
+                    contentType = { "repo_item" }
+                ) { repo ->
                     val isSelected = selectedRepo?.url == repo.url
-                    var showMenu by remember { mutableStateOf(false) }
+                    var showMenu by remember(repo.url) { mutableStateOf(false) }
 
                     Surface(
                         modifier = Modifier
@@ -211,7 +215,7 @@ fun PluginRepoSidebar(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(
-                                    horizontal = ToolkitTheme.spacing.smallMedium,
+                                    horizontal = ToolkitTheme.spacing.sm,
                                     vertical = ToolkitTheme.spacing.small
                                 ),
                             verticalAlignment = Alignment.CenterVertically
@@ -236,7 +240,7 @@ fun PluginRepoSidebar(
                                 }
                             }
 
-                            Spacer(modifier = Modifier.width(ToolkitTheme.spacing.smallMedium))
+                            Spacer(modifier = Modifier.width(ToolkitTheme.spacing.sm))
 
                             Column(
                                 modifier = Modifier.weight(1f)

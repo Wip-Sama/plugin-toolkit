@@ -57,7 +57,7 @@ fun SettingsItem(
     icon: ImageVector? = null,
     onClick: (() -> Unit)? = null,
     enabled: Boolean = true,
-    shape: Shape = RoundedCornerShape(ToolkitTheme.spacing.mediumSmall),
+    shape: Shape = RoundedCornerShape(ToolkitTheme.spacing.sm),
     extraContent: (@Composable () -> Unit)? = null,
     control: (@Composable () -> Unit)? = null
 ) {

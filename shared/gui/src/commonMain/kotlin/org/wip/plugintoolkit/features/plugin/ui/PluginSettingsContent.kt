@@ -69,7 +69,7 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
 import org.jetbrains.compose.resources.stringResource
-import org.koin.compose.koinInject
+import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.parameter.parametersOf
 import org.wip.plugintoolkit.api.DataType
 import org.wip.plugintoolkit.api.ParameterMetadata
@@ -115,7 +115,7 @@ fun PluginSettingsContent(
     pkg: String,
     scrollToSetting: String? = null,
     onDismiss: (() -> Unit)? = null,
-    viewModel: PluginSettingsViewModel = koinInject(parameters = { parametersOf(pkg) }),
+    viewModel: PluginSettingsViewModel = koinViewModel(key = pkg, parameters = { parametersOf(pkg) }),
     modifier: Modifier = Modifier
 ) {
     val store by viewModel.store.collectAsState()
@@ -528,7 +528,7 @@ fun PluginSettingsContent(
                                 PluginSectionHeader(title = customTitle)
                                 Column(
                                     modifier = Modifier.fillMaxWidth().padding(top = ToolkitTheme.spacing.small),
-                                    verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.mediumSmall)
+                                    verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.sm)
                                 ) {
                                     customSettings.forEach { (key, meta) ->
                                         Column(modifier = Modifier.fillMaxWidth()) {
@@ -564,7 +564,7 @@ fun PluginSettingsContent(
                                                         .fillMaxWidth()
                                                         .padding(
                                                             start = ToolkitTheme.spacing.medium,
-                                                            bottom = ToolkitTheme.spacing.mediumSmall,
+                                                            bottom = ToolkitTheme.spacing.sm,
                                                             end = ToolkitTheme.spacing.medium
                                                         )
                                                         .horizontalScroll(rememberScrollState()),
@@ -617,7 +617,7 @@ fun PluginSettingsContent(
                                 PluginSectionHeader(title = globalTitle)
                                 Column(
                                     modifier = Modifier.fillMaxWidth().padding(top = ToolkitTheme.spacing.small),
-                                    verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.mediumSmall)
+                                    verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.sm)
                                 ) {
                                     globalParams.forEach { (key, meta) ->
                                         val value = store.globalParams[key] ?: meta.defaultValue
@@ -649,7 +649,7 @@ fun PluginSettingsContent(
                                 PluginSectionHeader(title = capTitle)
                                 Column(
                                     modifier = Modifier.fillMaxWidth().padding(top = ToolkitTheme.spacing.small),
-                                    verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.mediumSmall)
+                                    verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.sm)
                                 ) {
                                     val devMax = capability.maxConcurrentExecutions
                                     val userLimit = store.capabilityMaxConcurrency[capability.name]

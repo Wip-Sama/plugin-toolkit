@@ -13,6 +13,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
@@ -100,7 +103,7 @@ fun FlowLabelComponent(
 
     var showColorPicker by remember { mutableStateOf(false) }
     var isEditing by remember { mutableStateOf(false) }
-    var textValue by remember(label.text, isEditing) { mutableStateOf(label.text) }
+    val textFieldState = rememberTextFieldState(initialText = label.text)
     var isCtrlPressedOnLabel by remember { mutableStateOf(false) }
     var isShiftPressedOnLabel by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
@@ -114,6 +117,12 @@ fun FlowLabelComponent(
     val currentOnPaintLabel by rememberUpdatedState(onPaintLabel)
     val currentOnWashLabel by rememberUpdatedState(onWashLabel)
 
+    LaunchedEffect(label.text, isEditing) {
+        if (!isEditing || textFieldState.text.toString() != label.text) {
+            textFieldState.setTextAndPlaceCursorAtEnd(label.text)
+        }
+    }
+
     LaunchedEffect(isEditing) {
         if (isEditing) {
             focusRequester.requestFocus()
@@ -121,8 +130,9 @@ fun FlowLabelComponent(
     }
 
     val confirmEdit = {
-        if (textValue != label.text) {
-            onUpdateLabel(label.copy(text = textValue))
+        val updatedText = textFieldState.text.toString()
+        if (updatedText != label.text) {
+            onUpdateLabel(label.copy(text = updatedText))
         }
         isEditing = false
     }
@@ -247,14 +257,13 @@ fun FlowLabelComponent(
         ) {
             if (isEditing && !isReadOnly) {
                 BasicTextField(
-                    value = textValue,
-                    onValueChange = { textValue = it },
+                    state = textFieldState,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(
                         color = textColor,
                         fontSize = label.fontSize.sp
                     ),
                     cursorBrush = SolidColor(textColor),
-                    singleLine = false,
+                    lineLimits = TextFieldLineLimits.MultiLine(),
                     modifier = Modifier
                         .testTag("flow_label_field_${label.id}")
                         .focusRequester(focusRequester)
@@ -270,7 +279,7 @@ fun FlowLabelComponent(
                                         }
                                     }
                                     Key.Escape -> {
-                                        textValue = label.text
+                                        textFieldState.setTextAndPlaceCursorAtEnd(label.text)
                                         isEditing = false
                                         true
                                     }

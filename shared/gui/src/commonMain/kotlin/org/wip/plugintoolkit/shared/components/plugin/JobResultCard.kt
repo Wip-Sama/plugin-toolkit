@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.DividerDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
@@ -32,7 +32,10 @@ import org.wip.plugintoolkit.core.theme.ToolkitTheme
 import org.wip.plugintoolkit.features.job.model.BackgroundJob
 import org.wip.plugintoolkit.features.job.model.JobProgress
 import org.wip.plugintoolkit.features.job.model.JobStatus
+import org.wip.plugintoolkit.features.job.viewmodel.extractCapturablePredictedTotalMs
 import org.wip.plugintoolkit.shared.components.ToolkitCard
+
+private class PredictedTotalHolder(var value: Long? = null)
 
 /**
  * Result card displaying execution details, progress, output, and console logs for background jobs.
@@ -49,32 +52,43 @@ fun JobResultCard(
     onResume: (() -> Unit)? = null,
     onRestart: (() -> Unit)? = null,
     onClear: (() -> Unit)? = null,
+    predictedTotalMs: Long? = null,
     modifier: Modifier = Modifier
 ) {
+    val predictedTotalHolder = remember(job.id) { PredictedTotalHolder() }
+    val capturableNow = extractCapturablePredictedTotalMs(job.status, progress)
+    if (predictedTotalHolder.value == null && capturableNow != null) {
+        predictedTotalHolder.value = capturableNow
+    }
+    val resolvedPredictedTotalMs = predictedTotalMs ?: predictedTotalHolder.value
+
     var expanded by remember { mutableStateOf(false) }
     val defaultLogHeight = ToolkitTheme.dimensions.logTerminalDefaultHeight
     val minLogHeight = ToolkitTheme.dimensions.logTerminalMinHeight
     val maxLogHeight = ToolkitTheme.dimensions.logTerminalMaxHeight
     var logHeight by remember { mutableStateOf(defaultLogHeight) }
-    val scrollState = rememberScrollState()
+    val listState = rememberLazyListState()
     var autoScroll by remember { mutableStateOf(true) }
     val coroutineScope = rememberCoroutineScope()
 
-    val isAtBottom by remember {
+    val isAtBottom by remember(listState) {
         derivedStateOf {
-            scrollState.value >= (scrollState.maxValue - 20)
+            val layoutInfo = listState.layoutInfo
+            val totalItems = layoutInfo.totalItemsCount
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()
+            totalItems == 0 || lastVisible == null || lastVisible.index >= totalItems - 1
         }
     }
 
-    LaunchedEffect(scrollState.isScrollInProgress) {
-        if (scrollState.isScrollInProgress && !isAtBottom && autoScroll) {
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress && !isAtBottom && autoScroll) {
             autoScroll = false
         }
     }
 
-    LaunchedEffect(logs.size, logs.lastOrNull()) {
+    LaunchedEffect(logs.size) {
         if (autoScroll && logs.isNotEmpty()) {
-            scrollState.scrollTo(scrollState.maxValue)
+            listState.scrollToItem(logs.lastIndex)
         }
     }
 
@@ -130,7 +144,10 @@ fun JobResultCard(
                     Spacer(modifier = Modifier.height(ToolkitTheme.spacing.medium))
 
                     // Execution Info Section
-                    ExecutionInfoSection(job = job)
+                    ExecutionInfoSection(
+                        job = job,
+                        estimatedTotalMs = resolvedPredictedTotalMs
+                    )
                     Spacer(modifier = Modifier.height(ToolkitTheme.spacing.medium))
 
                     // Outputs / Error Section
@@ -140,7 +157,7 @@ fun JobResultCard(
                     if (logs.isNotEmpty()) {
                         JobResultConsoleSection(
                             logs = logs,
-                            scrollState = scrollState,
+                            listState = listState,
                             logHeight = logHeight,
                             onLogHeightChange = { logHeight = it },
                             minLogHeight = minLogHeight,
@@ -161,8 +178,10 @@ fun JobResultCard(
                     autoScroll = autoScroll,
                     onAutoScrollChange = { autoScroll = it },
                     onScrollToBottom = {
-                        coroutineScope.launch {
-                            scrollState.scrollTo(scrollState.maxValue)
+                        if (logs.isNotEmpty()) {
+                            coroutineScope.launch {
+                                listState.scrollToItem(logs.lastIndex)
+                            }
                         }
                     },
                     onPause = onPause,

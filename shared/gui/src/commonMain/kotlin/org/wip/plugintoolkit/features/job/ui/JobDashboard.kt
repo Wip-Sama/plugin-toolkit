@@ -78,10 +78,12 @@ import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.modules.polymorphic
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
+import org.koin.compose.viewmodel.koinViewModel
 import org.wip.plugintoolkit.core.theme.ToolkitTheme
 import org.wip.plugintoolkit.core.utils.PlatformVerticalScrollbar
 import org.wip.plugintoolkit.features.job.model.JobProgress
 import org.wip.plugintoolkit.features.job.model.JobStatus
+import org.wip.plugintoolkit.features.job.viewmodel.JobPredictedDurationTracker
 import org.wip.plugintoolkit.features.job.viewmodel.JobViewModel
 import org.wip.plugintoolkit.shared.components.AdaptiveBackNavigationButton
 import org.wip.plugintoolkit.shared.components.AdaptivePaneHeader
@@ -156,7 +158,7 @@ private data class JobNavItemSpec(
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
 fun JobDashboard(
-    viewModel: JobViewModel = koinInject()
+    viewModel: JobViewModel = koinViewModel()
 ) {
     val backStack = rememberNavBackStack(JobNavConfig, JobNavKey.General as JobNavKey)
     val currentKey = backStack.lastOrNull() ?: JobNavKey.General
@@ -367,11 +369,11 @@ private fun JobSidebarNavItem(
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(
-                horizontal = ToolkitTheme.spacing.mediumSmall,
+                horizontal = ToolkitTheme.spacing.sm,
                 vertical = ToolkitTheme.spacing.small
             ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.mediumSmall)
+        horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.sm)
     ) {
         Box(
             modifier = Modifier
@@ -431,10 +433,14 @@ fun GeneralTab(viewModel: JobViewModel) {
             verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.medium)
         ) {
             if (runningJobs.isNotEmpty()) {
-                item {
+                item(key = "header_running", contentType = "section_header") {
                     SectionHeader(title = stringResource(Res.string.job_running_jobs), icon = Icons.Default.PlayArrow)
                 }
-                items(runningJobs) { job ->
+                items(
+                    items = runningJobs,
+                    key = { it.id },
+                    contentType = { "job_card" }
+                ) { job ->
                     JobResultCard(
                         job = job,
                         progress = progressMap[job.id] ?: JobProgress(),
@@ -446,10 +452,14 @@ fun GeneralTab(viewModel: JobViewModel) {
             }
 
             if (queuedJobs.isNotEmpty()) {
-                item {
+                item(key = "header_queued", contentType = "section_header") {
                     SectionHeader(title = stringResource(Res.string.job_queue), icon = Icons.AutoMirrored.Filled.List)
                 }
-                items(queuedJobs) { job ->
+                items(
+                    items = queuedJobs,
+                    key = { it.id },
+                    contentType = { "job_card" }
+                ) { job ->
                     JobResultCard(
                         job = job,
                         progress = progressMap[job.id] ?: JobProgress(),
@@ -493,10 +503,14 @@ fun ArchiveTab(viewModel: JobViewModel) {
             contentPadding = PaddingValues(end = ToolkitTheme.dimensions.sduiScrollbarEndPadding),
             verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.medium)
         ) {
-            item {
+            item(key = "header_paused", contentType = "section_header") {
                 SectionHeader(title = stringResource(Res.string.job_paused_jobs), icon = Icons.Default.Pause)
             }
-            items(pausedJobs) { job ->
+            items(
+                items = pausedJobs,
+                key = { it.id },
+                contentType = { "job_card" }
+            ) { job ->
                 JobResultCard(
                     job = job,
                     progress = progressMap[job.id] ?: JobProgress(),
@@ -520,6 +534,8 @@ fun EndedTab(viewModel: JobViewModel) {
     val endedJobs by viewModel.endedJobs.collectAsState()
     val logsMap by viewModel.jobLogs.collectAsState(initial = emptyMap())
     val progressMap by viewModel.jobProgress.collectAsState(initial = emptyMap())
+    val predictedDurationTracker: JobPredictedDurationTracker = koinInject()
+    val predictedTotals by predictedDurationTracker.predictions.collectAsState()
     val listState = rememberLazyListState()
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -553,10 +569,14 @@ fun EndedTab(viewModel: JobViewModel) {
                     contentPadding = PaddingValues(end = ToolkitTheme.dimensions.sduiScrollbarEndPadding),
                     verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.medium)
                 ) {
-                    item {
+                    item(key = "header_ended", contentType = "section_header") {
                         SectionHeader(title = stringResource(Res.string.job_ended_jobs), icon = Icons.Default.CheckCircle)
                     }
-                    items(endedJobs) { job ->
+                    items(
+                        items = endedJobs,
+                        key = { it.id },
+                        contentType = { "job_card" }
+                    ) { job ->
                         JobResultCard(
                             job = job,
                             progress = progressMap[job.id] ?: JobProgress(),
@@ -565,7 +585,8 @@ fun EndedTab(viewModel: JobViewModel) {
                                 { viewModel.resumeJob(job.id) }
                             } else null,
                             onRestart = { viewModel.restartJob(job.id) },
-                            onClear = { viewModel.clearEndedJob(job.id) }
+                            onClear = { viewModel.clearEndedJob(job.id) },
+                            predictedTotalMs = predictedTotals[job.id]
                         )
                     }
                 }
@@ -594,6 +615,16 @@ fun SchedulerTab() {
 fun HistoryTab(viewModel: JobViewModel) {
     val history by viewModel.history.collectAsState()
     val listState = rememberLazyListState()
+    val keyedHistory = remember(history) {
+        val seenCounts = mutableMapOf<String, Int>()
+        history.map { entry ->
+            val baseKey = "${entry.jobId}:${entry.timestamp.toEpochMilliseconds()}:${entry.event}:${entry.details.orEmpty()}"
+            val occurrence = seenCounts.getOrDefault(baseKey, 0)
+            seenCounts[baseKey] = occurrence + 1
+            val uniqueKey = if (occurrence == 0) baseKey else "$baseKey#$occurrence"
+            uniqueKey to entry
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -602,13 +633,17 @@ fun HistoryTab(viewModel: JobViewModel) {
             contentPadding = PaddingValues(end = ToolkitTheme.dimensions.sduiScrollbarEndPadding),
             verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.small)
         ) {
-            items(history) { entry ->
+            items(
+                items = keyedHistory,
+                key = { it.first },
+                contentType = { "history_entry" }
+            ) { (_, entry) ->
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
                 ) {
                     Row(
-                        modifier = Modifier.padding(ToolkitTheme.spacing.mediumSmall),
+                        modifier = Modifier.padding(ToolkitTheme.spacing.sm),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val icon = when (entry.event) {
@@ -634,7 +669,7 @@ fun HistoryTab(viewModel: JobViewModel) {
                             tint = color,
                             modifier = Modifier.size(ToolkitTheme.dimensions.iconMedium)
                         )
-                        Spacer(modifier = Modifier.width(ToolkitTheme.spacing.mediumSmall))
+                        Spacer(modifier = Modifier.width(ToolkitTheme.spacing.sm))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "${entry.jobName}: ${entry.event}",

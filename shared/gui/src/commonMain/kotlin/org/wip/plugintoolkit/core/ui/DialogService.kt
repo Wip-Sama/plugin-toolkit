@@ -11,6 +11,14 @@ class DialogService {
     val dialogState: StateFlow<DialogData?> = _dialogState.asStateFlow()
 
     fun showConfirmation(title: String, message: String, onConfirm: () -> Unit) {
+        showConfirmation(
+            title = LocalizedString.Raw(title),
+            message = LocalizedString.Raw(message),
+            onConfirm = onConfirm
+        )
+    }
+
+    fun showConfirmation(title: LocalizedString, message: LocalizedString, onConfirm: () -> Unit) {
         _dialogState.value = DialogData.Confirmation(title, message, onConfirm)
     }
 
@@ -24,6 +32,14 @@ class DialogService {
     }
 
     fun showWarning(title: String, message: String, onConfirm: () -> Unit) {
+        showWarning(
+            title = LocalizedString.Raw(title),
+            message = LocalizedString.Raw(message),
+            onConfirm = onConfirm
+        )
+    }
+
+    fun showWarning(title: LocalizedString, message: LocalizedString, onConfirm: () -> Unit) {
         _dialogState.value = DialogData.Warning(title, message, onConfirm)
     }
 
@@ -37,8 +53,18 @@ class DialogService {
 }
 
 sealed class DialogData {
-    data class Confirmation(val title: String, val message: String, val onConfirm: () -> Unit) : DialogData()
-    data class Warning(val title: String, val message: String, val onConfirm: () -> Unit) : DialogData()
+    data class Confirmation(
+        val title: LocalizedString,
+        val message: LocalizedString,
+        val onConfirm: () -> Unit
+    ) : DialogData()
+
+    data class Warning(
+        val title: LocalizedString,
+        val message: LocalizedString,
+        val onConfirm: () -> Unit
+    ) : DialogData()
+
     data class LocationPicker(
         val title: String,
         val folders: List<String>,

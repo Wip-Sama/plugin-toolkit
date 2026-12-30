@@ -7,10 +7,19 @@ import com.sun.jna.platform.win32.Kernel32
 import com.sun.jna.platform.win32.WinNT
 import com.sun.jna.win32.StdCallLibrary
 import org.wip.plugintoolkit.core.utils.FileUtils
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 import kotlin.streams.toList
 
+@Suppress("EXPECT_ACTUAL_CLASSIFIERS_ARE_IN_BETA_WARNING")
 actual object ProcessMemoryUtils {
+    private const val MAC_PS_TIMEOUT_MS = 2_000L
+    private const val FORCED_TERMINATION_WAIT_MS = 200L
+    private const val OUTPUT_READER_JOIN_TIMEOUT_MS = 200L
+    private const val MAX_PROCESS_OUTPUT_BYTES = 1_048_576
+    private const val PROCESS_READ_BUFFER_SIZE = 4_096
 
     actual fun getProcessMemoryBytes(pid: Long): Long {
         if (pid <= 0L) return 0L
@@ -91,16 +100,76 @@ actual object ProcessMemoryUtils {
     }
 
     private fun getMacProcessMemory(pid: Long): Long {
+        val output = executeBoundedProcess(listOf("ps", "-o", "rss=", "-p", pid.toString()), MAC_PS_TIMEOUT_MS)
+            ?: return 0L
+        val kb = output.toLongOrNull() ?: 0L
+        return kb * 1024L
+    }
+
+    /**
+     * Executes a short-lived command with a bounded wait timeout while draining stdout/stderr
+     * concurrently so large output cannot fill the OS pipe buffer and deadlock, forcibly terminating
+     * the subprocess if it does not finish within [timeoutMs].
+     */
+    internal fun executeBoundedProcess(command: List<String>, timeoutMs: Long = MAC_PS_TIMEOUT_MS): String? {
+        var proc: Process? = null
+        var readerThread: Thread? = null
         return try {
-            val proc = ProcessBuilder("ps", "-o", "rss=", "-p", pid.toString())
+            proc = ProcessBuilder(command)
                 .redirectErrorStream(true)
                 .start()
-            val output = proc.inputStream.bufferedReader().readText().trim()
-            proc.waitFor()
-            val kb = output.toLongOrNull() ?: 0L
-            kb * 1024L
-        } catch (e: Throwable) {
-            0L
+            val startedProc = proc
+            val outputFuture = CompletableFuture<String>()
+            readerThread = Thread.startVirtualThread {
+                try {
+                    startedProc.inputStream.use { input ->
+                        val buffer = ByteArray(PROCESS_READ_BUFFER_SIZE)
+                        val out = ByteArrayOutputStream()
+                        var total = 0
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            val remaining = MAX_PROCESS_OUTPUT_BYTES - total
+                            if (remaining > 0) {
+                                val toWrite = minOf(read, remaining)
+                                out.write(buffer, 0, toWrite)
+                                total += toWrite
+                            }
+                        }
+                        outputFuture.complete(out.toString(Charsets.UTF_8))
+                    }
+                } catch (t: Throwable) {
+                    outputFuture.completeExceptionally(t)
+                }
+            }
+            val finished = startedProc.waitFor(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+            if (!finished) {
+                startedProc.destroyForcibly()
+                runCatching { startedProc.inputStream.close() }
+                startedProc.waitFor(FORCED_TERMINATION_WAIT_MS, TimeUnit.MILLISECONDS)
+                return null
+            }
+            if (startedProc.exitValue() != 0) {
+                return null
+            }
+            outputFuture.get(OUTPUT_READER_JOIN_TIMEOUT_MS, TimeUnit.MILLISECONDS).trim()
+        } catch (_: Throwable) {
+            proc?.destroyForcibly()
+            null
+        } finally {
+            proc?.let { p ->
+                runCatching { p.inputStream.close() }
+                runCatching { p.outputStream.close() }
+                runCatching { p.errorStream.close() }
+                if (p.isAlive) {
+                    p.destroyForcibly()
+                }
+            }
+            readerThread?.let { t ->
+                if (t.isAlive) {
+                    t.interrupt()
+                }
+            }
         }
     }
 

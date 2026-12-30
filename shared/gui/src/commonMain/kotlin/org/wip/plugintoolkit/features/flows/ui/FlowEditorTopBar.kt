@@ -38,8 +38,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import org.jetbrains.compose.resources.stringResource
 import org.wip.plugintoolkit.core.theme.ToolkitTheme
 import org.wip.plugintoolkit.features.flows.viewmodel.ReadOnlyReason
+import org.wip.plugintoolkit.features.job.model.TimeEstimate
 import org.wip.plugintoolkit.shared.components.ToolkitTooltipBox
 import org.wip.plugintoolkit.shared.components.ToolkitTooltipPosition
+import org.wip.plugintoolkit.shared.components.plugin.TimeEstimateBaselinePill
 import plugintoolkit.composeapp.generated.resources.Res
 import plugintoolkit.composeapp.generated.resources.flow_editor_btn_exit
 import plugintoolkit.composeapp.generated.resources.flow_editor_flow_selected
@@ -71,6 +73,7 @@ internal fun FlowEditorTopBar(
     onExportImage: (() -> Unit)? = null,
     onSave: () -> Unit,
     onExit: () -> Unit,
+    baselineEstimate: TimeEstimate? = null,
     modifier: Modifier = Modifier
 ) {
     val dimensions = ToolkitTheme.dimensions
@@ -156,6 +159,9 @@ internal fun FlowEditorTopBar(
                                     )
                                 }
                             }
+                            if (baselineEstimate != null && baselineEstimate.hasEstimate) {
+                                TimeEstimateBaselinePill(estimate = baselineEstimate)
+                            }
                         }
                     }
                 }
@@ -171,7 +177,7 @@ internal fun FlowEditorTopBar(
                     OutlinedButton(
                         onClick = onRefreshBrokenNodes,
                         contentPadding = PaddingValues(
-                            horizontal = spacing.mediumSmall,
+                            horizontal = spacing.sm,
                             vertical = spacing.extraSmall
                         ),
                         colors = ButtonDefaults.outlinedButtonColors(

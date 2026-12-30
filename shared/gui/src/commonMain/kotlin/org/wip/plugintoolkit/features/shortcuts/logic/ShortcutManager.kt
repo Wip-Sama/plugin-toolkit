@@ -2,30 +2,18 @@ package org.wip.plugintoolkit.features.shortcuts.logic
 
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.pointer.PointerEvent
-import androidx.compose.ui.input.pointer.PointerKeyboardModifiers
-import androidx.compose.ui.input.pointer.isAltPressed
-import androidx.compose.ui.input.pointer.isBackPressed
-import androidx.compose.ui.input.pointer.isCtrlPressed
-import androidx.compose.ui.input.pointer.isForwardPressed
-import androidx.compose.ui.input.pointer.isMetaPressed
-import androidx.compose.ui.input.pointer.isPrimaryPressed
-import androidx.compose.ui.input.pointer.isSecondaryPressed
-import androidx.compose.ui.input.pointer.isShiftPressed
-import androidx.compose.ui.input.pointer.isTertiaryPressed
 import co.touchlab.kermit.Logger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlin.time.Clock
-import org.wip.plugintoolkit.core.model.resolveNonComposable
+import org.wip.plugintoolkit.core.model.resolveSuspend
 import org.wip.plugintoolkit.features.settings.logic.SettingsRepository
 import org.wip.plugintoolkit.features.settings.model.AppSettings
 import org.wip.plugintoolkit.features.shortcuts.model.EatenEventInfo
 import org.wip.plugintoolkit.features.shortcuts.model.ShortcutAction
 import org.wip.plugintoolkit.features.shortcuts.model.ShortcutConflict
-import org.wip.plugintoolkit.features.shortcuts.model.ShortcutGesture
 import org.wip.plugintoolkit.features.shortcuts.model.ShortcutKey
-import org.wip.plugintoolkit.features.shortcuts.model.ShortcutPointerButton
 import org.wip.plugintoolkit.features.shortcuts.model.ShortcutPriorities
 import org.wip.plugintoolkit.features.shortcuts.model.ShortcutPriorityMode
 import org.wip.plugintoolkit.features.shortcuts.model.ShortcutSituation
@@ -33,11 +21,11 @@ import org.wip.plugintoolkit.features.shortcuts.model.ShortcutTrigger
 import org.wip.plugintoolkit.features.shortcuts.utils.KeyMapping
 
 /**
- * Central stateful coordinator for application-wide shortcuts and gestures.
+ * Central stateful coordinator for application-wide keyboard shortcuts and active situation telemetry.
  *
  * Resolves default and user-configured shortcut triggers, supports multiple triggers per action,
  * detects intra-situation binding conflicts, formats shortcuts canonically, and provides event
- * hit-testing for both keyboard and pointer events across the UI hierarchy.
+ * hit-testing and telemetry consumption across the UI hierarchy.
  */
 class ShortcutManager(
     private val settingsRepository: SettingsRepository? = null,
@@ -236,7 +224,7 @@ class ShortcutManager(
     }
 
     /**
-     * Checks whether an input event matches any effective trigger of [actionId].
+     * Checks whether a keyboard input event matches any effective trigger of [actionId].
      */
     fun matches(
         actionId: String,
@@ -244,17 +232,12 @@ class ShortcutManager(
         isShift: Boolean,
         isAlt: Boolean,
         isMeta: Boolean = false,
-        button: ShortcutPointerButton = ShortcutPointerButton.None,
-        gesture: ShortcutGesture = ShortcutGesture.None,
         key: ShortcutKey? = null
     ): Boolean {
         val triggers = getEffectiveTriggers(actionId)
         return triggers.any { trigger ->
-            val modifiersMatch = trigger.matchesModifiers(ctrl = isCtrl, shift = isShift, alt = isAlt, meta = isMeta)
-            val buttonMatch = trigger.pointerButton == button
-            val gestureMatch = trigger.gesture == gesture
-            val keyMatch = trigger.key == key
-            modifiersMatch && buttonMatch && gestureMatch && keyMatch
+            trigger.matchesModifiers(ctrl = isCtrl, shift = isShift, alt = isAlt, meta = isMeta) &&
+                trigger.key == key
         }
     }
 
@@ -276,171 +259,12 @@ class ShortcutManager(
             isShift = isShift,
             isAlt = isAlt,
             isMeta = isMeta,
-            button = ShortcutPointerButton.None,
-            gesture = ShortcutGesture.None,
             key = shortcutKey
         )
     }
 
     /**
-     * Convenience check for pointer events holding keyboard modifiers.
-     */
-    fun isActionTriggered(
-        actionId: String,
-        modifiers: PointerKeyboardModifiers,
-        button: ShortcutPointerButton = ShortcutPointerButton.Left,
-        gesture: ShortcutGesture = ShortcutGesture.Click,
-        key: ShortcutKey? = null
-    ): Boolean {
-        return matches(
-            actionId = actionId,
-            isCtrl = modifiers.isCtrlPressed,
-            isShift = modifiers.isShiftPressed,
-            isAlt = modifiers.isAltPressed,
-            isMeta = modifiers.isMetaPressed,
-            button = button,
-            gesture = gesture,
-            key = key
-        )
-    }
-
-    /**
-     * Convenience check for pointer events with explicit modifier flags.
-     */
-    fun isActionTriggered(
-        actionId: String,
-        isCtrl: Boolean,
-        isShift: Boolean,
-        isAlt: Boolean,
-        isMeta: Boolean = false,
-        button: ShortcutPointerButton = ShortcutPointerButton.Left,
-        gesture: ShortcutGesture = ShortcutGesture.Click,
-        key: ShortcutKey? = null
-    ): Boolean {
-        return matches(
-            actionId = actionId,
-            isCtrl = isCtrl,
-            isShift = isShift,
-            isAlt = isAlt,
-            isMeta = isMeta,
-            button = button,
-            gesture = gesture,
-            key = key
-        )
-    }
-
-    /**
-     * Checks if a pointer event matches any effective trigger of [actionId] for the given [gesture].
-     *
-     * @param consume When true, automatically consumes ("eats") the event if matched and not already consumed.
-     * @param allowConsumed When false (default), will not match if the event has already been consumed by another handler.
-     */
-    fun matchesPointer(
-        actionId: String,
-        event: PointerEvent,
-        gesture: ShortcutGesture,
-        consume: Boolean = false,
-        allowConsumed: Boolean = false
-    ): Boolean {
-        if (!allowConsumed && isConsumed(event)) {
-            Logger.v { "Action '$actionId' skipped: pointer event is already consumed" }
-            return false
-        }
-
-        val action = getAction(actionId) ?: return false
-
-        // 1. Situation applicability check: action's situation must be Global or currently active
-        val active = _activeSituations.value
-        if (active.size > 1 && action.situation != ShortcutSituation.Global && !active.contains(action.situation)) {
-            return false
-        }
-
-        // 2. Pointer situation check: board background actions (like box select) should not match when pointer is over an element
-        val pointer = _pointerSituation.value
-        if (pointer != null && pointer != ShortcutSituation.FlowBoard) {
-            if (action.situation == ShortcutSituation.FlowBoard && actionId == org.wip.plugintoolkit.features.shortcuts.model.ShortcutActionId.FLOW_BOX_SELECT) {
-                return false
-            }
-        }
-
-        val isCtrl = event.keyboardModifiers.isCtrlPressed
-        val isShift = event.keyboardModifiers.isShiftPressed
-        val isAlt = event.keyboardModifiers.isAltPressed
-        val isMeta = event.keyboardModifiers.isMetaPressed
-
-        // 3. Multi-button trigger matching:
-        // An action matches if any of its effective triggers match the modifiers, gesture, and has its required button pressed.
-        val triggers = getEffectiveTriggers(actionId)
-        val matched = triggers.any { trigger ->
-            val modifiersMatch = trigger.matchesModifiers(ctrl = isCtrl, shift = isShift, alt = isAlt, meta = isMeta)
-            if (!modifiersMatch) return@any false
-            if (trigger.gesture != gesture) return@any false
-
-            val buttonMatch = when (trigger.pointerButton) {
-                ShortcutPointerButton.Left -> event.buttons.isPrimaryPressed && !event.buttons.isSecondaryPressed && !event.buttons.isTertiaryPressed
-                ShortcutPointerButton.Right -> event.buttons.isSecondaryPressed
-                ShortcutPointerButton.Middle -> event.buttons.isTertiaryPressed
-                ShortcutPointerButton.Back -> event.buttons.isBackPressed
-                ShortcutPointerButton.Forward -> event.buttons.isForwardPressed
-                ShortcutPointerButton.None -> true
-            }
-            buttonMatch
-        }
-
-        if (!matched) return false
-
-        // 4. Priority-based shadowing check:
-        // If another action in an active situation also matches this event/gesture and has a strictly higher effective action priority,
-        // this action is shadowed.
-        val actionPriority = getEffectiveActionPriority(actionId)
-        for (other in allActions) {
-            if (other.id == actionId) continue
-            if (other.situation != ShortcutSituation.Global && !active.contains(other.situation)) continue
-
-            val otherPriority = getEffectiveActionPriority(other.id)
-            if (otherPriority <= actionPriority) continue
-
-            val otherTriggers = getEffectiveTriggers(other.id)
-            val otherMatches = otherTriggers.any { ot ->
-                val mMatch = ot.matchesModifiers(ctrl = isCtrl, shift = isShift, alt = isAlt, meta = isMeta)
-                if (!mMatch) return@any false
-                if (ot.gesture != gesture) return@any false
-                when (ot.pointerButton) {
-                    ShortcutPointerButton.Left -> event.buttons.isPrimaryPressed && !event.buttons.isSecondaryPressed && !event.buttons.isTertiaryPressed
-                    ShortcutPointerButton.Right -> event.buttons.isSecondaryPressed
-                    ShortcutPointerButton.Middle -> event.buttons.isTertiaryPressed
-                    ShortcutPointerButton.Back -> event.buttons.isBackPressed
-                    ShortcutPointerButton.Forward -> event.buttons.isForwardPressed
-                    ShortcutPointerButton.None -> true
-                }
-            }
-
-            if (otherMatches) {
-                Logger.d { "Action '$actionId' skipped: shadowed by higher-priority active action '${other.id}' (${otherPriority} > ${actionPriority})" }
-                return false
-            }
-        }
-
-        if (consume) {
-            eat(event, actionId)
-        }
-
-        return true
-    }
-
-    /**
-     * Checks if an action matches and consumes ("eats") the pointer event in a single atomic call.
-     */
-    fun tryConsumePointer(
-        actionId: String,
-        event: PointerEvent,
-        gesture: ShortcutGesture
-    ): Boolean {
-        return matchesPointer(actionId, event, gesture, consume = true, allowConsumed = false)
-    }
-
-    /**
-     * Formats all active triggers for [actionId] separated by " / " (e.g. `[ Right + Drag ] / [ Middle + Drag ]`).
+     * Formats all active triggers for [actionId] separated by " / " (e.g. `[ P ] / [ B ]`).
      */
     fun formatEffectiveTriggers(actionId: String): String {
         val triggers = getEffectiveTriggers(actionId)
@@ -448,7 +272,7 @@ class ShortcutManager(
     }
 
     /**
-     * Formats triggers in a clean compact string for badges and tooltips (e.g. "Right / Middle Drag" or "P / B").
+     * Formats triggers in a clean compact string for badges and tooltips (e.g. "P / B").
      */
     fun formatEffectiveTriggersCompact(actionId: String): String {
         val triggers = getEffectiveTriggers(actionId)
@@ -462,10 +286,10 @@ class ShortcutManager(
      * Formats the entire shortcut string strictly into:
      * `[ trigger1 ] / [ trigger2 ] (situation) behavior`
      */
-    fun formatAction(actionId: String): String {
+    suspend fun formatAction(actionId: String): String {
         val action = actionsMap[actionId] ?: return "[ Unknown ]"
         val triggerFormatted = formatEffectiveTriggers(actionId)
-        val titleStr = action.title.resolveNonComposable()
+        val titleStr = action.title.resolveSuspend()
         return "$triggerFormatted (${action.situation.displayLabel}) $titleStr"
     }
 
@@ -572,7 +396,7 @@ class ShortcutManager(
 
     /**
      * Checks if actions across or within currently active situations share conflicting triggers,
-     * including modifier subsumption / overlap (e.g. `Left Drag` vs `Ctrl + Left Drag`).
+     * including modifier subsumption / overlap (e.g. `Z` vs `Ctrl + Z`).
      * Uses total effective action priority (`zIndex + relativePriority` or `basePriority + relativePriority`)
      * to determine hierarchical shadowing (`isShadowed`).
      */
@@ -604,16 +428,17 @@ class ShortcutManager(
                                     val isShadowed = p1 != p2
                                     val dominant = if (p1 >= p2) a1 else a2
                                     val shadowed = if (p1 >= p2) a2 else a1
-                                    val conflict = CrossZoneConflict(
-                                        actionA = a1,
-                                        actionB = a2,
-                                        triggerA = t1,
-                                        triggerB = t2,
-                                        isShadowed = isShadowed,
-                                        dominantAction = dominant,
-                                        shadowedAction = shadowed
+                                    conflicts.add(
+                                        CrossZoneConflict(
+                                            actionA = a1,
+                                            actionB = a2,
+                                            triggerA = t1,
+                                            triggerB = t2,
+                                            isShadowed = isShadowed,
+                                            dominantAction = dominant,
+                                            shadowedAction = shadowed
+                                        )
                                     )
-                                    conflicts.add(conflict)
                                     Logger.d {
                                         "Cross-zone conflict between ${a1.id} (${s1.displayLabel}, pri $p1) and ${a2.id} (${s2.displayLabel}, pri $p2) [isShadowed=$isShadowed]"
                                     }
@@ -642,16 +467,17 @@ class ShortcutManager(
                                 val isShadowed = p1 != p2
                                 val dominant = if (p1 >= p2) a1 else a2
                                 val shadowed = if (p1 >= p2) a2 else a1
-                                val conflict = CrossZoneConflict(
-                                    actionA = a1,
-                                    actionB = a2,
-                                    triggerA = t1,
-                                    triggerB = t2,
-                                    isShadowed = isShadowed,
-                                    dominantAction = dominant,
-                                    shadowedAction = shadowed
+                                conflicts.add(
+                                    CrossZoneConflict(
+                                        actionA = a1,
+                                        actionB = a2,
+                                        triggerA = t1,
+                                        triggerB = t2,
+                                        isShadowed = isShadowed,
+                                        dominantAction = dominant,
+                                        shadowedAction = shadowed
+                                    )
                                 )
-                                conflicts.add(conflict)
                                 Logger.d {
                                     "Intra-zone conflict between ${a1.id} (pri $p1) and ${a2.id} (pri $p2) in ${s.displayLabel} [isShadowed=$isShadowed]"
                                 }
@@ -668,9 +494,6 @@ class ShortcutManager(
 
 /**
  * Represents a trigger collision or overlap between two actions in distinct situations that are both active.
- *
- * @param isShadowed True when the two situations have differing effective priorities, meaning the higher-priority
- * situation ("dominantAction") consumes the event before the lower-priority situation ("shadowedAction") can receive it.
  */
 data class CrossZoneConflict(
     val actionA: ShortcutAction,

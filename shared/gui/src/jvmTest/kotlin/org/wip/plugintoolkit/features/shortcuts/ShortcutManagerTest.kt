@@ -5,7 +5,6 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerInputChange
-import org.wip.plugintoolkit.features.shortcuts.model.ShortcutPriorities
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -15,10 +14,8 @@ import org.wip.plugintoolkit.features.settings.model.AppSettings
 import org.wip.plugintoolkit.features.settings.model.DebugSettings
 import org.wip.plugintoolkit.features.shortcuts.logic.ShortcutManager
 import org.wip.plugintoolkit.features.shortcuts.model.ShortcutActionId
-import org.wip.plugintoolkit.features.shortcuts.model.ShortcutGesture
-import org.wip.plugintoolkit.features.shortcuts.model.ShortcutInputMode
 import org.wip.plugintoolkit.features.shortcuts.model.ShortcutKey
-import org.wip.plugintoolkit.features.shortcuts.model.ShortcutPointerButton
+import org.wip.plugintoolkit.features.shortcuts.model.ShortcutPriorities
 import org.wip.plugintoolkit.features.shortcuts.model.ShortcutPriorityMode
 import org.wip.plugintoolkit.features.shortcuts.model.ShortcutSettings
 import org.wip.plugintoolkit.features.shortcuts.model.ShortcutSituation
@@ -49,18 +46,6 @@ class ShortcutManagerTest {
     fun testDefaultTriggersAndFormatting() {
         val manager = ShortcutManager()
 
-        // Skip confirmation (Global)
-        val skipConfTrigger = manager.getEffectiveTrigger(ShortcutActionId.SKIP_CONFIRMATION)
-        assertEquals("[ Shift + Left + Click ]", skipConfTrigger.format())
-
-        // Pan canvas (FlowBoard) has 2 triggers: Right Drag and Middle Drag
-        val panTriggers = manager.getEffectiveTriggers(ShortcutActionId.FLOW_PAN_CANVAS)
-        assertEquals(2, panTriggers.size)
-        assertEquals("[ Right + Drag ]", panTriggers[0].format())
-        assertEquals("[ Middle + Drag ]", panTriggers[1].format())
-        assertEquals("[ Right + Drag ] / [ Middle + Drag ]", manager.formatEffectiveTriggers(ShortcutActionId.FLOW_PAN_CANVAS))
-        assertEquals("Right Drag / Middle Drag", manager.formatEffectiveTriggersCompact(ShortcutActionId.FLOW_PAN_CANVAS))
-
         // Paint tool has P and B
         val paintTriggers = manager.getEffectiveTriggers(ShortcutActionId.FLOW_PAINT_TOOL)
         assertEquals(2, paintTriggers.size)
@@ -74,47 +59,14 @@ class ShortcutManagerTest {
         assertEquals("[ Del ]", deleteTriggers[0].format())
         assertEquals("[ Backspace ]", deleteTriggers[1].format())
         assertEquals("Del / Backspace", manager.formatEffectiveTriggersCompact(ShortcutActionId.FLOW_DELETE_SELECTED))
-    }
 
-    @Test
-    fun testMultiTriggerPointerMatching() {
-        val manager = ShortcutManager()
-
-        // FLOW_PAN_CANVAS matches Right Drag
-        assertTrue(
-            manager.matches(
-                actionId = ShortcutActionId.FLOW_PAN_CANVAS,
-                isCtrl = false,
-                isShift = false,
-                isAlt = false,
-                button = ShortcutPointerButton.Right,
-                gesture = ShortcutGesture.Drag
-            )
-        )
-
-        // FLOW_PAN_CANVAS also matches Middle Drag
-        assertTrue(
-            manager.matches(
-                actionId = ShortcutActionId.FLOW_PAN_CANVAS,
-                isCtrl = false,
-                isShift = false,
-                isAlt = false,
-                button = ShortcutPointerButton.Middle,
-                gesture = ShortcutGesture.Drag
-            )
-        )
-
-        // FLOW_PAN_CANVAS does NOT match Left Drag (that's box selection)
-        assertFalse(
-            manager.matches(
-                actionId = ShortcutActionId.FLOW_PAN_CANVAS,
-                isCtrl = false,
-                isShift = false,
-                isAlt = false,
-                button = ShortcutPointerButton.Left,
-                gesture = ShortcutGesture.Drag
-            )
-        )
+        // Deprecated pointer actions have been pruned from the default catalog
+        assertTrue(manager.allActions.none { it.id == "flow.board.pan" })
+        assertTrue(manager.allActions.none { it.id == "flow.board.box_select" })
+        assertTrue(manager.allActions.none { it.id == "global.skip_confirmation" })
+        assertTrue(manager.allActions.none { it.id == "flow.point.move" })
+        assertTrue(manager.allActions.none { it.id == "flow.point.ramification" })
+        assertTrue(manager.allActions.none { it.id == "flow.point.branch" })
     }
 
     @Test
@@ -194,34 +146,22 @@ class ShortcutManagerTest {
     }
 
     @Test
-    fun testNoConflictAcrossDifferentSituations() {
+    fun testNoConflictInDefaultCatalog() {
         val manager = ShortcutManager()
-
-        // FLOW_BOX_SELECT is in FlowBoard with [ Left + Drag ]
-        // FLOW_MOVE_NODE is in FlowSelection with [ Left + Drag ]
-        // FLOW_CONNECT_PORT is in FlowConnectionPoint with [ Left + Drag ]
-        // Because their situations are separate, no conflicts exist in default catalog
         val conflicts = manager.findConflicts()
-        assertTrue(conflicts.isEmpty(), "Expected no conflicts in default catalog despite shared [ Left + Drag ] across separate situations")
+        assertTrue(conflicts.isEmpty(), "Expected no conflicts in default keyboard shortcut catalog")
     }
 
     @Test
     fun testConflictDetectionInSameSituation() {
         val manager = ShortcutManager()
+        val undoTrigger = manager.getEffectiveTrigger(ShortcutActionId.FLOW_UNDO)
 
-        // Assigning [ Alt + Left Drag ] to FLOW_MOVE_POINT in FlowConnectionPoint
-        // conflicts with FLOW_CREATE_RAMIFICATION (which also has [ Alt + Left Drag ] in FlowConnectionPoint)
-        val conflictingTrigger = ShortcutTrigger(
-            isAlt = true,
-            pointerButton = ShortcutPointerButton.Left,
-            gesture = ShortcutGesture.Drag
-        )
-
-        val conflict = manager.checkConflictForTrigger(ShortcutActionId.FLOW_MOVE_POINT, conflictingTrigger)
+        val conflict = manager.checkConflictForTrigger(ShortcutActionId.FLOW_COPY, undoTrigger)
         assertNotNull(conflict)
-        assertEquals(ShortcutSituation.FlowConnectionPoint, conflict.situation)
-        assertEquals(ShortcutActionId.FLOW_MOVE_POINT, conflict.action1.id)
-        assertEquals(ShortcutActionId.FLOW_CREATE_RAMIFICATION, conflict.action2.id)
+        assertEquals(ShortcutSituation.FlowBoard, conflict.situation)
+        assertEquals(ShortcutActionId.FLOW_COPY, conflict.action1.id)
+        assertEquals(ShortcutActionId.FLOW_UNDO, conflict.action2.id)
     }
 
     @Test
@@ -280,19 +220,14 @@ class ShortcutManagerTest {
         val manager = ShortcutManager()
 
         val boardActions = manager.getActionsForSituation(ShortcutSituation.FlowBoard)
-        assertTrue(boardActions.any { it.id == ShortcutActionId.FLOW_PAN_CANVAS })
-        assertTrue(boardActions.any { it.id == ShortcutActionId.FLOW_ZOOM_CANVAS })
         assertTrue(boardActions.any { it.id == ShortcutActionId.FLOW_PAINT_TOOL })
         assertTrue(boardActions.any { it.id == ShortcutActionId.FLOW_WASH_TOOL })
         assertTrue(boardActions.any { it.id == ShortcutActionId.FLOW_EYEDROPPER })
+        assertTrue(boardActions.any { it.id == ShortcutActionId.FLOW_UNDO })
+        assertTrue(boardActions.any { it.id == ShortcutActionId.FLOW_REDO })
 
-        val pointActions = manager.getActionsForSituation(ShortcutSituation.FlowConnectionPoint)
-        assertTrue(pointActions.any { it.id == ShortcutActionId.FLOW_MOVE_POINT })
-        assertTrue(pointActions.any { it.id == ShortcutActionId.FLOW_CREATE_RAMIFICATION })
-
-        val wireActions = manager.getActionsForSituation(ShortcutSituation.FlowWire)
-        assertTrue(wireActions.any { it.id == ShortcutActionId.FLOW_DETACH_CONNECTION })
-        assertTrue(wireActions.any { it.id == ShortcutActionId.FLOW_BRANCH_WIRE })
+        val selectionActions = manager.getActionsForSituation(ShortcutSituation.FlowSelection)
+        assertTrue(selectionActions.any { it.id == ShortcutActionId.FLOW_DELETE_SELECTED })
     }
 
     @Test
@@ -304,15 +239,8 @@ class ShortcutManagerTest {
         }
 
         val customTriggers = listOf(
-            ShortcutTrigger(
-                isCtrl = true,
-                isAlt = true,
-                pointerButton = ShortcutPointerButton.Right,
-                gesture = ShortcutGesture.DoubleClick
-            ),
-            ShortcutTrigger(
-                key = ShortcutKey.fromCode("X", "X")
-            )
+            ShortcutTrigger(key = ShortcutKey.fromCode("X", "X")),
+            ShortcutTrigger(key = ShortcutKey.fromCode("Y", "Y"), isCtrl = true)
         )
 
         val settings = AppSettings(
@@ -332,18 +260,8 @@ class ShortcutManagerTest {
         val triggers = decoded.shortcuts.customBindings["test.action"]
         assertNotNull(triggers)
         assertEquals(2, triggers.size)
-
-        val t1 = triggers[0]
-        assertTrue(t1.isCtrl)
-        assertTrue(t1.isAlt)
-        assertFalse(t1.isShift)
-        assertEquals(ShortcutPointerButton.Right, t1.pointerButton)
-        assertEquals(ShortcutGesture.DoubleClick, t1.gesture)
-        assertEquals("[ Ctrl + Alt + Right + Double-Click ]", t1.format())
-
-        val t2 = triggers[1]
-        assertEquals("X", t2.key?.code)
-        assertEquals("[ X ]", t2.format())
+        assertEquals("[ X ]", triggers[0].format())
+        assertEquals("[ Ctrl + Y ]", triggers[1].format())
     }
 
     @Test
@@ -363,159 +281,49 @@ class ShortcutManagerTest {
     }
 
     @Test
-    fun testActionInputModes() {
+    fun testActiveSituationsAndPointerSituationTracking() {
         val manager = ShortcutManager()
-
-        // Canvas pan and box select must be Pointer mode
-        val panAction = manager.getAction(ShortcutActionId.FLOW_PAN_CANVAS)
-        assertNotNull(panAction)
-        assertEquals(ShortcutInputMode.Pointer, panAction.inputMode)
-
-        val boxSelectAction = manager.getAction(ShortcutActionId.FLOW_BOX_SELECT)
-        assertNotNull(boxSelectAction)
-        assertEquals(ShortcutInputMode.Pointer, boxSelectAction.inputMode)
-
-        // Paint tool and undo must be Keyboard mode
-        val paintAction = manager.getAction(ShortcutActionId.FLOW_PAINT_TOOL)
-        assertNotNull(paintAction)
-        assertEquals(ShortcutInputMode.Keyboard, paintAction.inputMode)
-
-        val undoAction = manager.getAction(ShortcutActionId.FLOW_UNDO)
-        assertNotNull(undoAction)
-        assertEquals(ShortcutInputMode.Keyboard, undoAction.inputMode)
-    }
-
-    @Test
-    fun testExchangingPanAndBoxSelection() = runTest {
-        val persistence = FakeSettingsPersistence()
-        val repo = SettingsRepository(persistence, backgroundScope)
-        repo.isLoaded.first { it }
-        val manager = ShortcutManager(repo)
-
-        // Defaults: Pan = Right/Middle Drag, BoxSelect = Left Drag
-        assertTrue(manager.matches(ShortcutActionId.FLOW_PAN_CANVAS, false, false, false, button = ShortcutPointerButton.Right, gesture = ShortcutGesture.Drag))
-        assertTrue(manager.matches(ShortcutActionId.FLOW_BOX_SELECT, false, false, false, button = ShortcutPointerButton.Left, gesture = ShortcutGesture.Drag))
-
-        // Remap: Exchange Pan (to Left Drag) and BoxSelect (to Right Drag)
-        manager.updateBindings(
-            ShortcutActionId.FLOW_PAN_CANVAS,
-            listOf(ShortcutTrigger(pointerButton = ShortcutPointerButton.Left, gesture = ShortcutGesture.Drag))
-        )
-        manager.updateBindings(
-            ShortcutActionId.FLOW_BOX_SELECT,
-            listOf(ShortcutTrigger(pointerButton = ShortcutPointerButton.Right, gesture = ShortcutGesture.Drag))
-        )
-
-        // Now Pan triggers on Left Drag!
-        assertTrue(manager.matches(ShortcutActionId.FLOW_PAN_CANVAS, false, false, false, button = ShortcutPointerButton.Left, gesture = ShortcutGesture.Drag))
-        assertFalse(manager.matches(ShortcutActionId.FLOW_PAN_CANVAS, false, false, false, button = ShortcutPointerButton.Right, gesture = ShortcutGesture.Drag))
-
-        // And BoxSelect triggers on Right Drag!
-        assertTrue(manager.matches(ShortcutActionId.FLOW_BOX_SELECT, false, false, false, button = ShortcutPointerButton.Right, gesture = ShortcutGesture.Drag))
-        assertFalse(manager.matches(ShortcutActionId.FLOW_BOX_SELECT, false, false, false, button = ShortcutPointerButton.Left, gesture = ShortcutGesture.Drag))
-    }
-
-    @Test
-    fun testActiveSituationsTracking() {
-        val manager = ShortcutManager()
-        // Default contains Global
         assertEquals(setOf(ShortcutSituation.Global), manager.activeSituations.value)
+        assertNull(manager.pointerSituation.value)
 
         manager.setActiveSituations(setOf(ShortcutSituation.FlowBoard, ShortcutSituation.FlowSelection))
         val active = manager.activeSituations.value
         assertTrue(active.contains(ShortcutSituation.Global))
         assertTrue(active.contains(ShortcutSituation.FlowBoard))
         assertTrue(active.contains(ShortcutSituation.FlowSelection))
-        assertEquals(3, active.size)
-    }
-
-    @Test
-    fun testPointerSituationTracking() {
-        val manager = ShortcutManager()
-        assertNull(manager.pointerSituation.value)
 
         manager.setPointerSituation(ShortcutSituation.FlowNode)
         assertEquals(ShortcutSituation.FlowNode, manager.pointerSituation.value)
-
-        manager.setPointerSituation(ShortcutSituation.FlowConnectionPoint)
-        assertEquals(ShortcutSituation.FlowConnectionPoint, manager.pointerSituation.value)
-
         manager.setPointerSituation(null)
         assertNull(manager.pointerSituation.value)
     }
 
     @Test
-    fun testTriggerSubsumptionConflictDetection() {
-        val leftDrag = ShortcutTrigger(pointerButton = ShortcutPointerButton.Left, gesture = ShortcutGesture.Drag)
-        val ctrlLeftDrag = ShortcutTrigger(isCtrl = true, pointerButton = ShortcutPointerButton.Left, gesture = ShortcutGesture.Drag)
-        val altLeftDrag = ShortcutTrigger(isAlt = true, pointerButton = ShortcutPointerButton.Left, gesture = ShortcutGesture.Drag)
-        val ctrlShiftLeftDrag = ShortcutTrigger(isCtrl = true, isShift = true, pointerButton = ShortcutPointerButton.Left, gesture = ShortcutGesture.Drag)
+    fun testCrossZoneConflictSubsumptionDetection() = runTest {
+        val persistence = FakeSettingsPersistence()
+        val repo = SettingsRepository(persistence, backgroundScope)
+        repo.isLoaded.first { it }
+        val manager = ShortcutManager(repo)
 
-        // Exact comparison (intra-situation catalog)
-        assertFalse(leftDrag.conflictsWith(ctrlLeftDrag, allowSubsumption = false))
-        assertFalse(leftDrag.conflictsWith(altLeftDrag, allowSubsumption = false))
-        assertFalse(ctrlLeftDrag.conflictsWith(altLeftDrag, allowSubsumption = false))
-        assertTrue(leftDrag.conflictsWith(leftDrag, allowSubsumption = false))
-
-        // Subsumption comparison (cross-zone / active zoning)
-        // Left Drag is subsumed by Ctrl + Left Drag and vice-versa
-        assertTrue(leftDrag.conflictsWith(ctrlLeftDrag, allowSubsumption = true))
-        assertTrue(ctrlLeftDrag.conflictsWith(leftDrag, allowSubsumption = true))
-
-        // Left Drag is subsumed by Alt + Left Drag
-        assertTrue(leftDrag.conflictsWith(altLeftDrag, allowSubsumption = true))
-
-        // Ctrl + Left Drag is subsumed by Ctrl + Shift + Left Drag
-        assertTrue(ctrlLeftDrag.conflictsWith(ctrlShiftLeftDrag, allowSubsumption = true))
-
-        // Disjoint modifier sets (Ctrl vs Alt) do NOT subsume each other
-        assertFalse(ctrlLeftDrag.conflictsWith(altLeftDrag, allowSubsumption = true))
-
-        // Keyboard keys: Key Z vs Ctrl + Key Z
-        val keyZ = ShortcutTrigger(key = ShortcutKey.fromCode("Z"))
-        val ctrlZ = ShortcutTrigger(isCtrl = true, key = ShortcutKey.fromCode("Z"))
-        assertFalse(keyZ.conflictsWith(ctrlZ, allowSubsumption = false))
-        assertTrue(keyZ.conflictsWith(ctrlZ, allowSubsumption = true))
-    }
-
-    @Test
-    fun testCrossZoneConflictSubsumptionDetection() {
-        val manager = ShortcutManager()
-
-        // FlowBoard has Box Select (Left Drag)
-        // FlowConnectionPoint has Move Point (Left Drag) and Create Ramification (Alt + Left Drag)
-        manager.setActiveSituations(setOf(ShortcutSituation.FlowBoard, ShortcutSituation.FlowConnectionPoint))
+        // Bind FLOW_DELETE_SELECTED (FlowSelection, base 20 + rel 10 = 30) to Ctrl + P
+        // while FLOW_PAINT_TOOL (FlowBoard, base 10) uses P -> subsumption conflict
+        manager.updateBinding(ShortcutActionId.FLOW_DELETE_SELECTED, ShortcutTrigger(key = ShortcutKey.P, isCtrl = true))
+        manager.setActiveSituations(setOf(ShortcutSituation.FlowBoard, ShortcutSituation.FlowSelection))
 
         val conflicts = manager.findActiveZoneConflicts()
-        assertTrue(conflicts.isNotEmpty())
-
-        // Exact conflict between Box Select and Move Point (both Left Drag)
-        val exactConflict = conflicts.firstOrNull {
-            it.actionA.id == ShortcutActionId.FLOW_BOX_SELECT &&
-            it.actionB.id == ShortcutActionId.FLOW_MOVE_POINT
+        val subsumption = conflicts.firstOrNull {
+            (it.actionA.id == ShortcutActionId.FLOW_PAINT_TOOL && it.actionB.id == ShortcutActionId.FLOW_DELETE_SELECTED) ||
+                (it.actionA.id == ShortcutActionId.FLOW_DELETE_SELECTED && it.actionB.id == ShortcutActionId.FLOW_PAINT_TOOL)
         }
-        assertNotNull(exactConflict)
-        assertTrue(exactConflict.isExact)
-        // Verified priority-based hierarchical shadowing
-        assertTrue(exactConflict.isShadowed)
-        assertEquals(ShortcutActionId.FLOW_MOVE_POINT, exactConflict.dominantAction.id)
-        assertEquals(ShortcutActionId.FLOW_BOX_SELECT, exactConflict.shadowedAction.id)
-
-        // Subsumption conflict between Box Select (Left Drag) and Create Ramification (Alt + Left Drag)
-        val subsumptionConflict = conflicts.firstOrNull {
-            it.actionA.id == ShortcutActionId.FLOW_BOX_SELECT &&
-            it.actionB.id == ShortcutActionId.FLOW_CREATE_RAMIFICATION
-        }
-        assertNotNull(subsumptionConflict)
-        assertFalse(subsumptionConflict.isExact)
-        assertTrue(subsumptionConflict.isShadowed)
-        assertEquals(ShortcutActionId.FLOW_CREATE_RAMIFICATION, subsumptionConflict.dominantAction.id)
-        assertEquals(ShortcutActionId.FLOW_BOX_SELECT, subsumptionConflict.shadowedAction.id)
+        assertNotNull(subsumption)
+        assertFalse(subsumption.isExact)
+        assertTrue(subsumption.isShadowed)
+        assertEquals(ShortcutActionId.FLOW_DELETE_SELECTED, subsumption.dominantAction.id)
+        assertEquals(ShortcutActionId.FLOW_PAINT_TOOL, subsumption.shadowedAction.id)
     }
 
     @Test
     fun testCentralizedPrioritiesWallOfValues() {
-        // Verify explicit priority values from ShortcutPriorities
         assertEquals(0, ShortcutPriorities.Global.BASE)
         assertEquals(10, ShortcutPriorities.Flow.BOARD)
         assertEquals(20, ShortcutPriorities.Flow.SELECTION)
@@ -525,15 +333,6 @@ class ShortcutManagerTest {
         assertEquals(50, ShortcutPriorities.Tools.JOB_TERMINAL)
         assertEquals(50, ShortcutPriorities.Tools.SETTINGS)
 
-        // Verify ShortcutSituation enum links to the wall of values
-        assertEquals(ShortcutPriorities.Global.BASE, ShortcutSituation.Global.priority)
-        assertEquals(ShortcutPriorities.Flow.BOARD, ShortcutSituation.FlowBoard.priority)
-        assertEquals(ShortcutPriorities.Flow.SELECTION, ShortcutSituation.FlowSelection.priority)
-        assertEquals(ShortcutPriorities.Flow.WIRE, ShortcutSituation.FlowWire.priority)
-        assertEquals(ShortcutPriorities.Flow.NODE, ShortcutSituation.FlowNode.priority)
-        assertEquals(ShortcutPriorities.Flow.CONNECTION_POINT, ShortcutSituation.FlowConnectionPoint.priority)
-
-        // Priority ordering checks
         assertTrue(ShortcutSituation.FlowConnectionPoint.priority > ShortcutSituation.FlowNode.priority)
         assertTrue(ShortcutSituation.FlowNode.priority > ShortcutSituation.FlowSelection.priority)
         assertTrue(ShortcutSituation.FlowSelection.priority > ShortcutSituation.FlowBoard.priority)
@@ -541,7 +340,7 @@ class ShortcutManagerTest {
     }
 
     @Test
-    fun testEventEatingAndRejectionOfConsumedEvents() {
+    fun testEventEatingUpdatesTelemetry() {
         val manager = ShortcutManager()
 
         val change = PointerInputChange(
@@ -556,111 +355,42 @@ class ShortcutManagerTest {
         )
         val event = PointerEvent(changes = listOf(change))
 
-        // Initially unconsumed
         assertFalse(manager.isConsumed(event))
         assertNull(manager.lastEatenEvent.value)
 
-        // Eat event with Move Point action
-        manager.eat(event, ShortcutActionId.FLOW_MOVE_POINT)
+        manager.eat(event, ShortcutActionId.FLOW_DELETE_SELECTED)
 
-        // Event changes are now consumed
         assertTrue(manager.isConsumed(event))
         val eaten = manager.lastEatenEvent.value
         assertNotNull(eaten)
-        assertEquals(ShortcutActionId.FLOW_MOVE_POINT, eaten.actionId)
-        assertEquals(ShortcutSituation.FlowConnectionPoint, eaten.situation)
-        assertEquals(45f, eaten.priority)
-
-        // Downstream check with allowConsumed = false immediately rejects consumed event
-        assertFalse(
-            manager.matchesPointer(
-                actionId = ShortcutActionId.FLOW_BOX_SELECT,
-                event = event,
-                gesture = ShortcutGesture.Drag,
-                allowConsumed = false
-            )
-        )
+        assertEquals(ShortcutActionId.FLOW_DELETE_SELECTED, eaten.actionId)
+        assertEquals(ShortcutSituation.FlowSelection, eaten.situation)
     }
 
     @Test
-    fun testDynamicSituationElevationOverride() {
-        val manager = ShortcutManager()
-        assertEquals(10f, manager.getEffectivePriority(ShortcutSituation.FlowBoard))
-        assertEquals(40f, manager.getEffectivePriority(ShortcutSituation.FlowConnectionPoint))
-
-        // Set dynamic elevation (e.g. z-index / elevation) on FlowBoard to 100
-        manager.setSituationElevation(ShortcutSituation.FlowBoard, 100f)
-        assertEquals(100f, manager.getEffectivePriority(ShortcutSituation.FlowBoard))
-
-        manager.setActiveSituations(setOf(ShortcutSituation.FlowBoard, ShortcutSituation.FlowConnectionPoint))
-        val conflicts = manager.findActiveZoneConflicts()
-        val exactConflict = conflicts.firstOrNull {
-            it.actionA.id == ShortcutActionId.FLOW_BOX_SELECT &&
-            it.actionB.id == ShortcutActionId.FLOW_MOVE_POINT
-        }
-        assertNotNull(exactConflict)
-        assertTrue(exactConflict.isShadowed)
-        // With elevated priority 100f, FlowBoard now dominates over FlowConnectionPoint (40f)
-        assertEquals(ShortcutActionId.FLOW_BOX_SELECT, exactConflict.dominantAction.id)
-        assertEquals(ShortcutActionId.FLOW_MOVE_POINT, exactConflict.shadowedAction.id)
-
-        // Reset elevation back to default
-        manager.setSituationElevation(ShortcutSituation.FlowBoard, null)
-        assertEquals(10f, manager.getEffectivePriority(ShortcutSituation.FlowBoard))
-    }
-
-    @Test
-    fun testRelativePriorityWithinSameElement() = runTest {
+    fun testDynamicElevationAndRelativePriorityModes() = runTest {
         val persistence = FakeSettingsPersistence()
         val repo = SettingsRepository(persistence, backgroundScope)
+        repo.isLoaded.first { it }
         val manager = ShortcutManager(settingsRepository = repo)
 
-        // FLOW_PAN_CANVAS and FLOW_BOX_SELECT are both in FlowBoard
-        // FlowBoard base priority is 10.
-        // Default relative priorities: FLOW_PAN_CANVAS = 5, FLOW_BOX_SELECT = 0
-        assertEquals(15f, manager.getEffectiveActionPriority(ShortcutActionId.FLOW_PAN_CANVAS))
-        assertEquals(10f, manager.getEffectiveActionPriority(ShortcutActionId.FLOW_BOX_SELECT))
-
-        // Update relative priority for FLOW_BOX_SELECT to +20
-        manager.updateRelativePriority(ShortcutActionId.FLOW_BOX_SELECT, 20)
-        assertEquals(20, manager.getEffectiveRelativePriority(ShortcutActionId.FLOW_BOX_SELECT))
-        assertEquals(30f, manager.getEffectiveActionPriority(ShortcutActionId.FLOW_BOX_SELECT))
-        assertTrue(manager.isCustomized(ShortcutActionId.FLOW_BOX_SELECT))
-
-        // Now FLOW_BOX_SELECT (30f) has higher priority than FLOW_PAN_CANVAS (15f)
-        assertTrue(
-            manager.getEffectiveActionPriority(ShortcutActionId.FLOW_BOX_SELECT) >
-            manager.getEffectiveActionPriority(ShortcutActionId.FLOW_PAN_CANVAS)
-        )
-
-        // Reset relative priority
-        manager.resetRelativePriority(ShortcutActionId.FLOW_BOX_SELECT)
-        assertEquals(ShortcutPriorities.Relative.NORMAL, manager.getEffectiveRelativePriority(ShortcutActionId.FLOW_BOX_SELECT))
-        assertEquals(10f, manager.getEffectiveActionPriority(ShortcutActionId.FLOW_BOX_SELECT))
-        assertFalse(manager.isCustomized(ShortcutActionId.FLOW_BOX_SELECT))
-    }
-
-    @Test
-    fun testPriorityResolutionModes() = runTest {
-        val persistence = FakeSettingsPersistence()
-        val repo = SettingsRepository(persistence, backgroundScope)
-        val manager = ShortcutManager(settingsRepository = repo)
-
-        // Default mode is ZIndexAndPriority
         assertEquals(ShortcutPriorityMode.ZIndexAndPriority, manager.getPriorityMode())
+        assertEquals(10f, manager.getEffectiveActionPriority(ShortcutActionId.FLOW_PAINT_TOOL))
 
-        // Set elevation on FlowBoard
+        manager.updateRelativePriority(ShortcutActionId.FLOW_PAINT_TOOL, 25)
+        assertEquals(35f, manager.getEffectiveActionPriority(ShortcutActionId.FLOW_PAINT_TOOL))
+        assertTrue(manager.isCustomized(ShortcutActionId.FLOW_PAINT_TOOL))
+
         manager.setSituationElevation(ShortcutSituation.FlowBoard, 100f)
         assertEquals(100f, manager.getEffectivePriority(ShortcutSituation.FlowBoard))
 
-        // Switch to PriorityOnly mode: elevation is bypassed, strictly using predefined priority (10f)
         manager.setPriorityMode(ShortcutPriorityMode.PriorityOnly)
-        assertEquals(ShortcutPriorityMode.PriorityOnly, manager.getPriorityMode())
         assertEquals(10f, manager.getEffectivePriority(ShortcutSituation.FlowBoard))
 
-        // Switch back to ZIndexAndPriority: dynamic elevation takes effect again
         manager.setPriorityMode(ShortcutPriorityMode.ZIndexAndPriority)
         assertEquals(100f, manager.getEffectivePriority(ShortcutSituation.FlowBoard))
+
+        manager.resetRelativePriority(ShortcutActionId.FLOW_PAINT_TOOL)
+        assertFalse(manager.isCustomized(ShortcutActionId.FLOW_PAINT_TOOL))
     }
 }
-

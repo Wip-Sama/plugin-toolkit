@@ -8,7 +8,7 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.ViewSidebar
+import androidx.compose.material.icons.automirrored.filled.ViewSidebar
 import androidx.compose.material.icons.filled.WebAsset
 import kotlin.math.round
 import kotlin.math.roundToInt
@@ -99,7 +99,7 @@ fun SettingsRegistryBuilder.appearanceDefinitions() {
                 dropdown(
                     AppearanceSettings::sidebarStartMode,
                     Res.string.setting_sidebar_start_mode,
-                    Icons.Default.ViewSidebar,
+                    Icons.AutoMirrored.Filled.ViewSidebar,
                     options = SidebarStartMode.entries,
                     subtitle = SettingText.Resource(Res.string.setting_sidebar_start_mode_subtitle),
                     labelProvider = { mode ->
@@ -114,7 +114,7 @@ fun SettingsRegistryBuilder.appearanceDefinitions() {
                 switch(
                     AppearanceSettings::compactPanelsByDefault,
                     Res.string.setting_compact_panels_default,
-                    Icons.Default.ViewSidebar,
+                    Icons.AutoMirrored.Filled.ViewSidebar,
                     subtitle = SettingText.Resource(Res.string.setting_compact_panels_default_subtitle)
                 ) { copy(compactPanelsByDefault = it) }
             }

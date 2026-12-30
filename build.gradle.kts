@@ -4,13 +4,25 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.zip.ZipFile
 import org.gradle.api.DefaultTask
+import org.gradle.api.attributes.Category
+import org.gradle.api.attributes.LibraryElements
+import org.gradle.api.attributes.Usage
+import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.plugins.JavaPluginExtension
 import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
-import org.gradle.jvm.tasks.Jar
+import org.gradle.jvm.toolchain.JavaLanguageVersion
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
+import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
+import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 
 plugins {
     // this is necessary to avoid the plugins to be loaded multiple times
@@ -22,9 +34,42 @@ plugins {
     alias(libs.plugins.kotlin.jvm) apply false
     alias(libs.plugins.dokka) apply false
     alias(libs.plugins.kover)
+    alias(libs.plugins.binary.compatibility.validator)
 }
 
-val minTotalCoveragePercent = 10
+apiValidation {
+    ignoredProjects += subprojects
+        .filter { it.path != ":plugin-api" }
+        .map { it.name }
+}
+
+val minTotalCoveragePercent = 50
+val jvmToolchainVersion = 21
+
+subprojects {
+    pluginManager.withPlugin("java") {
+        extensions.configure<JavaPluginExtension> {
+            toolchain {
+                languageVersion.set(JavaLanguageVersion.of(jvmToolchainVersion))
+            }
+        }
+    }
+    pluginManager.withPlugin("org.jetbrains.kotlin.multiplatform") {
+        extensions.configure<KotlinMultiplatformExtension> {
+            jvmToolchain(jvmToolchainVersion)
+        }
+    }
+    pluginManager.withPlugin("org.jetbrains.kotlin.jvm") {
+        extensions.configure<KotlinJvmProjectExtension> {
+            jvmToolchain(jvmToolchainVersion)
+        }
+    }
+    tasks.withType<KotlinJvmCompile>().configureEach {
+        compilerOptions {
+            jvmTarget.set(JvmTarget.JVM_21)
+        }
+    }
+}
 
 kover {
     reports {
@@ -48,24 +93,53 @@ kover {
     }
 }
 
+val minimalExamplePlugin = configurations.dependencyScope("minimalExamplePlugin")
+val minimalExamplePluginJar = configurations.resolvable("minimalExamplePluginJar") {
+    extendsFrom(minimalExamplePlugin.get())
+    isTransitive = false
+    attributes {
+        attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage::class.java, Usage.JAVA_RUNTIME))
+        attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category::class.java, Category.LIBRARY))
+        attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements::class.java, LibraryElements.JAR))
+    }
+}
+
+val completeExamplePlugin = configurations.dependencyScope("completeExamplePlugin")
+val completeExamplePluginJar = configurations.resolvable("completeExamplePluginJar") {
+    extendsFrom(completeExamplePlugin.get())
+    isTransitive = false
+    attributes {
+        attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage::class.java, Usage.JAVA_RUNTIME))
+        attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category::class.java, Category.LIBRARY))
+        attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements::class.java, LibraryElements.JAR))
+    }
+}
+
 // Aggregate coverage from all subprojects into the root report
 dependencies {
     kover(project(":shared:core"))
     kover(project(":shared:logic"))
+    kover(project(":shared:control"))
     kover(project(":shared:gui"))
     kover(project(":plugin-api"))
+    kover(project(":plugin-ksp"))
     kover(project(":apps:cliApp"))
     kover(project(":apps:desktopApp"))
+    kover(project(":apps:standaloneRunner"))
     kover(project(":plugins:completeExample"))
     kover(project(":plugins:minimalExample"))
+    add(minimalExamplePlugin.name, project(":plugins:minimalExample"))
+    add(completeExamplePlugin.name, project(":plugins:completeExample"))
 }
 
 abstract class BuildLocalPluginRepoTask : DefaultTask() {
-    @get:InputFile
-    abstract val minimalJar: RegularFileProperty
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val minimalJarFiles: ConfigurableFileCollection
 
-    @get:InputFile
-    abstract val completeJar: RegularFileProperty
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val completeJarFiles: ConfigurableFileCollection
 
     @get:InputFile
     @get:Optional
@@ -84,8 +158,8 @@ abstract class BuildLocalPluginRepoTask : DefaultTask() {
         File(repoRoot, "flows").mkdirs()
 
         val pluginSpecs = listOf(
-            Triple(minimalJar.get().asFile, "minimalExample", null),
-            Triple(completeJar.get().asFile, "completeExample", completeChangelog.orNull?.asFile)
+            Triple(minimalJarFiles.singleFile, "minimalExample", null),
+            Triple(completeJarFiles.singleFile, "completeExample", completeChangelog.orNull?.asFile)
         )
 
         val slurper = JsonSlurper()
@@ -163,18 +237,14 @@ abstract class BuildLocalPluginRepoTask : DefaultTask() {
     }
 }
 
-evaluationDependsOn(":plugins:minimalExample")
-evaluationDependsOn(":plugins:completeExample")
-
 tasks.register<BuildLocalPluginRepoTask>("buildLocalPluginRepo") {
     group = "plugin development"
     description = "Builds minimalExample and completeExample JARs and packages them into a local plugin repository under build/local-plugin-repo."
-    dependsOn(":plugins:minimalExample:jar", ":plugins:completeExample:jar")
 
-    minimalJar.set(project(":plugins:minimalExample").tasks.named<Jar>("jar").flatMap { it.archiveFile })
-    completeJar.set(project(":plugins:completeExample").tasks.named<Jar>("jar").flatMap { it.archiveFile })
-    val changelogFile = file("plugins/completeExample/changelog.md")
-    if (changelogFile.exists()) {
+    minimalJarFiles.from(minimalExamplePluginJar)
+    completeJarFiles.from(completeExamplePluginJar)
+    val changelogFile = layout.projectDirectory.file("plugins/completeExample/changelog.md")
+    if (changelogFile.asFile.exists()) {
         completeChangelog.set(changelogFile)
     }
     outputDir.set(layout.buildDirectory.dir("local-plugin-repo"))

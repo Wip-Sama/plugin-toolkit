@@ -27,6 +27,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -43,12 +47,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,7 +71,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -73,11 +80,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.window.Dialog
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 import org.wip.plugintoolkit.core.theme.ColorEngine
 import org.wip.plugintoolkit.core.theme.ToolkitTheme
+import org.wip.plugintoolkit.core.utils.PlatformUtils
 import org.wip.plugintoolkit.features.colorpicker.logic.ColorPickerHelper
 import org.wip.plugintoolkit.features.colorpicker.model.ColorPickerType
 import org.wip.plugintoolkit.features.colorpicker.model.Colors
@@ -287,13 +296,16 @@ fun ColorPickerDialog(
         }
     }
 
-    val clipboardManager = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
     val coroutineScope = rememberCoroutineScope()
     val savedColorsScrollState = rememberScrollState()
     var swatchMenuIndex by remember { mutableStateOf<Int?>(null) }
 
-    val isCurrentColorSaved = remember(color, savedColors.toList()) {
-        savedColors.any { it.toArgb() == color.toArgb() }
+    val isCurrentColorSaved by remember(color) {
+        derivedStateOf {
+            val targetArgb = color.toArgb()
+            savedColors.any { it.toArgb() == targetArgb }
+        }
     }
 
     Dialog(onDismissRequest = onDismissRequest) {
@@ -368,7 +380,10 @@ fun ColorPickerDialog(
                         hue = currentHue,
                         showSliders = false,
                         onPickedColor = { newColor ->
-                            onExternalColorSelected(newColor, currentHue)
+                            onExternalColorSelected(
+                                newColor = newColor,
+                                newHue = if (type is ColorPickerType.Classic) currentHue else null
+                            )
                         }
                     )
                 }
@@ -381,10 +396,12 @@ fun ColorPickerDialog(
                 ) {
                     IconButton(
                         onClick = {
-                            val clip = clipboardManager.getText()?.text
-                            if (!clip.isNullOrBlank()) {
-                                ColorPickerHelper.parseAnyColor(clip)?.let { parsed ->
-                                    onExternalColorSelected(parsed)
+                            coroutineScope.launch {
+                                val clip = PlatformUtils.readClipboardText(clipboard)
+                                if (!clip.isNullOrBlank()) {
+                                    ColorPickerHelper.parseAnyColor(clip)?.let { parsed ->
+                                        onExternalColorSelected(parsed)
+                                    }
                                 }
                             }
                         },
@@ -708,7 +725,7 @@ private fun FormatInputRow(
                 Row(
                     modifier = Modifier
                         .fillMaxHeight()
-                        .padding(horizontal = ToolkitTheme.spacing.smallMedium),
+                        .padding(horizontal = ToolkitTheme.spacing.sm),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
                 ) {
@@ -1031,10 +1048,26 @@ private fun ChannelInputBox(
     tooltipRes: StringResource? = null,
     onValueChanged: (String) -> Unit
 ) {
-    var text by remember(value) { mutableStateOf(value) }
+    val textFieldState = rememberTextFieldState(initialText = value)
+    val latestOnValueChanged by rememberUpdatedState(onValueChanged)
+    var pendingUserEdit by remember { mutableStateOf(false) }
 
     LaunchedEffect(value) {
-        text = value
+        if (textFieldState.text.toString() != value) {
+            pendingUserEdit = false
+            textFieldState.setTextAndPlaceCursorAtEnd(value)
+        }
+    }
+
+    LaunchedEffect(textFieldState) {
+        snapshotFlow { textFieldState.text.toString() }
+            .distinctUntilChanged()
+            .collect { newStr ->
+                if (pendingUserEdit) {
+                    pendingUserEdit = false
+                    latestOnValueChanged(newStr)
+                }
+            }
     }
 
     val boxModifier = if (tooltipRes != null) {
@@ -1052,12 +1085,11 @@ private fun ChannelInputBox(
         contentAlignment = Alignment.Center
     ) {
         BasicTextField(
-            value = text,
-            onValueChange = { newStr ->
-                text = newStr
-                onValueChanged(newStr)
+            state = textFieldState,
+            inputTransformation = InputTransformation {
+                pendingUserEdit = true
             },
-            singleLine = true,
+            lineLimits = TextFieldLineLimits.SingleLine,
             textStyle = ToolkitTheme.codeSmall.copy(
                 color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center

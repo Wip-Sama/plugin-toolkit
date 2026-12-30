@@ -12,6 +12,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -43,6 +45,9 @@ import java.io.File
 import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.stringResource
 import org.wip.plugintoolkit.api.sdui.UiDropTarget
 import org.wip.plugintoolkit.api.sdui.UiEvent
@@ -324,6 +329,11 @@ internal object SduiDropPathResolver {
         val max = target.maxFiles
         return if (max != null && max > 0) decoded.take(max) else decoded
     }
+
+    suspend fun filterDroppedPathsOffMain(rawUrisOrPaths: List<String>, target: UiDropTarget): List<String> =
+        withContext(Dispatchers.IO) {
+            filterDroppedPaths(rawUrisOrPaths, target)
+        }
 }
 
 /**
@@ -473,7 +483,11 @@ internal fun Modifier.sduiDropTarget(
     val overlayAlpha = ToolkitTheme.opacity.textFieldContainer
     val badgeBgAlpha = ToolkitTheme.opacity.almostOpaque
 
-    val target = remember(nodeId, dropTarget, onEvent) {
+    val coroutineScope = rememberCoroutineScope()
+    val currentDropTarget by rememberUpdatedState(dropTarget)
+    val currentOnEvent by rememberUpdatedState(onEvent)
+
+    val target = remember(nodeId) {
         object : DragAndDropTarget {
             override fun onEntered(event: DragAndDropEvent) {
                 isHovering = true
@@ -490,15 +504,22 @@ internal fun Modifier.sduiDropTarget(
             override fun onDrop(event: DragAndDropEvent): Boolean {
                 isHovering = false
                 val filesData = event.dragData() as? DragData.FilesList ?: return false
-                val accepted = SduiDropPathResolver.filterDroppedPaths(filesData.readFiles(), dropTarget)
-                if (accepted.isEmpty()) return false
-                onEvent(
-                    UiEvent.FilesDropped(
-                        nodeId = nodeId,
-                        action = dropTarget.action,
-                        paths = accepted
-                    )
-                )
+                val rawFiles = filesData.readFiles()
+                if (rawFiles.isEmpty()) return false
+                val activeTarget = currentDropTarget
+                if (!activeTarget.acceptFiles && !activeTarget.acceptDirectories) return false
+                coroutineScope.launch {
+                    val accepted = SduiDropPathResolver.filterDroppedPathsOffMain(rawFiles, activeTarget)
+                    if (accepted.isNotEmpty()) {
+                        currentOnEvent(
+                            UiEvent.FilesDropped(
+                                nodeId = nodeId,
+                                action = activeTarget.action,
+                                paths = accepted
+                            )
+                        )
+                    }
+                }
                 return true
             }
         }

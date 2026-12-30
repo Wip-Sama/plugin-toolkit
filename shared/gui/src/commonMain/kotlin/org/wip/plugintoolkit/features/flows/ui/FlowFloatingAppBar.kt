@@ -40,6 +40,7 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -48,6 +49,7 @@ import androidx.compose.material3.TooltipAnchorPosition
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -733,10 +735,20 @@ private fun SplineSettingsCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
+            val sliderState = remember {
+                SliderState(value = connectionRoundness, trackRange = 0f..1f)
+            }
+            LaunchedEffect(connectionRoundness) {
+                if (sliderState.value != connectionRoundness) {
+                    sliderState.value = connectionRoundness
+                }
+            }
             Slider(
-                value = connectionRoundness,
-                onValueChange = onChangeConnectionRoundness,
-                valueRange = 0f..1f,
+                state = sliderState,
+                onValueChange = { value ->
+                    sliderState.value = value
+                    onChangeConnectionRoundness(value)
+                },
                 modifier = Modifier.testTag("spline_roundness_slider")
             )
         }

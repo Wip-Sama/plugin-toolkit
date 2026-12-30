@@ -6,7 +6,8 @@ import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.automirrored.filled.List
 import org.wip.plugintoolkit.features.settings.model.AppSettings
 import org.wip.plugintoolkit.features.settings.model.LogLevel
 import org.wip.plugintoolkit.features.settings.model.LoggingSettings
@@ -15,7 +16,24 @@ import org.wip.plugintoolkit.features.settings.utils.SettingText
 import org.wip.plugintoolkit.features.settings.utils.SettingsRegistryBuilder
 import org.wip.plugintoolkit.features.settings.utils.bindGroup
 import org.wip.plugintoolkit.features.settings.viewmodel.SettingsViewModel
-import plugintoolkit.composeapp.generated.resources.*
+import plugintoolkit.composeapp.generated.resources.Res
+import plugintoolkit.composeapp.generated.resources.section_logging
+import plugintoolkit.composeapp.generated.resources.setting_compress_old_logs
+import plugintoolkit.composeapp.generated.resources.setting_compress_old_logs_subtitle
+import plugintoolkit.composeapp.generated.resources.setting_compressed_logs_to_keep
+import plugintoolkit.composeapp.generated.resources.setting_compressed_logs_to_keep_subtitle
+import plugintoolkit.composeapp.generated.resources.setting_log_level
+import plugintoolkit.composeapp.generated.resources.setting_log_level_subtitle
+import plugintoolkit.composeapp.generated.resources.setting_logs_to_keep
+import plugintoolkit.composeapp.generated.resources.setting_logs_to_keep_subtitle
+import plugintoolkit.composeapp.generated.resources.setting_max_log_file_size_mb
+import plugintoolkit.composeapp.generated.resources.setting_max_log_file_size_mb_subtitle
+import plugintoolkit.composeapp.generated.resources.setting_max_total_log_size_mb
+import plugintoolkit.composeapp.generated.resources.setting_max_total_log_size_mb_subtitle
+import plugintoolkit.composeapp.generated.resources.setting_open_latest_log
+import plugintoolkit.composeapp.generated.resources.setting_open_latest_log_subtitle
+import plugintoolkit.composeapp.generated.resources.setting_open_log_folder
+import plugintoolkit.composeapp.generated.resources.setting_open_log_folder_subtitle
 
 /**
  * Registers application logging severity and retention policy settings.
@@ -27,7 +45,7 @@ fun SettingsRegistryBuilder.loggingDefinitions(viewModel: SettingsViewModel) {
                 dropdown(
                     LoggingSettings::level,
                     Res.string.setting_log_level,
-                    Icons.Default.List,
+                    Icons.AutoMirrored.Filled.List,
                     options = LogLevel.entries,
                     subtitle = SettingText.Resource(Res.string.setting_log_level_subtitle),
                     labelProvider = { it.name }
@@ -56,6 +74,22 @@ fun SettingsRegistryBuilder.loggingDefinitions(viewModel: SettingsViewModel) {
                     subtitle = SettingText.Resource(Res.string.setting_compressed_logs_to_keep_subtitle),
                     enabled = { it.logging.compressOldLogs }
                 ) { copy(compressedLogsToKeep = it) }
+
+                numeric(
+                    LoggingSettings::maxLogFileSizeMb,
+                    Res.string.setting_max_log_file_size_mb,
+                    Icons.Default.Description,
+                    range = LoggingSettings.MIN_MAX_LOG_FILE_SIZE_MB..LoggingSettings.MAX_MAX_LOG_FILE_SIZE_MB,
+                    subtitle = SettingText.Resource(Res.string.setting_max_log_file_size_mb_subtitle)
+                ) { copy(maxLogFileSizeMb = it) }
+
+                numeric(
+                    LoggingSettings::maxTotalLogSizeMb,
+                    Res.string.setting_max_total_log_size_mb,
+                    Icons.Default.Storage,
+                    range = LoggingSettings.MIN_MAX_TOTAL_LOG_SIZE_MB..LoggingSettings.MAX_MAX_TOTAL_LOG_SIZE_MB,
+                    subtitle = SettingText.Resource(Res.string.setting_max_total_log_size_mb_subtitle)
+                ) { copy(maxTotalLogSizeMb = it) }
             }
 
             SettingAction(

@@ -4,63 +4,107 @@ import org.wip.plugintoolkit.api.PluginEntry
 import java.net.URL
 import java.net.URLClassLoader
 
+/**
+ * Plugin classloader that enforces child-first loading and restricts parent delegation to an
+ * explicit allowlist of JDK platform packages and `:plugin-api` runtime ABI packages.
+ *
+ * Host internal classes (such as `SecureStorage`, `AppLockManager`, `SettingsRepository`,
+ * `PluginManager`, `JobManager`, `DynamicHostFileSystem`, and `org.koin.core.context.*`) are
+ * never delegated to the parent or system classloader.
+ */
 class ChildFirstClassLoader(
     urls: Array<URL>,
     parent: ClassLoader
 ) : URLClassLoader(urls, parent) {
 
-    private val systemClassLoader = getSystemClassLoader()
+    private val platformClassLoader: ClassLoader = ClassLoader.getPlatformClassLoader()
 
     override fun loadClass(name: String, resolve: Boolean): Class<*> {
         synchronized(getClassLoadingLock(name)) {
-            // First, check if the class has already been loaded
-            var c = findLoadedClass(name)
+            var loaded = findLoadedClass(name)
 
-            if (c == null) {
-                // Determine if we should delegate to parent first for this class
-                // Core java classes and plugin API classes MUST come from parent
-                val apiPackagePrefix = PluginEntry::class.java.name.substringBeforeLast(".") + "."
-                val isSharedClass = name.startsWith("java.") ||
-                        name.startsWith("javax.") ||
-                        name.startsWith("kotlin.") ||
-                        name.startsWith("kotlinx.") ||
-                        name.startsWith(apiPackagePrefix) ||
-                        name.startsWith("org.koin.") // Keep Koin shared if we want types to match, though the Koin instance is isolated
-
-                if (isSharedClass) {
-                    try {
-                        c = super.loadClass(name, resolve)
-                    } catch (e: ClassNotFoundException) {
-                        // Ignore, will try to find it locally below (unlikely for java/kotlin)
+            if (loaded == null) {
+                loaded = when {
+                    isJdkPlatformClass(name) -> {
+                        loadFromPlatformOrLocal(name)
                     }
-                }
-
-                if (c == null) {
-                    try {
-                        // Try to load from the plugin JAR first
-                        c = findClass(name)
-                    } catch (e: ClassNotFoundException) {
-                        // If not found locally, and not already checked parent, delegate to parent
-                        if (!isSharedClass) {
-                            c = try {
-                                super.loadClass(name, resolve)
-                            } catch (e2: ClassNotFoundException) {
-                                // Last resort: system class loader
-                                systemClassLoader.loadClass(name)
-                            }
-                        }
+                    isAllowedParentApiClass(name) -> {
+                        loadFromParentOrLocal(name)
+                    }
+                    else -> {
+                        // Never fall back to parent/system classloaders for non-allowlisted classes.
+                        findClass(name)
                     }
                 }
             }
 
-            if (c != null) {
-                if (resolve) {
-                    resolveClass(c)
-                }
-                return c
+            if (resolve) {
+                resolveClass(loaded)
             }
+            return loaded
+        }
+    }
 
-            throw ClassNotFoundException(name)
+    private fun loadFromPlatformOrLocal(name: String): Class<*> {
+        return try {
+            platformClassLoader.loadClass(name)
+        } catch (_: ClassNotFoundException) {
+            // Allow plugin-bundled javax/extension classes if not present on the JDK platform loader.
+            findClass(name)
+        }
+    }
+
+    private fun loadFromParentOrLocal(name: String): Class<*> {
+        return try {
+            super.loadClass(name, false)
+        } catch (_: ClassNotFoundException) {
+            findClass(name)
+        }
+    }
+
+    companion object {
+        private val API_PACKAGE_PREFIX: String =
+            PluginEntry::class.java.name.substringBeforeLast('.') + "."
+
+        private val JDK_PACKAGE_PREFIXES: List<String> = listOf(
+            "java.",
+            "javax.",
+            "jdk.",
+            "sun.",
+            "org.w3c.dom.",
+            "org.xml.sax.",
+            "org.ietf.jgss."
+        )
+
+        // Coverage instrumentation injected on the bootstrap classpath during test runs (e.g. Kover).
+        // Delegates only to platformClassLoader (bootstrap + platform), never the host app classpath.
+        private val BOOTSTRAP_AGENT_PREFIXES: List<String> = listOf(
+            "com.intellij.rt.coverage."
+        )
+
+        private val ALLOWED_PARENT_API_PREFIXES: List<String> = listOf(
+            API_PACKAGE_PREFIX,
+            "kotlin.",
+            "kotlinx.coroutines.",
+            "kotlinx.serialization.",
+            "org.jetbrains.annotations.",
+            "org.koin."
+        )
+
+        private val BLOCKED_PARENT_API_PREFIXES: List<String> = listOf(
+            "org.koin.core.context."
+        )
+
+        internal fun isJdkPlatformClass(name: String): Boolean {
+            return JDK_PACKAGE_PREFIXES.any { name.startsWith(it) } ||
+                BOOTSTRAP_AGENT_PREFIXES.any { name.startsWith(it) }
+        }
+
+        internal fun isAllowedParentApiClass(name: String): Boolean {
+            if (BLOCKED_PARENT_API_PREFIXES.any { name.startsWith(it) }) {
+                return false
+            }
+            return ALLOWED_PARENT_API_PREFIXES.any { name.startsWith(it) }
         }
     }
 }

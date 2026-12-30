@@ -1,6 +1,7 @@
 package org.wip.plugintoolkit.features.plugin.logic
 
 import co.touchlab.kermit.Logger
+import org.wip.plugintoolkit.core.utils.FileUtils
 import org.wip.plugintoolkit.features.settings.logic.SettingsRepository
 
 /**
@@ -18,13 +19,15 @@ class PluginFolderManager(
      */
     suspend fun removeManagedFolder(folderPath: String): Result<Unit> {
         val defaultFolder = registry.getDefaultPluginFolder()
-        if (folderPath.replace('\\', '/').removeSuffix("/") == defaultFolder.replace('\\', '/').removeSuffix("/")) {
+        val normalizedFolder = PluginPathValidation.normalizeManagedFolderPath(folderPath)
+        val normalizedDefault = PluginPathValidation.normalizeManagedFolderPath(defaultFolder)
+        val ignoreCase = FileUtils.isWindows
+        if (normalizedFolder.equals(normalizedDefault, ignoreCase = ignoreCase)) {
             return Result.failure(Exception("Cannot remove default plugins folder"))
         }
 
-        val normalizedFolder = folderPath.replace('\\', '/').removeSuffix("/")
         val pluginsInFolder = registry.installedPlugins.value.filter {
-            it.installPath.replace('\\', '/').removeSuffix("/").startsWith(normalizedFolder)
+            PluginPathValidation.isPathWithinManagedFolder(it.installPath, normalizedFolder)
         }
         val pkgs = pluginsInFolder.map { it.pkg }
 
@@ -35,7 +38,8 @@ class PluginFolderManager(
         // Remove from settings
         settingsRepository.updateSettings { settings ->
             val updatedFolders = settings.extensions.pluginFolders.filter {
-                it.replace('\\', '/').removeSuffix("/") != normalizedFolder
+                !PluginPathValidation.normalizeManagedFolderPath(it)
+                    .equals(normalizedFolder, ignoreCase = ignoreCase)
             }
             settings.copy(extensions = settings.extensions.copy(pluginFolders = updatedFolders))
         }

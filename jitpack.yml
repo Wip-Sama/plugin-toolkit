@@ -1,6 +1,7 @@
+# Aligned with gradle/gradle-daemon-jvm.properties (toolchainVersion=21)
 jdk:
   - openjdk21
 before_install:
   - chmod +x gradlew
 install:
-  - ./gradlew :plugin-api:publishToMavenLocal -Dmaven.repo.local=$HOME/.m2/repository
+  - ./gradlew :plugin-api:publishToMavenLocal :plugin-ksp:publishToMavenLocal -Dmaven.repo.local=$HOME/.m2/repository -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -Dorg.gradle.java.installations.auto-download=false --console=plain

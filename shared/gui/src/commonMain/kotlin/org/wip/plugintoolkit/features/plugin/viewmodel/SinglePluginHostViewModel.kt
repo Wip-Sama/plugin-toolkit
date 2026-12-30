@@ -21,7 +21,7 @@ import org.wip.plugintoolkit.api.Capability
 import org.wip.plugintoolkit.api.PluginEntry
 import org.wip.plugintoolkit.api.PluginManifest
 import org.wip.plugintoolkit.core.model.localized
-import org.wip.plugintoolkit.core.model.resolveNonComposable
+import org.wip.plugintoolkit.core.model.resolveSuspend
 import org.wip.plugintoolkit.core.notification.NotificationService
 import org.wip.plugintoolkit.features.job.logic.JobManager
 import org.wip.plugintoolkit.features.job.model.BackgroundJob
@@ -178,7 +178,7 @@ class SinglePluginHostViewModel(
                     continue
                 }
 
-                val pat = pattern ?: continue
+                val pat = pattern
                 var resolvedPath: String = pat
                 var canEvaluate = true
                 val regex = Regex("\\{([^}]+)\\}")
@@ -367,8 +367,10 @@ class SinglePluginHostViewModel(
         val newStore = currentStore.copy(capabilityParams = updatedCapabilityParams)
         pluginManager.savePluginSettings(pluginId, newStore)
 
-        notificationService.toast(
-            message = Res.string.capability_defaults_saved.localized.resolveNonComposable(capability.name)
-        )
+        viewModelScope.launch {
+            notificationService.toast(
+                message = Res.string.capability_defaults_saved.localized.resolveSuspend(capability.name)
+            )
+        }
     }
 }

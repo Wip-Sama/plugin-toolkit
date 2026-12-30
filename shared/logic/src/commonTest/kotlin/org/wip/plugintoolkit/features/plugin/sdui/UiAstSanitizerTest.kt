@@ -19,10 +19,14 @@ import org.wip.plugintoolkit.api.sdui.FloatingAnchor
 import org.wip.plugintoolkit.api.sdui.FloatingPanelNode
 import org.wip.plugintoolkit.api.sdui.FlowRowNode
 import org.wip.plugintoolkit.api.sdui.GridNode
+import org.wip.plugintoolkit.api.sdui.ImageCompareNode
+import org.wip.plugintoolkit.api.sdui.ImageNode
 import org.wip.plugintoolkit.api.sdui.KeyValueEntry
 import org.wip.plugintoolkit.api.sdui.KeyValueListNode
+import org.wip.plugintoolkit.api.sdui.ListItemNode
 import org.wip.plugintoolkit.api.sdui.LoadingIndicatorNode
 import org.wip.plugintoolkit.api.sdui.MarkdownTextNode
+import org.wip.plugintoolkit.api.sdui.MediaPlayerNode
 import org.wip.plugintoolkit.api.sdui.MenuNode
 import org.wip.plugintoolkit.api.sdui.MultiSelectDropdownNode
 import org.wip.plugintoolkit.api.sdui.NormalizedPoint
@@ -52,6 +56,7 @@ import org.wip.plugintoolkit.api.sdui.UiDropTarget
 import org.wip.plugintoolkit.api.sdui.UiModifier
 import org.wip.plugintoolkit.api.sdui.UiNodeTree
 import org.wip.plugintoolkit.api.sdui.UiShortcut
+import org.wip.plugintoolkit.api.sdui.VectorPathData
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -629,6 +634,267 @@ class UiAstSanitizerTest {
         assertIs<ErrorBoundaryNode>(root.children[5])
         assertEquals(0, assertIs<ScrollableColumnNode>(root.children[6]).scrollToIndex)
         assertEquals(0, assertIs<GridNode>(root.children[7]).scrollToIndex)
+    }
+
+    @Test
+    fun testScaffoldDropsRejectedFloatingPanelsAndSanitizesValidPanelChildren() {
+        val scaffoldTree = UiNodeTree(
+            root = ScaffoldNode(
+                id = "scaffold_root",
+                content = TextNode(id = "shared_id", text = "Main"),
+                floatingPanels = listOf(
+                    // Duplicate ID colliding with main content -> must NOT pass through unsanitized
+                    FloatingPanelNode(
+                        id = "shared_id",
+                        anchor = FloatingAnchor.TOP_START,
+                        children = listOf(TextNode(id = "p1_child", text = "Dup"))
+                    ),
+                    // Invalid negative weight modifier -> must NOT pass through unsanitized
+                    FloatingPanelNode(
+                        id = "bad_weight_panel",
+                        anchor = FloatingAnchor.BOTTOM_END,
+                        modifier = UiModifier(weight = -5f),
+                        children = listOf(TextNode(id = "p2_child", text = "BadMod"))
+                    ),
+                    // Valid floating panel containing an invalid child -> panel kept, child replaced by ErrorBoundaryNode
+                    FloatingPanelNode(
+                        id = "valid_panel",
+                        anchor = FloatingAnchor.TOP_END,
+                        children = listOf(
+                            TextNode(id = "ok_panel_child", text = "OK"),
+                            SliderNode(id = "bad_panel_child", value = 5.0, min = 10.0, max = 1.0)
+                        )
+                    )
+                )
+            )
+        )
+
+        val sanitized = scaffoldTree.sanitize()
+        val root = assertIs<ScaffoldNode>(sanitized.root)
+        assertEquals(1, root.floatingPanels.size)
+        val survivingPanel = root.floatingPanels.single()
+        assertEquals("valid_panel", survivingPanel.id)
+        assertIs<TextNode>(survivingPanel.children[0])
+        assertIs<ErrorBoundaryNode>(survivingPanel.children[1])
+    }
+
+    @Test
+    fun testDeepTreeViewAndExcessiveTreeItemsAreRejectedWithoutStackOverflow() {
+        // Build a 120-level deep TreeNodeItem chain (far above DEFAULT_MAX_TREE_DEPTH = 32)
+        var deepItem = TreeNodeItem(key = "k_120", label = "Leaf")
+        for (i in 119 downTo 1) {
+            deepItem = TreeNodeItem(key = "k_$i", label = "Level $i", children = listOf(deepItem))
+        }
+        val deepTree = UiNodeTree(root = TreeViewNode(id = "deep_tree", items = listOf(deepItem)))
+        val sanitizedDeep = deepTree.sanitize()
+        val deepError = assertIs<ErrorBoundaryNode>(sanitizedDeep.root)
+        assertTrue(deepError.errorMessage.contains("maximum nesting depth", ignoreCase = true))
+
+        // Build > DEFAULT_MAX_TREE_ITEMS items
+        val wideItems = (0..UiAstSanitizer.DEFAULT_MAX_TREE_ITEMS).map { i ->
+            TreeNodeItem(key = "item_$i", label = "Item $i")
+        }
+        val wideTree = UiNodeTree(root = TreeViewNode(id = "wide_tree", items = wideItems))
+        val sanitizedWide = wideTree.sanitize()
+        val wideError = assertIs<ErrorBoundaryNode>(sanitizedWide.root)
+        assertTrue(wideError.errorMessage.contains("maximum item count", ignoreCase = true))
+    }
+
+    @Test
+    fun testTableBoardAndTextLengthCapsRejectOversizedPayloads() {
+        val tooManyColumns = (0..UiAstSanitizer.DEFAULT_MAX_TABLE_COLUMNS).map { i ->
+            TableColumn(key = "c_$i", title = "Col $i")
+        }
+        val badTableCols = UiNodeTree(
+            root = TableNode(id = "t_cols", columns = tooManyColumns, rows = emptyList())
+        ).sanitize()
+        assertIs<ErrorBoundaryNode>(badTableCols.root)
+
+        val tooManyPoints = List(UiAstSanitizer.DEFAULT_MAX_BOARD_PATH_POINTS + 1) {
+            NormalizedPoint(0.5f, 0.5f)
+        }
+        val badBoardPath = UiNodeTree(
+            root = BoardNode(
+                id = "b_points",
+                layers = listOf(
+                    BoardLayer.PathLayer(
+                        id = "path_1",
+                        path = VectorPathData(strokeId = "s1", points = tooManyPoints)
+                    )
+                )
+            )
+        ).sanitize()
+        assertIs<ErrorBoundaryNode>(badBoardPath.root)
+
+        val oversizedText = "x".repeat(UiAstSanitizer.DEFAULT_MAX_TEXT_LENGTH + 1)
+        val badTexts = UiNodeTree(
+            root = ColumnNode(
+                id = "oversized_root",
+                children = listOf(
+                    TextNode(id = "huge_text", text = oversizedText),
+                    CodeBlockNode(id = "huge_code", code = oversizedText),
+                    MarkdownTextNode(id = "huge_md", markdown = oversizedText)
+                )
+            )
+        ).sanitize()
+        val col = assertIs<ColumnNode>(badTexts.root)
+        assertIs<ErrorBoundaryNode>(col.children[0])
+        assertIs<ErrorBoundaryNode>(col.children[1])
+        assertIs<ErrorBoundaryNode>(col.children[2])
+    }
+
+    @Test
+    fun testAssetReferenceUriSchemeValidationRejectsUnsafeSchemes() {
+        val tree = UiNodeTree(
+            root = ColumnNode(
+                id = "asset_root",
+                children = listOf(
+                    ImageNode(id = "img_js", asset = AssetReference.Uri("javascript:alert(1)")),
+                    ImageNode(id = "img_ftp", asset = AssetReference.Uri("ftp://evil.example/a.png")),
+                    ImageNode(id = "img_smb", asset = AssetReference.Uri("file://attacker.local/share/a.png")),
+                    ImageCompareNode(
+                        id = "cmp_bad",
+                        beforeAsset = AssetReference.Uri("https://cdn.example.com/a.png"),
+                        afterAsset = AssetReference.Uri("jar:file:///tmp/x.jar!/a.png")
+                    ),
+                    MediaPlayerNode(id = "media_bad", asset = AssetReference.Uri("data:audio/wav;no-comma")),
+                    ListItemNode(
+                        id = "li_bad",
+                        title = "Row",
+                        leadingAsset = AssetReference.Uri("smb://10.0.0.1/share/icon.png")
+                    ),
+                    BoardNode(
+                        id = "board_bad_bg",
+                        backgroundAsset = AssetReference.Uri("vbscript:msgbox(1)")
+                    ),
+                    // Valid assets that must pass through
+                    ImageNode(id = "img_https", asset = AssetReference.Uri("https://cdn.example.com/ok.png")),
+                    ImageNode(id = "img_data", asset = AssetReference.Uri("data:image/png;base64,AA==")),
+                    ImageNode(id = "img_file_local", asset = AssetReference.Uri("file:///C:/images/ok.png")),
+                    ImageNode(id = "img_win_path", asset = AssetReference.Uri("C:\\images\\ok.png"))
+                )
+            )
+        )
+
+        val sanitized = tree.sanitize()
+        val col = assertIs<ColumnNode>(sanitized.root)
+        assertIs<ErrorBoundaryNode>(col.children[0])
+        assertIs<ErrorBoundaryNode>(col.children[1])
+        assertIs<ErrorBoundaryNode>(col.children[2])
+        assertIs<ErrorBoundaryNode>(col.children[3])
+        assertIs<ErrorBoundaryNode>(col.children[4])
+        assertIs<ErrorBoundaryNode>(col.children[5])
+        assertIs<ErrorBoundaryNode>(col.children[6])
+
+        assertIs<ImageNode>(col.children[7])
+        assertIs<ImageNode>(col.children[8])
+        assertIs<ImageNode>(col.children[9])
+        assertIs<ImageNode>(col.children[10])
+    }
+
+    @Test
+    fun testAssetReferenceRejectsUncBypassVariantsAndInvalidHttpHosts() {
+        val tree = UiNodeTree(
+            root = ColumnNode(
+                id = "unc_root",
+                children = listOf(
+                    ImageNode(id = "unc_4slash", asset = AssetReference.Uri("file:////attacker.local/share/a.png")),
+                    ImageNode(id = "unc_backslash", asset = AssetReference.Uri("file:///\\\\attacker\\share\\a.png")),
+                    ImageNode(id = "unc_single_bs", asset = AssetReference.Uri("file:/\\\\attacker\\share\\a.png")),
+                    ImageNode(id = "unc_localhost", asset = AssetReference.Uri("file://localhost//attacker/share/a.png")),
+                    ImageNode(id = "unc_encoded", asset = AssetReference.Uri("file:///%5c%5cattacker%5cshare%5ca.png")),
+                    ImageNode(id = "win_drive_rel", asset = AssetReference.Uri("C:relative.png")),
+                    ImageNode(id = "http_empty_host", asset = AssetReference.Uri("https://:443/a.png")),
+                    ImageNode(id = "http_space", asset = AssetReference.Uri("https://cdn.example.com/a b.png")),
+                    ImageNode(id = "file_localhost_ok", asset = AssetReference.Uri("file://localhost/tmp/ok.png"))
+                )
+            )
+        )
+
+        val sanitized = tree.sanitize()
+        val col = assertIs<ColumnNode>(sanitized.root)
+        for (i in 0..7) {
+            assertIs<ErrorBoundaryNode>(col.children[i], "Expected child $i to be rejected")
+        }
+        assertIs<ImageNode>(col.children[8])
+    }
+
+    @Test
+    fun testInfiniteSliderNanBoardOpacityAndTotalTableCellCap() {
+        val infSlider = UiNodeTree(
+            root = SliderNode(id = "inf_slider", value = Double.POSITIVE_INFINITY, min = 0.0, max = 10.0)
+        ).sanitize()
+        assertIs<ErrorBoundaryNode>(infSlider.root)
+
+        val nanBoard = UiNodeTree(
+            root = BoardNode(
+                id = "nan_board",
+                viewportConfig = BoardViewportConfig(artboardAspectRatio = Float.NaN),
+                layers = listOf(
+                    BoardLayer.ImageLayer(
+                        id = "img_nan",
+                        asset = AssetReference.Relative("img.png"),
+                        position = NormalizedPoint(0.1f, 0.1f),
+                        size = NormalizedSize(0.5f, 0.5f),
+                        opacity = Float.NaN
+                    )
+                )
+            )
+        ).sanitize()
+        val board = assertIs<BoardNode>(nanBoard.root)
+        assertEquals(null, board.viewportConfig.artboardAspectRatio)
+        assertEquals(1.0f, assertIs<BoardLayer.ImageLayer>(board.layers.single()).opacity)
+
+        // 1001 rows x 100 cells = 100,100 > DEFAULT_MAX_TABLE_CELLS (100,000)
+        val cols = (0 until 100).map { i -> TableColumn(key = "c$i", title = "C$i") }
+        val cellMap = (0 until 100).associate { i -> "c$i" to "v" }
+        val rows = (0 until 1001).map { r -> TableRow(key = "r$r", cells = cellMap) }
+        val oversizedCellsTable = UiNodeTree(
+            root = TableNode(id = "huge_cells_table", columns = cols, rows = rows)
+        ).sanitize()
+        assertIs<ErrorBoundaryNode>(oversizedCellsTable.root)
+
+        val oversizedText = "a".repeat(UiAstSanitizer.DEFAULT_MAX_TEXT_LENGTH + 1)
+        val oversizedTooltip = UiNodeTree(
+            root = TextNode(id = "big_tip", text = "ok", modifier = UiModifier(tooltip = oversizedText))
+        ).sanitize()
+        assertIs<ErrorBoundaryNode>(oversizedTooltip.root)
+    }
+
+    @Test
+    fun testSyntheticErrorBoundaryIdsAreGloballyUniqueUnderMaxNodesMaxDepthAndKeyValueCap() {
+        // Multiple duplicate-ID siblings exceeding maxNodes must produce strictly unique ErrorBoundaryNode IDs
+        val dupChildren = (1..8).map { TextNode(id = "same_id", text = "Item") }
+        val sanitizedMaxNodes = UiNodeTree(
+            root = ColumnNode(id = "root", children = dupChildren)
+        ).sanitize(maxNodes = 3)
+        val rootCol = assertIs<ColumnNode>(sanitizedMaxNodes.root)
+        val nodeIds = listOf(rootCol.id) + rootCol.children.map { it.id }
+        assertEquals(nodeIds.size, nodeIds.toSet().size, "All sanitized node IDs must be unique: $nodeIds")
+
+        // Multiple duplicate-ID siblings exceeding maxDepth must also produce strictly unique ErrorBoundaryNode IDs
+        val deepSiblings = listOf(
+            TextNode(id = "leaf", text = "A"),
+            TextNode(id = "leaf", text = "B")
+        )
+        val sanitizedDepth = UiNodeTree(
+            root = ColumnNode(
+                id = "d1",
+                children = listOf(ColumnNode(id = "d2", children = deepSiblings))
+            )
+        ).sanitize(maxDepth = 2)
+        val d2 = assertIs<ColumnNode>(assertIs<ColumnNode>(sanitizedDepth.root).children.single())
+        val depthIds = d2.children.map { it.id }
+        assertEquals(2, depthIds.toSet().size, "Depth-exceeded ErrorBoundaryNodes must not share IDs: $depthIds")
+
+        // KeyValueListNode exceeding DEFAULT_MAX_COLLECTION_ITEMS is rejected
+        val tooManyEntries = (0..UiAstSanitizer.DEFAULT_MAX_COLLECTION_ITEMS).map { i ->
+            KeyValueEntry(key = "k_$i", label = "Label $i", value = "Val $i")
+        }
+        val oversizedKv = UiNodeTree(
+            root = KeyValueListNode(id = "huge_kv", entries = tooManyEntries)
+        ).sanitize()
+        assertIs<ErrorBoundaryNode>(oversizedKv.root)
     }
 }
 

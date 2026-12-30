@@ -16,7 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -66,7 +66,7 @@ fun FlowFilterChipsRow(
                 rightFadeLength = ToolkitTheme.spacing.small
             )
             .horizontalScroll(scrollState),
-        horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.smallMedium),
+        horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.sm),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
@@ -100,7 +100,7 @@ fun FlowFilterChipsRow(
                 Row(
                     modifier = Modifier.padding(
                         horizontal = ToolkitTheme.spacing.small,
-                        vertical = ToolkitTheme.spacing.badgeVertical
+                        vertical = ToolkitTheme.spacing.xxs
                     ),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -155,13 +155,13 @@ fun FlowSortDropdownChip(
         ) {
             Row(
                 modifier = Modifier.padding(
-                    horizontal = ToolkitTheme.spacing.smallMedium,
-                    vertical = ToolkitTheme.spacing.badgeVertical
+                    horizontal = ToolkitTheme.spacing.sm,
+                    vertical = ToolkitTheme.spacing.xxs
                 ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
-                    imageVector = Icons.Default.Sort,
+                    imageVector = Icons.AutoMirrored.Filled.Sort,
                     contentDescription = null,
                     modifier = Modifier.size(ToolkitTheme.dimensions.iconExtraSmall),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant

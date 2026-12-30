@@ -147,7 +147,7 @@ fun PluginListItem(
                                 .onPointerEvent(PointerEventType.Enter) { isHovered = true }
                                 .onPointerEvent(PointerEventType.Exit) { isHovered = false }
                                 .clickable { onCancel(plugin.pkg) }
-                                .padding(horizontal = ToolkitTheme.spacing.mediumSmall, vertical = ToolkitTheme.spacing.badgeHorizontal)
+                                .padding(horizontal = ToolkitTheme.spacing.sm, vertical = ToolkitTheme.spacing.xs)
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -383,13 +383,13 @@ private fun PluginListItemInfo(
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,
                         shape = CircleShape,
-                        modifier = Modifier.padding(vertical = ToolkitTheme.spacing.badgeVertical)
+                        modifier = Modifier.padding(vertical = ToolkitTheme.spacing.xxs)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(
                                 horizontal = ToolkitTheme.spacing.small,
-                                vertical = ToolkitTheme.spacing.badgeVertical
+                                vertical = ToolkitTheme.spacing.xxs
                             )
                         ) {
                             Icon(
@@ -412,13 +412,13 @@ private fun PluginListItemInfo(
                     Surface(
                         color = ToolkitTheme.colors.warning.copy(alpha = 0.2f),
                         shape = CircleShape,
-                        modifier = Modifier.padding(vertical = ToolkitTheme.spacing.badgeVertical)
+                        modifier = Modifier.padding(vertical = ToolkitTheme.spacing.xxs)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(
                                 horizontal = ToolkitTheme.spacing.small,
-                                vertical = ToolkitTheme.spacing.badgeVertical
+                                vertical = ToolkitTheme.spacing.xxs
                             )
                         ) {
                             Icon(
@@ -441,13 +441,13 @@ private fun PluginListItemInfo(
                     Surface(
                         color = ToolkitTheme.colors.success.copy(alpha = 0.2f),
                         shape = CircleShape,
-                        modifier = Modifier.padding(vertical = ToolkitTheme.spacing.badgeVertical)
+                        modifier = Modifier.padding(vertical = ToolkitTheme.spacing.xxs)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(
                                 horizontal = ToolkitTheme.spacing.small,
-                                vertical = ToolkitTheme.spacing.badgeVertical
+                                vertical = ToolkitTheme.spacing.xxs
                             )
                         ) {
                             Icon(
@@ -470,7 +470,7 @@ private fun PluginListItemInfo(
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant,
                         shape = CircleShape,
-                        modifier = Modifier.padding(vertical = ToolkitTheme.spacing.badgeVertical)
+                        modifier = Modifier.padding(vertical = ToolkitTheme.spacing.xxs)
                     ) {
                         Text(
                             text = "v${plugin.version}",
@@ -479,7 +479,7 @@ private fun PluginListItemInfo(
                             maxLines = 1,
                             modifier = Modifier.padding(
                                 horizontal = ToolkitTheme.spacing.small,
-                                vertical = ToolkitTheme.spacing.badgeVertical
+                                vertical = ToolkitTheme.spacing.xxs
                             )
                         )
                     }

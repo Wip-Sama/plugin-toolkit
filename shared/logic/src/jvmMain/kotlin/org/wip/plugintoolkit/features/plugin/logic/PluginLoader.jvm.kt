@@ -30,7 +30,8 @@ private data class LoadedPlugin(
     val entry: PluginEntry,
     val classLoader: URLClassLoader,
     val koinApp: org.koin.core.KoinApplication,
-    val lastModified: Long
+    val lastModified: Long,
+    val installPath: String? = null
 )
 
 actual object PluginLoader {
@@ -72,103 +73,135 @@ actual object PluginLoader {
     actual fun loadPlugin(
         jarPath: String,
         settings: Map<String, JsonElement>,
-        forceReload: Boolean
+        forceReload: Boolean,
+        installPath: String?
     ): Result<PluginEntry> {
         val normalizedPath = normalizePath(jarPath)
+        var pathToUnloadAfterLock: String? = null
+        val loadResult: Result<PluginEntry>
 
         val lock = acquireJarLock(normalizedPath)
         try {
-            synchronized(lock) {
+            loadResult = synchronized(lock) {
                 val path = Path(normalizedPath)
                 val file = File(normalizedPath)
                 val currentLastModified = if (file.exists()) file.lastModified() else 0L
 
+                val normalizedInstallPath = installPath?.trim()?.takeIf { it.isNotEmpty() }
+
                 if (forceReload) {
                     Logger.i { "Force reloading plugin: $normalizedPath" }
-                    unloadPlugin(normalizedPath)
+                    unloadPluginLocked(normalizedPath)
                 } else {
                     // If already loaded, return it (unless it was modified)
-                    loadedPlugins[normalizedPath]?.let {
-                        if (it.lastModified == currentLastModified) {
+                    loadedPlugins[normalizedPath]?.let { existing ->
+                        if (existing.lastModified == currentLastModified) {
+                            if (normalizedInstallPath != null && existing.installPath != normalizedInstallPath) {
+                                loadedPlugins[normalizedPath] = existing.copy(installPath = normalizedInstallPath)
+                            }
                             Logger.d { "Plugin already loaded and up to date: $normalizedPath" }
-                            return Result.success(it.entry)
+                            return@synchronized Result.success(existing.entry)
                         } else {
                             Logger.i { "Plugin jar was modified, reloading: $normalizedPath" }
-                            unloadPlugin(normalizedPath) // Unload the old version first
+                            unloadPluginLocked(normalizedPath) // Unload the old version first
                         }
                     }
                 }
 
                 if (!SystemFileSystem.exists(path)) {
                     Logger.e { "Plugin JAR file not found: $normalizedPath (original: $jarPath)" }
-                    return Result.failure(Exception("File not found: $normalizedPath"))
+                    return@synchronized Result.failure(Exception("File not found: $normalizedPath"))
                 }
 
                 Logger.i { "Loading plugin from $normalizedPath" }
                 val url = File(normalizedPath).toURI().toURL()
-                val newClassLoader = ChildFirstClassLoader(arrayOf(url), this.javaClass.classLoader)
+                var newClassLoader: ChildFirstClassLoader? = null
+                var koinApp: org.koin.core.KoinApplication? = null
+                var registered = false
 
-                // Use ServiceLoader to find the PluginModuleProvider implementation
-                val loader = ServiceLoader.load(PluginModuleProvider::class.java, newClassLoader)
-                val moduleProvider =
-                    loader.firstOrNull()
-                        ?: throw Exception("No PluginModuleProvider implementation found in $normalizedPath")
+                try {
+                    val classLoader = ChildFirstClassLoader(arrayOf(url), this.javaClass.classLoader)
+                    newClassLoader = classLoader
 
-                // Create an isolated Koin application for this plugin
-                val koinApp = koinApplication {
-                    modules(moduleProvider.getKoinModule(settings))
-                }
+                    // Use ServiceLoader to find the PluginModuleProvider implementation
+                    val loader = ServiceLoader.load(PluginModuleProvider::class.java, classLoader)
+                    val moduleProvider =
+                        loader.firstOrNull()
+                            ?: throw Exception("No PluginModuleProvider implementation found in $normalizedPath")
 
-                // Retrieve the real PluginEntry from Koin
-                val rawPluginEntry = koinApp.koin.get<PluginEntry>()
+                    // Create an isolated Koin application for this plugin
+                    val createdKoinApp = koinApplication {
+                        modules(moduleProvider.getKoinModule(settings))
+                    }
+                    koinApp = createdKoinApp
 
-                // Safely retrieve manifest with fallback to manifest.json if linkage or static init fails
-                val manifestResult = runCatching { rawPluginEntry.getManifest().getOrThrow() }
-                val manifest = manifestResult.getOrElse { e ->
-                    Logger.w(e) { "rawPluginEntry.getManifest() failed for $normalizedPath; attempting fallback to manifest.json" }
-                    val loadedFromResource = runCatching {
-                        ManifestLoader.loadFromResources(rawPluginEntry::class.java)
-                    }.getOrNull()
+                    // Retrieve the real PluginEntry from Koin
+                    val rawPluginEntry = createdKoinApp.koin.get<PluginEntry>()
 
-                    loadedFromResource ?: runCatching {
-                        java.util.jar.JarFile(File(normalizedPath)).use { jar ->
-                            val entry = jar.getJarEntry("META-INF/manifest.json")
-                                ?: jar.getJarEntry("/META-INF/manifest.json")
-                                ?: jar.getJarEntry("manifest.json")
-                                ?: jar.getJarEntry("/manifest.json")
-                            entry?.let { jarEntry ->
-                                jar.getInputStream(jarEntry).bufferedReader().use { it.readText() }
+                    // Safely retrieve manifest with fallback to manifest.json if linkage or static init fails
+                    val manifestResult = runCatching { rawPluginEntry.getManifest().getOrThrow() }
+                    val manifest = manifestResult.getOrElse { e ->
+                        Logger.w(e) { "rawPluginEntry.getManifest() failed for $normalizedPath; attempting fallback to manifest.json" }
+                        val loadedFromResource = runCatching {
+                            ManifestLoader.loadFromResources(rawPluginEntry::class.java)
+                        }.getOrNull()
+
+                        loadedFromResource ?: runCatching {
+                            java.util.jar.JarFile(File(normalizedPath)).use { jar ->
+                                val entry = jar.getJarEntry("META-INF/manifest.json")
+                                    ?: jar.getJarEntry("/META-INF/manifest.json")
+                                    ?: jar.getJarEntry("manifest.json")
+                                    ?: jar.getJarEntry("/manifest.json")
+                                entry?.let { jarEntry ->
+                                    jar.getInputStream(jarEntry).bufferedReader().use { it.readText() }
+                                }
+                            }?.let { jsonContent ->
+                                ManifestLoader.loadFromString(jsonContent)
                             }
-                        }?.let { jsonContent ->
-                            ManifestLoader.loadFromString(jsonContent)
-                        }
-                    }.getOrNull() ?: throw Exception("Failed to retrieve manifest from plugin entry or fallback manifest.json in $normalizedPath", e)
+                        }.getOrNull() ?: throw Exception(
+                            "Failed to retrieve manifest from plugin entry or fallback manifest.json in $normalizedPath",
+                            e
+                        )
+                    }
+
+                    // Wrap pluginEntry in ResilientPluginEntry if getManifest() had failed so all subsequent calls succeed
+                    val pluginEntry = if (manifestResult.isFailure) {
+                        ResilientPluginEntry(rawPluginEntry, manifest)
+                    } else {
+                        rawPluginEntry
+                    }
+
+                    val pluginId = manifest.plugin.id
+                    val loadedPlugin = LoadedPlugin(
+                        id = pluginId,
+                        jarPath = normalizedPath,
+                        entry = pluginEntry,
+                        classLoader = classLoader,
+                        koinApp = createdKoinApp,
+                        lastModified = currentLastModified,
+                        installPath = normalizedInstallPath
+                    )
+                    loadedPlugins[normalizedPath] = loadedPlugin
+                    val previousJarPath = idToJarPath.put(pluginId, normalizedPath)
+                    unloadedClassLoaders.remove(normalizedPath)
+                    registered = true
+
+                    // Defer unloading the previous JAR path until after releasing this JAR lock to prevent AB-BA deadlocks.
+                    if (previousJarPath != null && previousJarPath != normalizedPath) {
+                        Logger.i { "Plugin $pluginId was previously loaded from $previousJarPath, scheduling unload after releasing lock" }
+                        pathToUnloadAfterLock = previousJarPath
+                    }
+
+                    Logger.i { "Successfully loaded plugin $pluginId from $normalizedPath (Total tracked: ${loadedPlugins.size})" }
+                    Result.success(pluginEntry)
+                } finally {
+                    if (!registered) {
+                        runCatching { koinApp?.close() }
+                            .onFailure { Logger.w(it) { "Failed to close Koin application after failed load of $normalizedPath" } }
+                        runCatching { newClassLoader?.close() }
+                            .onFailure { Logger.w(it) { "Failed to close classloader after failed load of $normalizedPath" } }
+                    }
                 }
-
-                // Wrap pluginEntry in ResilientPluginEntry if getManifest() had failed so all subsequent calls succeed
-                val pluginEntry = if (manifestResult.isFailure) {
-                    ResilientPluginEntry(rawPluginEntry, manifest)
-                } else {
-                    rawPluginEntry
-                }
-
-                val pluginId = manifest.plugin.id
-
-                // If this pluginId was previously registered under a different jar path, unload the old path
-                val previousJarPath = idToJarPath[pluginId]
-                if (previousJarPath != null && previousJarPath != normalizedPath) {
-                    Logger.i { "Plugin $pluginId was previously loaded from $previousJarPath, unloading old path" }
-                    unloadPlugin(previousJarPath)
-                }
-
-                val loadedPlugin =
-                    LoadedPlugin(pluginId, normalizedPath, pluginEntry, newClassLoader, koinApp, currentLastModified)
-                loadedPlugins[normalizedPath] = loadedPlugin
-                idToJarPath[pluginId] = normalizedPath
-                unloadedClassLoaders.remove(normalizedPath)
-
-                Logger.i { "Successfully loaded plugin $pluginId from $normalizedPath (Total tracked: ${loadedPlugins.size})" }
-                return Result.success(pluginEntry)
             }
         } catch (e: Throwable) {
             Logger.e(e) { "Failed to load plugin from $normalizedPath" }
@@ -176,14 +209,40 @@ actual object PluginLoader {
         } finally {
             releaseJarLock(normalizedPath)
         }
+
+        pathToUnloadAfterLock?.let { previousPath ->
+            unloadPluginIfSuperseded(previousPath, loadResult.getOrNull()?.getManifest()?.getOrNull()?.plugin?.id)
+        }
+
+        return loadResult
+    }
+
+    private fun unloadPluginIfSuperseded(previousJarPath: String, currentPluginId: String?) {
+        val normalizedPrev = normalizePath(previousJarPath)
+        val lock = acquireJarLock(normalizedPrev)
+        try {
+            synchronized(lock) {
+                val activePath = currentPluginId?.let { idToJarPath[it] }
+                if (activePath == normalizedPrev) {
+                    Logger.d { "Skipping superseded unload for $normalizedPrev because plugin $currentPluginId is now active there" }
+                    return
+                }
+                unloadPluginLocked(normalizedPrev)
+            }
+        } finally {
+            releaseJarLock(normalizedPrev)
+        }
     }
 
     actual fun registerPlugin(entry: PluginEntry, installPath: String?) {
         val pluginId = entry.getManifest().getOrNull()?.plugin?.id
             ?: throw IllegalArgumentException("Cannot register plugin without a valid manifest or plugin ID")
         directPlugins[pluginId] = entry
-        if (installPath != null) {
-            directPluginsInstallPath[pluginId] = installPath
+        val normalizedInstallPath = installPath?.trim()?.takeIf { it.isNotEmpty() }
+        if (normalizedInstallPath != null) {
+            directPluginsInstallPath[pluginId] = normalizedInstallPath
+        } else {
+            directPluginsInstallPath.remove(pluginId)
         }
         Logger.i { "Registered direct plugin in PluginLoader: $pluginId" }
     }
@@ -205,25 +264,34 @@ actual object PluginLoader {
         val lock = acquireJarLock(normalizedPath)
         try {
             synchronized(lock) {
-                loadedPlugins.remove(normalizedPath)?.let {
-                    Logger.i { "Unloading plugin ${it.id}: $normalizedPath" }
-                    idToJarPath.remove(it.id)
-                    try {
-                        it.entry.shutdown()
-                        it.koinApp.close()
-                        it.classLoader.close()
-                        unloadedClassLoaders[normalizedPath] = java.lang.ref.WeakReference(it.classLoader)
-                        Logger.i { "Successfully unloaded, closed Koin app and classloader for $normalizedPath" }
-                    } catch (e: Throwable) {
-                        Logger.e(e) { "Error during shutdown of plugin at $normalizedPath" }
-                    }
-                    return
+                if (!unloadPluginLocked(normalizedPath)) {
+                    Logger.w { "Attempted to unload plugin but it was not found in cache: $normalizedPath (original: $jarPath). Current keys: ${loadedPlugins.keys}" }
                 }
-                Logger.w { "Attempted to unload plugin but it was not found in cache: $normalizedPath (original: $jarPath). Current keys: ${loadedPlugins.keys}" }
             }
         } finally {
             releaseJarLock(normalizedPath)
         }
+    }
+
+    private fun unloadPluginLocked(normalizedPath: String): Boolean {
+        val loaded = loadedPlugins.remove(normalizedPath) ?: return false
+        Logger.i { "Unloading plugin ${loaded.id}: $normalizedPath" }
+        // Only remove the id mapping if it still points to this JAR path (prevents clobbering a newer relocated load).
+        idToJarPath.remove(loaded.id, normalizedPath)
+
+        // Isolate each teardown step so a throwing shutdown() never skips closing Koin or the classloader.
+        runCatching { loaded.entry.shutdown() }
+            .onFailure { Logger.e(it) { "Error during entry.shutdown() of plugin ${loaded.id} at $normalizedPath" } }
+
+        runCatching { loaded.koinApp.close() }
+            .onFailure { Logger.e(it) { "Error closing Koin application for plugin ${loaded.id} at $normalizedPath" } }
+
+        runCatching { loaded.classLoader.close() }
+            .onFailure { Logger.e(it) { "Error closing classloader for plugin ${loaded.id} at $normalizedPath" } }
+
+        unloadedClassLoaders[normalizedPath] = java.lang.ref.WeakReference(loaded.classLoader)
+        Logger.i { "Finished unloading plugin ${loaded.id} at $normalizedPath" }
+        return true
     }
 
     actual fun unloadAll() {
@@ -249,16 +317,14 @@ actual object PluginLoader {
         return loadedPlugins[jarPath]?.entry
     }
 
-    actual fun getPluginInstallPath(pluginId: String): String? {
+    actual fun getPluginInstallPath(pluginId: String, explicitInstallDir: String?): String? {
+        val normalizedExplicit = explicitInstallDir?.trim()?.takeIf { it.isNotEmpty() }
+        if (normalizedExplicit != null) return normalizedExplicit
         val directPath = directPluginsInstallPath[pluginId]
         if (directPath != null) return directPath
         val jarPath = idToJarPath[pluginId] ?: return null
-        val plugin = loadedPlugins[jarPath]
-        if (plugin != null) {
-            val file = File(plugin.jarPath)
-            return file.parent
-        }
-        return null
+        val plugin = loadedPlugins[jarPath] ?: return null
+        return plugin.installPath ?: File(plugin.jarPath).parent
     }
 
     actual fun getPluginJarPath(pluginId: String): String? {

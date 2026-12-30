@@ -1,6 +1,9 @@
 package org.wip.plugintoolkit.features.settings.model
 
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNames
+import org.wip.plugintoolkit.core.utils.FileUtils
 import org.wip.plugintoolkit.features.controls.model.CanvasControlScheme
 import org.wip.plugintoolkit.features.repository.model.ExtensionRepo
 import org.wip.plugintoolkit.features.shortcuts.model.ShortcutSettings
@@ -193,8 +196,19 @@ data class LoggingSettings(
     val level: LogLevel = LogLevel.Info,
     val logsToKeep: Int = 7,
     val compressOldLogs: Boolean = true,
-    val compressedLogsToKeep: Int = 14
-)
+    val compressedLogsToKeep: Int = 14,
+    val maxLogFileSizeMb: Int = DEFAULT_MAX_LOG_FILE_SIZE_MB,
+    val maxTotalLogSizeMb: Int = DEFAULT_MAX_TOTAL_LOG_SIZE_MB
+) {
+    companion object {
+        const val DEFAULT_MAX_LOG_FILE_SIZE_MB: Int = 15
+        const val MIN_MAX_LOG_FILE_SIZE_MB: Int = 1
+        const val MAX_MAX_LOG_FILE_SIZE_MB: Int = 500
+        const val DEFAULT_MAX_TOTAL_LOG_SIZE_MB: Int = 150
+        const val MIN_MAX_TOTAL_LOG_SIZE_MB: Int = 10
+        const val MAX_MAX_TOTAL_LOG_SIZE_MB: Int = 5000
+    }
+}
 
 /**
  * Logging severity level filter thresholds.
@@ -253,7 +267,12 @@ enum class FileAccessMode {
 
 /**
  * Extension and plugin ecosystem security and installation settings.
+ *
+ * When [fileAccessMode] is [FileAccessMode.Blacklist], [blacklistedDirectories] represents
+ * additive custom directories layered on top of built-in protected system paths (never replacing
+ * built-in defaults). Use [effectiveBlacklist] to build the combined blacklist cleanly.
  */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class ExtensionSettings(
     val repositories: List<ExtensionRepo> = emptyList(),
@@ -262,13 +281,55 @@ data class ExtensionSettings(
     val pluginUnplugBehavior: PluginUnplugBehavior = PluginUnplugBehavior.Block,
     val strictSignatureChecking: Boolean = true,
     val fileAccessMode: FileAccessMode = FileAccessMode.Blacklist,
+    @JsonNames("customBlacklist")
     val blacklistedDirectories: List<String> = emptyList(),
     val allowedDirectories: List<String> = emptyList(),
     val pluginSettingsInPlace: Boolean = false
-)
+) {
+    /**
+     * Returns trimmed, non-blank, deduplicated user-configured blacklist directories while
+     * preserving declaration order.
+     */
+    fun normalizedCustomBlacklist(caseInsensitive: Boolean = FileUtils.isWindows): List<String> =
+        normalizeDirectoryList(blacklistedDirectories, caseInsensitive)
+
+    /**
+     * Returns trimmed, non-blank, deduplicated user-configured whitelist directories while
+     * preserving declaration order.
+     */
+    fun normalizedAllowedDirectories(caseInsensitive: Boolean = FileUtils.isWindows): List<String> =
+        normalizeDirectoryList(allowedDirectories, caseInsensitive)
+
+    /**
+     * Combines [builtinBlacklist] with user-configured [blacklistedDirectories] additively.
+     * Built-in protected directories are always retained even when custom blacklist entries are set.
+     */
+    fun effectiveBlacklist(
+        builtinBlacklist: List<String>,
+        caseInsensitive: Boolean = FileUtils.isWindows
+    ): List<String> = normalizeDirectoryList(builtinBlacklist + blacklistedDirectories, caseInsensitive)
+
+    private fun normalizeDirectoryList(
+        entries: List<String>,
+        caseInsensitive: Boolean
+    ): List<String> {
+        val seen = LinkedHashSet<String>()
+        val result = mutableListOf<String>()
+        for (raw in entries) {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) continue
+            val key = if (caseInsensitive) trimmed.lowercase() else trimmed
+            if (seen.add(key)) {
+                result.add(trimmed)
+            }
+        }
+        return result
+    }
+}
 
 /**
- * Background job engine execution concurrency, timeouts, and retry policies.
+ * Background job engine execution concurrency, timeouts, retry policies, timing estimation,
+ * and durable flow run retention preferences.
  */
 @Serializable
 data class JobSettings(
@@ -281,12 +342,52 @@ data class JobSettings(
     val pluginTimeoutMs: Long = 600000L,
     val enableTransientRetries: Boolean = true,
     val maxRetries: Int = 2,
-    val resourceSamplingIntervalMs: Long = DEFAULT_RESOURCE_SAMPLING_INTERVAL_MS
+    val resourceSamplingIntervalMs: Long = DEFAULT_RESOURCE_SAMPLING_INTERVAL_MS,
+    val enableTimeEstimation: Boolean = true,
+    val maxTimeEstimationSamplesPerTarget: Int = DEFAULT_MAX_TIME_ESTIMATION_SAMPLES_PER_TARGET,
+    val maxRetainedFlowRuns: Int = DEFAULT_MAX_RETAINED_FLOW_RUNS,
+    val maxFlowRunsTotalSizeMb: Int = DEFAULT_MAX_FLOW_RUNS_TOTAL_SIZE_MB
 ) {
+    /**
+     * Returns [maxTimeEstimationSamplesPerTarget] clamped to the supported safe range (`10..500`).
+     */
+    fun effectiveMaxTimeEstimationSamplesPerTarget(): Int =
+        maxTimeEstimationSamplesPerTarget.coerceIn(
+            MIN_TIME_ESTIMATION_SAMPLES_PER_TARGET,
+            MAX_TIME_ESTIMATION_SAMPLES_PER_TARGET
+        )
+
+    /**
+     * Returns [maxRetainedFlowRuns] clamped to the supported safe range (`1..500`).
+     */
+    fun effectiveMaxRetainedFlowRuns(): Int =
+        maxRetainedFlowRuns.coerceIn(
+            MIN_RETAINED_FLOW_RUNS,
+            MAX_RETAINED_FLOW_RUNS
+        )
+
+    /**
+     * Returns [maxFlowRunsTotalSizeMb] clamped to the supported safe range (`64..102400`).
+     */
+    fun effectiveMaxFlowRunsTotalSizeMb(): Int =
+        maxFlowRunsTotalSizeMb.coerceIn(
+            MIN_FLOW_RUNS_TOTAL_SIZE_MB,
+            MAX_FLOW_RUNS_TOTAL_SIZE_MB
+        )
+
     companion object {
         const val DEFAULT_RESOURCE_SAMPLING_INTERVAL_MS: Long = 5000L
         const val MIN_RESOURCE_SAMPLING_INTERVAL_MS: Long = 100L
         const val MAX_RESOURCE_SAMPLING_INTERVAL_MS: Long = 60000L
+        const val DEFAULT_MAX_TIME_ESTIMATION_SAMPLES_PER_TARGET: Int = 50
+        const val MIN_TIME_ESTIMATION_SAMPLES_PER_TARGET: Int = 10
+        const val MAX_TIME_ESTIMATION_SAMPLES_PER_TARGET: Int = 500
+        const val DEFAULT_MAX_RETAINED_FLOW_RUNS: Int = 25
+        const val MIN_RETAINED_FLOW_RUNS: Int = 1
+        const val MAX_RETAINED_FLOW_RUNS: Int = 500
+        const val DEFAULT_MAX_FLOW_RUNS_TOTAL_SIZE_MB: Int = 1024
+        const val MIN_FLOW_RUNS_TOTAL_SIZE_MB: Int = 64
+        const val MAX_FLOW_RUNS_TOTAL_SIZE_MB: Int = 102400
     }
 }
 

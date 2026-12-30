@@ -2,6 +2,7 @@ package org.wip.plugintoolkit.core.model
 
 import androidx.compose.runtime.Composable
 import org.jetbrains.compose.resources.StringResource
+import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.stringResource
 import org.wip.plugintoolkit.core.ui.LocalLanguage
 
@@ -18,12 +19,13 @@ fun LocalizedString.resolve(): String = when (this) {
     else -> toString()
 }
 
-fun LocalizedString.resolveNonComposable(vararg additionalArgs: Any): String = when (this) {
+/**
+ * Resolves a [LocalizedString] asynchronously inside a coroutine without blocking the UI thread.
+ */
+suspend fun LocalizedString.resolveSuspend(vararg additionalArgs: Any): String = when (this) {
     is LocalizedString.Raw -> text
     is LocalizedString.Resource -> key
-    is ComposeLocalizedString -> kotlinx.coroutines.runBlocking {
-        org.jetbrains.compose.resources.getString(res, *(args + additionalArgs.toList()).toTypedArray())
-    }
+    is ComposeLocalizedString -> getString(res, *(args + additionalArgs.toList()).toTypedArray())
     else -> toString()
 }
 

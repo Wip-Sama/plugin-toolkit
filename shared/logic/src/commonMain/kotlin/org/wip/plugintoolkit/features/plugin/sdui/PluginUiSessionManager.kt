@@ -1,11 +1,15 @@
 package org.wip.plugintoolkit.features.plugin.sdui
 
 import co.touchlab.kermit.Logger
+import kotlinx.atomicfu.atomic
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
@@ -23,6 +27,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlin.time.Clock
@@ -66,6 +71,7 @@ import org.wip.plugintoolkit.features.job.logic.JobManager
 import org.wip.plugintoolkit.features.job.model.BackgroundJob
 import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
+import org.wip.plugintoolkit.features.plugin.logic.DefaultPluginContext
 import org.wip.plugintoolkit.features.plugin.logic.DefaultPluginSignalManager
 import org.wip.plugintoolkit.features.plugin.logic.DynamicHostFileSystem
 import org.wip.plugintoolkit.features.plugin.logic.PluginLoader
@@ -108,7 +114,8 @@ class PluginUiSessionHandle(
     private val transactionalChannel: Channel<UiEvent>,
     private val continuousChannel: Channel<UiEvent>,
     private val _uiNodeTree: MutableStateFlow<UiNodeTree>,
-    private val onClosed: (String) -> Unit
+    private val onClosed: (String) -> Unit,
+    private val onGrantHostAccess: ((String) -> Unit)? = null
 ) {
     val uiNodeTree: StateFlow<UiNodeTree> = _uiNodeTree.asStateFlow()
 
@@ -148,32 +155,48 @@ class PluginUiSessionHandle(
             is UiEvent.PageChanged,
             is UiEvent.ColorChanged,
             is UiEvent.Custom -> {
-                transactionalChannel.trySend(event)
+                enqueueTransactionalEvent(event)
             }
             is UiEvent.FilesPicked -> {
-                val dynamicFs = hostFileSystem as? DynamicHostFileSystem
                 val validPaths = event.paths
                     .map { it.trim() }
                     .filter { it.isNotEmpty() }
                     .distinct()
-                validPaths.forEach { dynamicFs?.grantAccess(it) }
-                transactionalChannel.trySend(event.copy(paths = validPaths))
+                validPaths.forEach { grantHostAccess(it) }
+                enqueueTransactionalEvent(event.copy(paths = validPaths))
             }
             is UiEvent.FilesDropped -> {
-                val dynamicFs = hostFileSystem as? DynamicHostFileSystem
                 val validPaths = event.paths
                     .map { it.trim() }
                     .filter { it.isNotEmpty() }
                     .distinct()
                 if (validPaths.isNotEmpty()) {
-                    validPaths.forEach { dynamicFs?.grantAccess(it) }
-                    transactionalChannel.trySend(event.copy(paths = validPaths))
+                    validPaths.forEach { grantHostAccess(it) }
+                    enqueueTransactionalEvent(event.copy(paths = validPaths))
                 }
             }
             is UiEvent.TextChanged,
             is UiEvent.ValueChanged,
             is UiEvent.RangeChanged -> {
                 continuousChannel.trySend(event)
+            }
+        }
+    }
+
+    private fun grantHostAccess(path: String) {
+        val grant = onGrantHostAccess
+        if (grant != null) {
+            grant(path)
+        } else {
+            (hostFileSystem as? DynamicHostFileSystem)?.grantAccess(path)
+        }
+    }
+
+    private fun enqueueTransactionalEvent(event: UiEvent) {
+        val result = transactionalChannel.trySend(event)
+        if (!result.isSuccess && isActive) {
+            Logger.w {
+                "PluginUiSessionHandle($sessionId): Failed to enqueue transactional event ${event::class.simpleName}"
             }
         }
     }
@@ -230,6 +253,25 @@ class PluginUiSessionManager(
     private val _navigationRequests = MutableSharedFlow<ToolNavigationRequest>(extraBufferCapacity = 16)
     val navigationRequests: SharedFlow<ToolNavigationRequest> = _navigationRequests.asSharedFlow()
 
+    /**
+     * Emits a navigation request to open an interactive SDUI tool with optional initial parameters.
+     */
+    fun requestNavigation(
+        pluginId: String,
+        capabilityName: String,
+        initialParameters: Map<String, JsonElement> = emptyMap()
+    ): Boolean = _navigationRequests.tryEmit(
+        ToolNavigationRequest(
+            pluginId = pluginId,
+            capabilityName = capabilityName,
+            initialParameters = initialParameters
+        )
+    )
+
+    private fun resolveDynamicHostFileSystem(context: PluginContext): DynamicHostFileSystem? =
+        (context as? DefaultPluginContext)?.dynamicHostFileSystem
+            ?: (context.hostFileSystem as? DynamicHostFileSystem)
+
     fun startSession(
         pluginId: String,
         capabilityName: String,
@@ -242,8 +284,8 @@ class PluginUiSessionManager(
             "session_${pluginId}_${capabilityName}_${++sessionCounter}"
         }
 
-        // Dual-lane event buffering: Lossless transactional lane + conflatable continuous lane
-        val transactionalChannel = Channel<UiEvent>(capacity = 64, onBufferOverflow = BufferOverflow.SUSPEND)
+        // Dual-lane event buffering: Unbounded lossless transactional lane + conflatable continuous lane
+        val transactionalChannel = Channel<UiEvent>(capacity = Channel.UNLIMITED)
         val continuousChannel = Channel<UiEvent>(capacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
         val mergedEvents = merge(
@@ -275,7 +317,7 @@ class PluginUiSessionManager(
             treeState.value = errorTree
         }
 
-        val sessionJob = SupervisorJob(appScope.coroutineContext[kotlinx.coroutines.Job])
+        val sessionJob = SupervisorJob(appScope.coroutineContext[Job])
         val sessionScope = CoroutineScope(dispatcher + sessionJob + exceptionHandler)
 
         val effectiveBridge = hostBridge ?: this.hostBridge
@@ -296,6 +338,9 @@ class PluginUiSessionManager(
                 synchronized(sessionLock) {
                     activeSessions.remove(id)
                 }
+            },
+            onGrantHostAccess = { path ->
+                resolveDynamicHostFileSystem(context)?.grantAccess(path)
             }
         )
 
@@ -303,7 +348,7 @@ class PluginUiSessionManager(
         val _settingsFlow = MutableStateFlow(context.settings)
         val _locksFlow = MutableStateFlow<Map<String, Boolean>>(emptyMap())
         val _capabilityJobs = MutableStateFlow<List<CapabilityJobSnapshot>>(emptyList())
-        var executionJobCounter = 0
+        val executionJobCounter = atomic(0L)
 
         // Synchronize settings from PluginManager if available
         if (pluginManager != null) {
@@ -322,6 +367,8 @@ class PluginUiSessionManager(
             sessionScope.launch {
                 try {
                     pluginManager.refreshLocks(pluginId)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (t: Throwable) {
                     Logger.w(t) { "Failed initial lock refresh for $pluginId" }
                 }
@@ -329,7 +376,7 @@ class PluginUiSessionManager(
         }
 
         class InlineJobController(
-            val job: kotlinx.coroutines.Job,
+            val job: Job,
             val signals: PluginSignalManager,
             val onPause: suspend () -> Unit = {},
             val onResume: suspend () -> Unit = {},
@@ -356,7 +403,8 @@ class PluginUiSessionManager(
             parameters: Map<String, JsonElement>,
             completionDeferred: CompletableDeferred<ExecutionResult>? = null
         ): String {
-            val jobId = "inline_${pluginId}_${targetCapability}_${Clock.System.now().toEpochMilliseconds()}_${++executionJobCounter}"
+            val jobId =
+                "inline_${pluginId}_${targetCapability}_${Clock.System.now().toEpochMilliseconds()}_${executionJobCounter.incrementAndGet()}"
             val initialSnapshot = CapabilityJobSnapshot(
                 jobId = jobId,
                 capabilityName = targetCapability,
@@ -369,11 +417,10 @@ class PluginUiSessionManager(
             val inlineLogs = mutableListOf<String>()
 
             val inlineLogger = object : PluginLogger {
-                private fun appendLog(msg: String) {
-                    context.logger.info("[$targetCapability] $msg")
+                private fun recordInlineLog(formattedMsg: String) {
                     synchronized(inlineLogs) {
-                        inlineLogs.add(msg)
-                        val trimmed = inlineLogs.takeLast(100)
+                        inlineLogs.add(formattedMsg)
+                        val trimmed = inlineLogs.takeLast(MAX_INLINE_LOG_LINES)
                         _capabilityJobs.update { list ->
                             list.map { snap ->
                                 if (snap.jobId == jobId) snap.copy(recentLogs = trimmed) else snap
@@ -381,11 +428,31 @@ class PluginUiSessionManager(
                         }
                     }
                 }
-                override fun verbose(message: String) = appendLog("[VERBOSE] $message")
-                override fun debug(message: String) = appendLog("[DEBUG] $message")
-                override fun info(message: String) = appendLog("[INFO] $message")
-                override fun warn(message: String) = appendLog("[WARN] $message")
-                override fun error(message: String, throwable: Throwable?) = appendLog("[ERROR] $message" + (throwable?.let { " - ${it.message}" } ?: ""))
+
+                override fun verbose(message: String) {
+                    context.logger.verbose("[$targetCapability] $message")
+                    recordInlineLog("[VERBOSE] $message")
+                }
+
+                override fun debug(message: String) {
+                    context.logger.debug("[$targetCapability] $message")
+                    recordInlineLog("[DEBUG] $message")
+                }
+
+                override fun info(message: String) {
+                    context.logger.info("[$targetCapability] $message")
+                    recordInlineLog("[INFO] $message")
+                }
+
+                override fun warn(message: String) {
+                    context.logger.warn("[$targetCapability] $message")
+                    recordInlineLog("[WARN] $message")
+                }
+
+                override fun error(message: String, throwable: Throwable?) {
+                    context.logger.error("[$targetCapability] $message", throwable)
+                    recordInlineLog("[ERROR] $message" + (throwable?.let { " - ${it.message}" } ?: ""))
+                }
             }
 
             val inlineProgress = object : ProgressReporter {
@@ -453,7 +520,7 @@ class PluginUiSessionManager(
                 override fun getActiveProcessWatchers(): List<ProcessWatcher> = context.getActiveProcessWatchers()
             }
 
-            val coroutineJob = sessionScope.launch {
+            val coroutineJob = sessionScope.launch(start = CoroutineStart.LAZY) {
                 try {
                     val proc = PluginLoader.getPluginById(pluginId)?.getProcessor()?.getOrNull()
                     if (proc != null) {
@@ -489,6 +556,21 @@ class PluginUiSessionManager(
                         }
                         completionDeferred?.complete(err)
                     }
+                } catch (e: CancellationException) {
+                    val cancelMessage = e.message ?: "Capability cancelled"
+                    val err = ExecutionResult.Error(cancelMessage, e)
+                    _capabilityJobs.update { list ->
+                        list.map { snap ->
+                            if (snap.jobId == jobId) snap.copy(
+                                status = CapabilityJobStatus.CANCELLED,
+                                result = err,
+                                completedAtEpochMs = Clock.System.now().toEpochMilliseconds(),
+                                errorMessage = cancelMessage
+                            ) else snap
+                        }
+                    }
+                    completionDeferred?.complete(err)
+                    throw e
                 } catch (t: Throwable) {
                     val err = ExecutionResult.Error(t.message ?: "Inline capability execution failed", t)
                     _capabilityJobs.update { list ->
@@ -537,6 +619,7 @@ class PluginUiSessionManager(
                 }
             )
             inlineControllers[jobId] = controller
+            coroutineJob.start()
             return jobId
         }
 
@@ -603,7 +686,8 @@ class PluginUiSessionManager(
                 runInBackgroundQueue: Boolean
             ): String {
                 if (runInBackgroundQueue && jobManager != null) {
-                    val jobId = "job_${pluginId}_${capabilityName}_${Clock.System.now().toEpochMilliseconds()}_${++executionJobCounter}"
+                    val jobId =
+                        "job_${pluginId}_${capabilityName}_${Clock.System.now().toEpochMilliseconds()}_${executionJobCounter.incrementAndGet()}"
                     val backgroundJob = BackgroundJob(
                         id = jobId,
                         name = "$capabilityName ($sessionId)",
@@ -684,6 +768,8 @@ class PluginUiSessionManager(
                                     }
                                 } else if (bgJob.status == JobStatus.Failed) {
                                     ExecutionResult.Error(bgJob.errorMessage ?: "Job failed")
+                                } else if (bgJob.status == JobStatus.Cancelled) {
+                                    ExecutionResult.Error(bgJob.errorMessage ?: "Job cancelled")
                                 } else null
 
                                 CapabilityJobSnapshot(
@@ -700,15 +786,21 @@ class PluginUiSessionManager(
                                     completedAtEpochMs = bgJob.completedAt?.toEpochMilliseconds()
                                 )
                             } else null
-                        }.collect { snapshot ->
+                        }.transformWhile { snapshot ->
                             if (snapshot != null) {
-                                _capabilityJobs.update { list ->
-                                    val index = list.indexOfFirst { it.jobId == jobId }
-                                    if (index >= 0) {
-                                        list.toMutableList().apply { set(index, snapshot) }
-                                    } else {
-                                        list + snapshot
-                                    }
+                                emit(snapshot)
+                                !snapshot.isTerminal
+                            } else {
+                                // Keep collecting across the brief _jobs -> _endedJobs handoff window
+                                true
+                            }
+                        }.collect { snapshot ->
+                            _capabilityJobs.update { list ->
+                                val index = list.indexOfFirst { it.jobId == jobId }
+                                if (index >= 0) {
+                                    list.toMutableList().apply { set(index, snapshot) }
+                                } else {
+                                    list + snapshot
                                 }
                             }
                         }
@@ -743,6 +835,8 @@ class PluginUiSessionManager(
                     } else {
                         Result.success(Unit)
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Result.failure(e)
                 }
@@ -784,14 +878,14 @@ class PluginUiSessionManager(
             override suspend fun pickFile(title: String?, allowedExtensions: List<String>): String? {
                 val picked = effectiveBridge?.pickFile(title, allowedExtensions)
                 if (picked != null) {
-                    (context.hostFileSystem as? DynamicHostFileSystem)?.grantAccess(picked)
+                    resolveDynamicHostFileSystem(context)?.grantAccess(picked)
                 }
                 return picked
             }
 
             override suspend fun pickFiles(title: String?, allowedExtensions: List<String>): List<String> {
                 val picked = effectiveBridge?.pickFiles(title, allowedExtensions) ?: emptyList()
-                val dynamicFs = context.hostFileSystem as? DynamicHostFileSystem
+                val dynamicFs = resolveDynamicHostFileSystem(context)
                 if (dynamicFs != null) {
                     picked.forEach { dynamicFs.grantAccess(it) }
                 }
@@ -801,7 +895,7 @@ class PluginUiSessionManager(
             override suspend fun pickDirectory(title: String?): String? {
                 val picked = effectiveBridge?.pickDirectory(title)
                 if (picked != null) {
-                    (context.hostFileSystem as? DynamicHostFileSystem)?.grantAccess(picked)
+                    resolveDynamicHostFileSystem(context)?.grantAccess(picked)
                 }
                 return picked
             }
@@ -809,7 +903,7 @@ class PluginUiSessionManager(
             override suspend fun saveFile(defaultName: String, extension: String, bytes: ByteArray): String? {
                 val saved = effectiveBridge?.saveFile(defaultName, extension, bytes)
                 if (saved != null) {
-                    (context.hostFileSystem as? DynamicHostFileSystem)?.grantAccess(saved)
+                    resolveDynamicHostFileSystem(context)?.grantAccess(saved)
                 }
                 return saved
             }
@@ -832,7 +926,7 @@ class PluginUiSessionManager(
                     treeState.value = sanitized
                 }
             } catch (t: Throwable) {
-                if (t !is kotlinx.coroutines.CancellationException) {
+                if (t !is CancellationException) {
                     Logger.e(t) { "Plugin session $sessionId stream terminated with exception" }
                     handle.cancel(t.message ?: "Session terminated with exception")
                 }
@@ -864,5 +958,9 @@ class PluginUiSessionManager(
             list
         }
         sessions.forEach { it.close() }
+    }
+
+    private companion object {
+        const val MAX_INLINE_LOG_LINES = 100
     }
 }

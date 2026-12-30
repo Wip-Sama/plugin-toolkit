@@ -5,6 +5,12 @@ on:
     branches:
       - master
   workflow_dispatch:
+    inputs:
+      use_proguard_release:
+        description: 'Run ProGuard release packaging tasks (packageRelease*) instead of standard packaging tasks (flip default after Wave 3 P2-9 alignment)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -21,6 +27,7 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
 
+      # Aligned with gradle/gradle-daemon-jvm.properties (toolchainVersion=21)
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
@@ -34,7 +41,7 @@ jobs:
         run: python -m unittest discover -s scripts -p "test_*.py" -v
 
       - name: Run All Tests & Verify Coverage Threshold
-        run: ./gradlew verifyAll --console=plain
+        run: ./gradlew verifyAll "-Dorg.gradle.java.installations.fromEnv=JAVA_HOME" "-Dorg.gradle.java.installations.auto-download=false" --console=plain
 
       - name: Upload Kover Coverage Report
         if: always()
@@ -53,12 +60,13 @@ jobs:
     strategy:
       matrix:
         os: [windows-latest]
-        # os: [windows-latest, ubuntu-latest] # Commented out Linux/Ubuntu/Debian until platform testing is finalized
+        # TODO(Wave 3 / P2-9): Re-enable ubuntu-latest once W2-G commits icon.png/icon.icns and W3-A removes includeAllModules=true
 
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
 
+      # Aligned with gradle/gradle-daemon-jvm.properties (toolchainVersion=21)
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
@@ -69,7 +77,30 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Build Release Distribution
-        run: ./gradlew :apps:desktopApp:packageDistributionForCurrentOS :apps:desktopApp:packageUberJarForCurrentOS :apps:desktopApp:packagePortableZip :apps:cliApp:distZip :apps:cliApp:distTar --console=plain
+        shell: bash
+        env:
+          # TODO(Wave 3 / P2-9): Flip default to 'true' (and align packagePortableZip with
+          # createReleaseDistributable) once W3-A narrows apps/desktopApp/compose-desktop.pro,
+          # removes includeAllModules=true and -Dcompose.desktop.verbose=true, and W2-G commits
+          # icon.png / icon.icns for Linux/macOS packaging.
+          USE_PROGUARD_RELEASE: ${{ inputs.use_proguard_release || 'false' }}
+        run: |
+          if [ "${USE_PROGUARD_RELEASE}" = "true" ]; then
+            DIST_TASK=":apps:desktopApp:packageReleaseDistributionForCurrentOS"
+            UBERJAR_TASK=":apps:desktopApp:packageReleaseUberJarForCurrentOS"
+          else
+            DIST_TASK=":apps:desktopApp:packageDistributionForCurrentOS"
+            UBERJAR_TASK=":apps:desktopApp:packageUberJarForCurrentOS"
+          fi
+          ./gradlew \
+            "${DIST_TASK}" \
+            "${UBERJAR_TASK}" \
+            :apps:desktopApp:packagePortableZip \
+            :apps:cliApp:distZip \
+            :apps:cliApp:distTar \
+            -Dorg.gradle.java.installations.fromEnv=JAVA_HOME \
+            -Dorg.gradle.java.installations.auto-download=false \
+            --console=plain
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
@@ -96,7 +127,7 @@ jobs:
           if-no-files-found: warn
 
   publish-api:
-    name: Publish Plugin API
+    name: Publish Plugin API & KSP
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -106,24 +137,88 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
 
+      - name: Get Version
+        id: get_version
+        run: |
+          VERSION=$(grep -E '^app =' gradle/libs.versions.toml | head -n 1 | cut -d'"' -f2)
+          if [ -z "${VERSION}" ]; then
+            echo "::error::Failed to extract app version from gradle/libs.versions.toml"
+            exit 1
+          fi
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Check If Plugin API Version Already Published
+        id: check_api_published
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PACKAGE_URL="https://maven.pkg.github.com/${GITHUB_REPOSITORY}/org/wip/plugintoolkit/plugin-api/${VERSION}/plugin-api-${VERSION}.pom"
+          HTTP_CODE=$(curl -sS -o /dev/null -w "%{http_code}" \
+            -u "${GITHUB_ACTOR}:${GITHUB_TOKEN}" \
+            "${PACKAGE_URL}")
+          if [ "${HTTP_CODE}" = "200" ]; then
+            echo "::notice::org.wip.plugintoolkit:plugin-api:${VERSION} already exists in GitHub Packages; skipping publish."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          elif [ "${HTTP_CODE}" = "404" ]; then
+            echo "org.wip.plugintoolkit:plugin-api:${VERSION} not found in GitHub Packages (HTTP 404); proceeding with publish."
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Unexpected HTTP ${HTTP_CODE} checking GitHub Packages at ${PACKAGE_URL}; aborting release."
+            exit 1
+          fi
+
+      - name: Check If Plugin KSP Version Already Published
+        id: check_ksp_published
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PACKAGE_URL="https://maven.pkg.github.com/${GITHUB_REPOSITORY}/org/wip/plugintoolkit/plugin-ksp/${VERSION}/plugin-ksp-${VERSION}.pom"
+          HTTP_CODE=$(curl -sS -o /dev/null -w "%{http_code}" \
+            -u "${GITHUB_ACTOR}:${GITHUB_TOKEN}" \
+            "${PACKAGE_URL}")
+          if [ "${HTTP_CODE}" = "200" ]; then
+            echo "::notice::org.wip.plugintoolkit:plugin-ksp:${VERSION} already exists in GitHub Packages; skipping publish."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          elif [ "${HTTP_CODE}" = "404" ]; then
+            echo "org.wip.plugintoolkit:plugin-ksp:${VERSION} not found in GitHub Packages (HTTP 404); proceeding with publish."
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Unexpected HTTP ${HTTP_CODE} checking GitHub Packages at ${PACKAGE_URL}; aborting release."
+            exit 1
+          fi
+
+      # Aligned with gradle/gradle-daemon-jvm.properties (toolchainVersion=21)
       - name: Set up JDK 21
+        if: steps.check_api_published.outputs.exists != 'true' || steps.check_ksp_published.outputs.exists != 'true'
         uses: actions/setup-java@v4
         with:
           java-version: '21'
           distribution: 'temurin'
 
       - name: Setup Gradle
+        if: steps.check_api_published.outputs.exists != 'true' || steps.check_ksp_published.outputs.exists != 'true'
         uses: gradle/actions/setup-gradle@v4
 
       - name: Publish Plugin API
-        run: ./gradlew :plugin-api:publish --console=plain
+        if: steps.check_api_published.outputs.exists != 'true'
+        run: ./gradlew :plugin-api:publish -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -Dorg.gradle.java.installations.auto-download=false --console=plain
         env:
+          GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        continue-on-error: true
+
+      - name: Publish Plugin KSP Processor
+        if: steps.check_ksp_published.outputs.exists != 'true'
+        run: ./gradlew :plugin-ksp:publish -Dorg.gradle.java.installations.fromEnv=JAVA_HOME -Dorg.gradle.java.installations.auto-download=false --console=plain
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   release:
     name: Create GitHub Release
-    needs: build
+    needs: [build, publish-api]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -131,24 +226,43 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
 
+      - name: Get Version
+        id: get_version
+        run: |
+          VERSION=$(grep -E '^app =' gradle/libs.versions.toml | head -n 1 | cut -d'"' -f2)
+          if [ -z "${VERSION}" ]; then
+            echo "::error::Failed to extract app version from gradle/libs.versions.toml"
+            exit 1
+          fi
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Check Existing Release Tag
+        id: check_tag
+        run: |
+          TAG="v${VERSION}"
+          if [ -n "$(git ls-remote --tags origin "refs/tags/${TAG}")" ]; then
+            echo "::notice::Tag ${TAG} already exists on origin; skipping GitHub Release creation."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Tag ${TAG} does not exist yet; proceeding with GitHub Release creation."
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Download all artifacts
+        if: steps.check_tag.outputs.exists != 'true'
         uses: actions/download-artifact@v4
         with:
           pattern: artifacts-*
           path: all-artifacts
 
-      - name: Get Version
-        id: get_version
-        run: |
-          VERSION=$(grep 'app =' gradle/libs.versions.toml | cut -d'"' -f2)
-          echo "VERSION=$VERSION" >> $GITHUB_ENV
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-
       - name: Extract Changelog
+        if: steps.check_tag.outputs.exists != 'true'
         run: |
           python scripts/extract_changelog.py ${{ env.VERSION }} shared/gui/src/commonMain/composeResources/files/CHANGELOG.md --output release_notes.md
 
       - name: Create GitHub Release
+        if: steps.check_tag.outputs.exists != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.VERSION }}

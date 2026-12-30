@@ -652,7 +652,7 @@ internal fun RenderMediaPlayerNode(
 private fun parseIsoDateMillisOrNull(iso: String?): Long? {
     if (iso.isNullOrBlank()) return null
     return runCatching {
-        LocalDate.parse(iso.trim()).toEpochDays().toLong() * MILLIS_PER_DAY
+        LocalDate.parse(iso.trim()).toEpochDays() * MILLIS_PER_DAY
     }.getOrNull()
 }
 

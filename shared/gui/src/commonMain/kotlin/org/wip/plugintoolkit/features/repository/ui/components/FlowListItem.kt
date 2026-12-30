@@ -201,13 +201,13 @@ private fun FlowListItemInfo(
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,
                         shape = CircleShape,
-                        modifier = Modifier.padding(vertical = ToolkitTheme.spacing.badgeVertical)
+                        modifier = Modifier.padding(vertical = ToolkitTheme.spacing.xxs)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(
                                 horizontal = ToolkitTheme.spacing.small,
-                                vertical = ToolkitTheme.spacing.badgeVertical
+                                vertical = ToolkitTheme.spacing.xxs
                             )
                         ) {
                             Icon(
@@ -230,11 +230,11 @@ private fun FlowListItemInfo(
                     Surface(
                         color = MaterialTheme.colorScheme.secondaryContainer,
                         shape = CircleShape,
-                        modifier = Modifier.padding(vertical = ToolkitTheme.spacing.badgeVertical)
+                        modifier = Modifier.padding(vertical = ToolkitTheme.spacing.xxs)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = ToolkitTheme.spacing.small, vertical = ToolkitTheme.spacing.badgeVertical)
+                            modifier = Modifier.padding(horizontal = ToolkitTheme.spacing.small, vertical = ToolkitTheme.spacing.xxs)
                         ) {
                             Icon(
                                 Icons.Default.Check,

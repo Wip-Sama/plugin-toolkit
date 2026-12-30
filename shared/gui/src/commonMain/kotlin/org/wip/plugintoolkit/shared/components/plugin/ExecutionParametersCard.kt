@@ -154,7 +154,7 @@ fun ExecutionParametersCard(
             ) {
                 Row(
                     modifier = Modifier.padding(
-                        horizontal = ToolkitTheme.spacing.mediumSmall,
+                        horizontal = ToolkitTheme.spacing.sm,
                         vertical = ToolkitTheme.spacing.extraSmall
                     ),
                     verticalAlignment = Alignment.CenterVertically,

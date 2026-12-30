@@ -1,11 +1,20 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.kover)
 }
 
+val jvmToolchainVersion = 21
+
 kotlin {
-    jvm()
+    jvmToolchain(jvmToolchainVersion)
+    jvm {
+        compilerOptions {
+            jvmTarget.set(JvmTarget.JVM_21)
+        }
+    }
 
     sourceSets {
         commonMain.dependencies {
@@ -38,7 +47,24 @@ kotlin {
             implementation(libs.jna)
             implementation(libs.jna.platform)
             implementation(libs.ktor.client.cio)
+        }
+        jvmTest.dependencies {
             implementation(libs.slf4j.simple)
+        }
+    }
+}
+
+val minLineCoveragePercent = 62
+
+kover {
+    reports {
+        total {
+            verify {
+                onCheck = true
+                rule("Minimum shared:logic line coverage") {
+                    minBound(minLineCoveragePercent)
+                }
+            }
         }
     }
 }

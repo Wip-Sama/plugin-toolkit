@@ -18,6 +18,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
@@ -121,7 +124,7 @@ fun FlowGroupComponent(
     val density = LocalDensity.current.density
     var showColorPicker by remember { mutableStateOf(false) }
     var isEditingTitle by remember { mutableStateOf(false) }
-    var titleText by remember(group.title, isEditingTitle) { mutableStateOf(group.title) }
+    val titleTextFieldState = rememberTextFieldState(initialText = group.title)
     var isCtrlPressedOnGroup by remember { mutableStateOf(false) }
     var isShiftPressedOnGroup by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
@@ -135,6 +138,12 @@ fun FlowGroupComponent(
     val currentOnPaintGroup by rememberUpdatedState(onPaintGroup)
     val currentOnWashGroup by rememberUpdatedState(onWashGroup)
 
+    LaunchedEffect(group.title, isEditingTitle) {
+        if (!isEditingTitle || titleTextFieldState.text.toString() != group.title) {
+            titleTextFieldState.setTextAndPlaceCursorAtEnd(group.title)
+        }
+    }
+
     LaunchedEffect(isEditingTitle) {
         if (isEditingTitle) {
             focusRequester.requestFocus()
@@ -142,8 +151,9 @@ fun FlowGroupComponent(
     }
 
     val confirmGroupTitle = {
-        if (titleText != group.title) {
-            onUpdateGroup(group.copy(title = titleText))
+        val updatedTitle = titleTextFieldState.text.toString()
+        if (updatedTitle != group.title) {
+            onUpdateGroup(group.copy(title = updatedTitle))
         }
         isEditingTitle = false
     }
@@ -322,14 +332,13 @@ fun FlowGroupComponent(
                         horizontalArrangement = Arrangement.spacedBy(spacing.extraSmall)
                     ) {
                         BasicTextField(
-                            value = titleText,
-                            onValueChange = { titleText = it },
+                            state = titleTextFieldState,
                             textStyle = MaterialTheme.typography.titleMedium.copy(
                                 color = MaterialTheme.colorScheme.onSurface,
                                 fontSize = 14.sp
                             ),
                             cursorBrush = SolidColor(baseColor),
-                            singleLine = false,
+                            lineLimits = TextFieldLineLimits.MultiLine(),
                             modifier = Modifier
                                 .testTag("flow_group_title_field_${group.id}")
                                 .focusRequester(focusRequester)
@@ -345,7 +354,7 @@ fun FlowGroupComponent(
                                                 }
                                             }
                                             Key.Escape -> {
-                                                titleText = group.title
+                                                titleTextFieldState.setTextAndPlaceCursorAtEnd(group.title)
                                                 isEditingTitle = false
                                                 true
                                             }

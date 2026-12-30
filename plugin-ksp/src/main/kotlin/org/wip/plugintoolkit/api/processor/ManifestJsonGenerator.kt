@@ -1,0 +1,315 @@
+package org.wip.plugintoolkit.api.processor
+
+import com.google.devtools.ksp.processing.KSPLogger
+import com.google.devtools.ksp.processing.Resolver
+import com.google.devtools.ksp.symbol.KSClassDeclaration
+import com.google.devtools.ksp.symbol.KSFunctionDeclaration
+import com.google.devtools.ksp.symbol.KSPropertyDeclaration
+import com.google.devtools.ksp.symbol.KSType
+import com.squareup.kotlinpoet.ksp.toTypeName
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import org.wip.plugintoolkit.api.ApiConfig
+import org.wip.plugintoolkit.api.Capability
+import org.wip.plugintoolkit.api.CapabilityContext
+import org.wip.plugintoolkit.api.Changelog
+import org.wip.plugintoolkit.api.FileAccess
+import org.wip.plugintoolkit.api.OS
+import org.wip.plugintoolkit.api.OutputMetadata
+import org.wip.plugintoolkit.api.ParameterMetadata
+import org.wip.plugintoolkit.api.ParameterRole
+import org.wip.plugintoolkit.api.PluginAction
+import org.wip.plugintoolkit.api.PluginInfo
+import org.wip.plugintoolkit.api.PluginManifest
+import org.wip.plugintoolkit.api.Requirements
+import org.wip.plugintoolkit.api.SettingMetadata
+import org.wip.plugintoolkit.api.processor.GeneratorUtils.hasQualifiedName
+import org.wip.plugintoolkit.api.processor.ProcessorConstants.CAPABILITY_ANNOTATION
+import org.wip.plugintoolkit.api.processor.ProcessorConstants.CAPABILITY_PARAM_ANNOTATION
+import org.wip.plugintoolkit.api.processor.ProcessorConstants.INTERACTIVE_TOOL_ANNOTATION
+import org.wip.plugintoolkit.api.processor.ProcessorConstants.MANIFEST_VERSION
+import org.wip.plugintoolkit.api.processor.ProcessorConstants.PLUGIN_ACTION_ANNOTATION
+import org.wip.plugintoolkit.api.processor.ProcessorConstants.PLUGIN_SETTING_ANNOTATION
+import org.wip.plugintoolkit.api.processor.ProcessorConstants.PLUGIN_SETUP_ANNOTATION
+import org.wip.plugintoolkit.api.processor.ProcessorConstants.PLUGIN_UPDATE_ANNOTATION
+import org.wip.plugintoolkit.api.processor.ProcessorConstants.REQUIRES_LOCK_ANNOTATION
+import org.wip.plugintoolkit.api.processor.ProcessorConstants.RESUME_STATE_ANNOTATION
+
+object ManifestJsonGenerator {
+    private val manifestJsonEncoder = Json {
+        prettyPrint = true
+        encodeDefaults = true
+    }
+
+    fun generate(
+        resolver: Resolver,
+        logger: KSPLogger,
+        classDeclaration: KSClassDeclaration,
+        id: String,
+        name: String,
+        version: String,
+        description: String,
+        minMemoryMb: Int,
+        minExecutionTimeMs: Int,
+        supportedOs: List<OS>,
+        functions: List<KSFunctionDeclaration>,
+        settingsProperties: List<KSPropertyDeclaration>,
+        actions: List<KSFunctionDeclaration>,
+        changelogObj: Changelog?,
+        hasMigrations: Boolean = false
+    ): String {
+        val manifestCapabilities = functions.map { func ->
+            val capAnn = func.annotations.first {
+                it.hasQualifiedName(CAPABILITY_ANNOTATION) || it.hasQualifiedName(INTERACTIVE_TOOL_ANNOTATION)
+            }
+            val isInteractiveTool = capAnn.hasQualifiedName(INTERACTIVE_TOOL_ANNOTATION)
+            val capName = capAnn.arguments.find { it.name?.asString() == "name" }?.value as String
+            val capDesc = capAnn.arguments.find { it.name?.asString() == "description" }?.value as? String ?: ""
+            val supportsPause =
+                capAnn.arguments.find { it.name?.asString() == "supportsPause" }?.value as? Boolean ?: false
+            val supportsCancel =
+                capAnn.arguments.find { it.name?.asString() == "supportsCancel" }?.value as? Boolean ?: true
+            val isInteractive = isInteractiveTool ||
+                (capAnn.arguments.find { it.name?.asString() == "isInteractive" }?.value as? Boolean ?: false)
+
+            val contextEnumKS = capAnn.arguments.find { it.name?.asString() == "context" }?.value as? KSType
+            val rawContextName = contextEnumKS?.declaration?.simpleName?.asString() ?: "ANY"
+            val context = if (isInteractive && rawContextName == "ANY") {
+                CapabilityContext.INTERACTIVE_ONLY
+            } else {
+                CapabilityContext.valueOf(rawContextName)
+            }
+            val requiresSettingsList =
+                (capAnn.arguments.find { it.name?.asString() == "requiresSettings" }?.value as? List<*>)
+                    ?.filterIsInstance<String>()
+                    ?: emptyList()
+
+            val params = GeneratorUtils.getCapabilityParameters(func).associate { param ->
+                val defaultJson = if (param.defaultValue.isNotEmpty()) {
+                    try {
+                        Json.parseToJsonElement(param.defaultValue)
+                    } catch (_: Exception) {
+                        JsonPrimitive(param.defaultValue)
+                    }
+                } else {
+                    null
+                }
+
+                param.name to ParameterMetadata(
+                    defaultValue = defaultJson,
+                    description = param.description,
+                    type = param.dataType,
+                    constraints = param.constraints,
+                    required = param.required,
+                    secret = param.secret,
+                    semanticTypes = param.semanticTypes,
+                    role = param.role,
+                    autogeneratedPattern = param.autogeneratedPattern,
+                    isDestructive = param.isDestructive,
+                    isAdvanced = param.isAdvanced,
+                    condition = param.condition
+                )
+            }
+
+            var inferredReadsFiles = false
+            var inferredWritesFiles = false
+            var inferredDestructive = false
+            params.values.forEach { pMeta ->
+                if (pMeta.role == ParameterRole.INPUT_LOCATION) {
+                    inferredReadsFiles = true
+                }
+                if (pMeta.role == ParameterRole.OUTPUT_LOCATION) {
+                    inferredWritesFiles = true
+                    if (pMeta.isDestructive) inferredDestructive = true
+                }
+
+                // Legacy support for path semantic types
+                pMeta.semanticTypes.forEach { st ->
+                    val fullType = "${st.namespace}/${st.name}"
+                    if (fullType == "path/file" || fullType == "path/folder") {
+                        inferredReadsFiles = true
+                    }
+                }
+            }
+
+            val fileAccess = if (inferredReadsFiles || inferredWritesFiles || inferredDestructive) {
+                FileAccess(
+                    readsFiles = inferredReadsFiles,
+                    writesFiles = inferredWritesFiles,
+                    isDestructive = inferredDestructive
+                )
+            } else {
+                null
+            }
+
+            val hasResumeState = func.parameters.any { param ->
+                param.annotations.any { it.hasQualifiedName(RESUME_STATE_ANNOTATION) }
+            }
+
+            val outputs = GeneratorUtils.getCapabilityOutputs(func).map { out ->
+                OutputMetadata(
+                    name = out.name,
+                    description = out.description,
+                    type = out.type,
+                    semanticTypes = out.semanticTypes,
+                    isAdvanced = out.isAdvanced,
+                    condition = out.condition
+                )
+            }
+
+            val reqLockAnn = func.annotations.find { it.hasQualifiedName(REQUIRES_LOCK_ANNOTATION) }
+            val requiredLocksList = (reqLockAnn?.arguments?.find { it.name?.asString() == "locks" }?.value as? List<*>)
+                ?.filterIsInstance<String>()
+                ?: emptyList()
+
+            val maxConcurrentExecutions =
+                (capAnn.arguments.find { it.name?.asString() == "maxConcurrentExecutions" }?.value as? Int)
+                    ?.takeIf { it > 0 }
+
+            Capability(
+                name = capName,
+                description = capDesc,
+                parameters = params.ifEmpty { null },
+                returnType = GeneratorUtils.mapKSTypeToDataType(func.returnType!!.resolve()),
+                semanticTypes = if (outputs.size == 1) outputs.first().semanticTypes else emptyList(),
+                outputs = outputs.ifEmpty { null },
+                isPausable = supportsPause || hasResumeState,
+                isCancellable = supportsCancel,
+                context = context,
+                requiresSettings = requiresSettingsList,
+                requiredLocks = requiredLocksList,
+                fileAccess = fileAccess,
+                maxConcurrentExecutions = maxConcurrentExecutions,
+                isInteractive = isInteractive
+            )
+        }
+
+        val manifestSettings = settingsProperties.associate { prop ->
+            val ann = prop.annotations.first { it.hasQualifiedName(PLUGIN_SETTING_ANNOTATION) }
+            val desc = ann.arguments.find { it.name?.asString() == "description" }?.value as? String ?: ""
+            val defaultVal = ann.arguments.find { it.name?.asString() == "defaultValue" }?.value as? String ?: ""
+            val propName = prop.simpleName.asString()
+            val ksType = prop.type.resolve()
+            val isNullable = ksType.isMarkedNullable
+            val explicitRequired = ann.arguments.find { it.name?.asString() == "required" }?.value as? Boolean ?: false
+
+            // Collect capabilities that require this setting
+            val requiredBy = manifestCapabilities
+                .filter { it.requiresSettings.contains(propName) }
+                .map { it.name }
+            val required = explicitRequired
+
+            if (!required && !isNullable && defaultVal.isEmpty()) {
+                logger.error(
+                    "Optional setting to non nullable field: '$propName'. Please make the field nullable (e.g., add '?'), provide a defaultValue, or mark it as required=true.",
+                    prop
+                )
+            }
+
+            val secret = ann.arguments.find { it.name?.asString() == "secret" }?.value as? Boolean ?: false
+
+            val defaultJson = if (defaultVal.isNotEmpty()) {
+                try {
+                    Json.parseToJsonElement(defaultVal)
+                } catch (_: Exception) {
+                    JsonPrimitive(defaultVal)
+                }
+            } else {
+                null
+            }
+
+            val constraints = GeneratorUtils.extractConstraints(ann, ksType)
+
+            propName to SettingMetadata(
+                defaultValue = defaultJson,
+                description = desc,
+                type = GeneratorUtils.mapKSTypeToDataType(ksType),
+                required = required,
+                secret = secret,
+                constraints = constraints,
+                requiredByCapabilities = requiredBy
+            )
+        }
+
+        val manifestActions = actions.map { func ->
+            val ann = func.annotations.first { it.hasQualifiedName(PLUGIN_ACTION_ANNOTATION) }
+            val actName = ann.arguments.find { it.name?.asString() == "name" }?.value as? String ?: func.simpleName.asString()
+            val actDesc = ann.arguments.find { it.name?.asString() == "description" }?.value as? String ?: ""
+            val showToast = ann.arguments.find { it.name?.asString() == "showToast" }?.value as? Boolean ?: true
+            val toastMessage = (ann.arguments.find { it.name?.asString() == "toastMessage" }?.value as? String)
+                ?.takeIf { it.isNotBlank() }
+
+            val nonInfraParams = func.parameters.filter { param ->
+                val paramType = param.type.resolve().toTypeName()
+                !ProcessorConstants.isInfrastructureType(paramType)
+            }
+
+            val paramsMap = if (nonInfraParams.isNotEmpty()) {
+                nonInfraParams.associate { param ->
+                    val paramNameStr = param.name?.asString() ?: ""
+                    val ksType = param.type.resolve()
+                    val isNullable = ksType.isMarkedNullable
+                    val hasDefault = param.hasDefault
+                    val required = !isNullable && !hasDefault
+                    val dataType = GeneratorUtils.mapKSTypeToDataType(ksType)
+
+                    val paramAnn = param.annotations.find {
+                        it.hasQualifiedName(CAPABILITY_PARAM_ANNOTATION)
+                    }
+                    val paramDesc =
+                        paramAnn?.arguments?.find { it.name?.asString() == "description" }?.value as? String ?: ""
+
+                    paramNameStr to ParameterMetadata(
+                        description = paramDesc,
+                        type = dataType,
+                        required = required
+                    )
+                }
+            } else {
+                null
+            }
+
+            PluginAction(
+                name = actName,
+                description = actDesc,
+                functionName = func.simpleName.asString(),
+                parameters = paramsMap,
+                showToast = showToast,
+                toastMessage = toastMessage
+            )
+        }
+
+        val setupFunction = classDeclaration.getAllFunctions()
+            .find { it.annotations.any { ann -> ann.hasQualifiedName(PLUGIN_SETUP_ANNOTATION) } }
+        val updateFunction = classDeclaration.getAllFunctions()
+            .find { it.annotations.any { ann -> ann.hasQualifiedName(PLUGIN_UPDATE_ANNOTATION) } }
+
+        // Embed compile-time literal ApiConfig.VERSION directly into serialized META-INF/manifest.json.
+        val compileTimeTargetAppVersion: String = ApiConfig.VERSION
+
+        val manifestObj = PluginManifest(
+            manifestVersion = MANIFEST_VERSION,
+            plugin = PluginInfo(
+                id = id,
+                name = name,
+                version = version,
+                description = description,
+                supportedOs = supportedOs
+            ),
+            requirements = Requirements(
+                minMemoryMb = minMemoryMb,
+                minExecutionTimeMs = minExecutionTimeMs,
+                targetAppVersion = compileTimeTargetAppVersion
+            ),
+            capabilities = manifestCapabilities,
+            actions = manifestActions,
+            settings = manifestSettings.ifEmpty { null },
+            changelog = changelogObj,
+            hasUpdateHandler = updateFunction != null,
+            hasSetupHandler = setupFunction != null,
+            hasMigrations = hasMigrations
+        )
+
+        return manifestJsonEncoder.encodeToString(manifestObj)
+    }
+}

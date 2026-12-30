@@ -332,7 +332,7 @@ class JobWorkerFlowDynamicListTest : JobWorkerFlowTestBase() {
         val outputs = engine.executeSubFlowRecursively(flow, job, "/tmp")
 
         assertNotNull(capturedParameters)
-        val listInputParam = capturedParameters!!["list_input"]!!
+        val listInputParam = capturedParameters["list_input"]!!
 
         val jsonArray = listInputParam.jsonArray
         assertEquals(4, jsonArray.size)

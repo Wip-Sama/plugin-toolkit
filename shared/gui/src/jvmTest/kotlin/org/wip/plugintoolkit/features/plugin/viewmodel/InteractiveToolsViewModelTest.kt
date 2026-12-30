@@ -2,18 +2,20 @@ package org.wip.plugintoolkit.features.plugin.viewmodel
 
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.mockkObject
-import io.mockk.unmockkAll
 import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.JsonPrimitive
 import org.wip.plugintoolkit.api.Capability
 import org.wip.plugintoolkit.api.CapabilityContext
+import org.wip.plugintoolkit.api.DataProcessor
 import org.wip.plugintoolkit.api.DataType
 import org.wip.plugintoolkit.api.PluginContext
 import org.wip.plugintoolkit.api.PluginEntry
@@ -23,7 +25,6 @@ import org.wip.plugintoolkit.api.PrimitiveType
 import org.wip.plugintoolkit.api.Requirements
 import org.wip.plugintoolkit.api.sdui.InteractiveUiProcessor
 import org.wip.plugintoolkit.core.notification.NotificationService
-import org.wip.plugintoolkit.features.plugin.logic.PluginLoader
 import org.wip.plugintoolkit.features.plugin.logic.PluginManager
 import org.wip.plugintoolkit.features.plugin.sdui.PluginUiSessionHandle
 import org.wip.plugintoolkit.features.plugin.sdui.PluginUiSessionManager
@@ -44,6 +45,7 @@ class InteractiveToolsViewModelTest {
     private val uiSessionManager = mockk<PluginUiSessionManager>(relaxed = true)
     private val notificationService = mockk<NotificationService>(relaxed = true)
     private val navigationRequestsFlow = MutableSharedFlow<ToolNavigationRequest>(extraBufferCapacity = 4)
+    private val loadedEntriesFlow = MutableStateFlow<List<PluginEntry>>(emptyList())
 
     private val standardCap = Capability(
         name = "headlessTask",
@@ -82,7 +84,7 @@ class InteractiveToolsViewModelTest {
 
     private val pluginEntry = object : PluginEntry {
         override fun getManifest(): Result<PluginManifest> = Result.success(testManifest)
-        override fun getProcessor(): Result<org.wip.plugintoolkit.api.DataProcessor> = Result.failure(UnsupportedOperationException())
+        override fun getProcessor(): Result<DataProcessor> = Result.failure(UnsupportedOperationException())
         override fun getInteractiveProcessor(): Result<InteractiveUiProcessor>? = Result.success(mockProcessor)
         override fun setDebug(isDebug: Boolean) {}
     }
@@ -90,8 +92,8 @@ class InteractiveToolsViewModelTest {
     @BeforeTest
     fun setup() {
         Dispatchers.setMain(testDispatcher)
-        mockkObject(PluginLoader)
-        every { PluginLoader.getPlugins() } returns listOf(pluginEntry)
+        loadedEntriesFlow.value = listOf(pluginEntry)
+        every { pluginManager.loadedPluginEntries } returns loadedEntriesFlow
         every { mockSessionHandle.isActive } returns true
         every { pluginManager.createPluginContext(any(), any(), any(), any(), any(), any(), any()) } returns mockPluginContext
         every { uiSessionManager.navigationRequests } returns navigationRequestsFlow
@@ -103,7 +105,6 @@ class InteractiveToolsViewModelTest {
     @AfterTest
     fun tearDown() {
         Dispatchers.resetMain()
-        unmockkAll()
     }
 
     @Test
@@ -119,6 +120,21 @@ class InteractiveToolsViewModelTest {
         assertEquals("drawingBoard", tools.first().capability.name)
         assertTrue(tools.first().capability.isInteractive)
         assertEquals(CapabilityContext.INTERACTIVE_ONLY, tools.first().capability.context)
+    }
+
+    @Test
+    fun testInteractiveToolsReactToLoadedPluginChanges() = runTest(testDispatcher) {
+        val viewModel = InteractiveToolsViewModel(
+            pluginManager = pluginManager,
+            uiSessionManager = uiSessionManager,
+            notificationService = notificationService
+        )
+        assertEquals(1, viewModel.interactiveTools.value.size)
+
+        loadedEntriesFlow.value = emptyList()
+        advanceUntilIdle()
+
+        assertTrue(viewModel.interactiveTools.value.isEmpty())
     }
 
     @Test

@@ -10,9 +10,11 @@ data class TerminalLinkSpan(
 )
 
 object PathExistenceChecker {
+    private const val MAX_PATH_CACHE_ENTRIES = 500
+
     private val cache = object : LinkedHashMap<String, Boolean>(100, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean {
-            return size > 500
+            return size > MAX_PATH_CACHE_ENTRIES
         }
     }
 
@@ -40,10 +42,57 @@ object PathExistenceChecker {
 }
 
 object TerminalLinkHelper {
+    private const val MAX_LINE_CACHE_ENTRIES = 2000
+
     private val URL_REGEX = Regex("""https?://[^\s)\]>"']+""")
     private val QUOTED_PATH_REGEX = Regex("""["']([a-zA-Z]:[/\\][^"']+|\\\\[^"']+|/(?:Users|home|tmp|var|etc|opt|usr|Applications|mnt|Volumes)/[^"']+)["']""")
     private val PATH_PREFIX_REGEX = Regex("""(?:^|(?<=[\s(\[<:="']))([a-zA-Z]:[/\\]|\\\\|/(?:Users|home|tmp|var|etc|opt|usr|Applications|mnt|Volumes)/)""")
     private val BOUNDARY_REGEX = Regex("""(?:\s--[a-zA-Z]|\s-[a-zA-Z]|\s[a-zA-Z]:[/\\]|\s/(?:Users|home|tmp|var|etc|opt|usr|Applications|mnt|Volumes)/|\s["']|$)""")
+
+    private val lineSpanCache = object : LinkedHashMap<String, List<TerminalLinkSpan>>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<TerminalLinkSpan>>?): Boolean {
+            return size > MAX_LINE_CACHE_ENTRIES
+        }
+    }
+
+    /**
+     * Returns previously computed link spans for [line] if present in the LRU cache,
+     * without running regex matching or filesystem probes.
+     */
+    fun getCachedLinkSpans(line: String): List<TerminalLinkSpan>? {
+        if (line.isEmpty()) return emptyList()
+        synchronized(lineSpanCache) {
+            return lineSpanCache[line]
+        }
+    }
+
+    /**
+     * Resolves link spans for [line] using the per-line LRU cache.
+     * Call off the EDT when backed by the default [PathExistenceChecker].
+     */
+    fun findLinkSpansCached(
+        line: String,
+        pathExists: (String) -> Boolean = { PathExistenceChecker.exists(it) }
+    ): List<TerminalLinkSpan> {
+        if (line.isEmpty()) return emptyList()
+        synchronized(lineSpanCache) {
+            lineSpanCache[line]?.let { return it }
+        }
+        val computed = findLinkSpans(line, pathExists)
+        synchronized(lineSpanCache) {
+            lineSpanCache[line] = computed
+        }
+        return computed
+    }
+
+    /**
+     * Clears the cached per-line link spans.
+     */
+    fun clearLineCache() {
+        synchronized(lineSpanCache) {
+            lineSpanCache.clear()
+        }
+    }
 
     fun findLinkSpans(
         line: String,

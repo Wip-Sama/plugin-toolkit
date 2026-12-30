@@ -52,6 +52,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -64,6 +65,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import org.wip.plugintoolkit.core.theme.CustomColors
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -224,23 +226,27 @@ fun BoardNodeRenderer(
         }
     }
 
-    val primaryColor = MaterialTheme.colorScheme.primary
-    val tertiaryColor = MaterialTheme.colorScheme.tertiary
-    val errorColor = MaterialTheme.colorScheme.error
-    val outlineVariant = MaterialTheme.colorScheme.outlineVariant
-    val surfaceColor = MaterialTheme.colorScheme.surfaceContainerLowest
-    val highlightColor = ToolkitTheme.colors.warning
+    val colorScheme = MaterialTheme.colorScheme
+    val toolkitColors = ToolkitTheme.colors
+    val primaryColor = colorScheme.primary
+    val tertiaryColor = colorScheme.tertiary
+    val errorColor = colorScheme.error
+    val outlineVariant = colorScheme.outlineVariant
+    val surfaceColor = colorScheme.surfaceContainerLowest
+    val highlightColor = toolkitColors.warning
 
-    val semanticColorMap = SemanticColor.entries.associateWith { color ->
-        when (color) {
-            SemanticColor.SURFACE -> surfaceColor
-            SemanticColor.ACCENT -> tertiaryColor
-            SemanticColor.HIGHLIGHT -> highlightColor
-            else -> color.toComposeColor()
+    val semanticColorMap = remember(colorScheme, toolkitColors, surfaceColor, tertiaryColor, highlightColor) {
+        SemanticColor.entries.associateWith { color ->
+            when (color) {
+                SemanticColor.SURFACE -> surfaceColor
+                SemanticColor.ACCENT -> tertiaryColor
+                SemanticColor.HIGHLIGHT -> highlightColor
+                else -> color.toContainerPair(colorScheme, toolkitColors).first
+            }
         }
     }
-    val resolveColor: (SemanticColor) -> Color = { color ->
-        semanticColorMap.getValue(color)
+    val resolveColor: (SemanticColor) -> Color = remember(semanticColorMap) {
+        { color -> semanticColorMap.getValue(color) }
     }
 
     val hasFixedAspect = node.modifier.aspectRatio != null && node.modifier.aspectRatio!! > 0f
@@ -932,7 +938,6 @@ fun BoardNodeRenderer(
                                                                 is BoardTool.Brush -> tool.color to tool.strokeWidth
                                                                 is BoardTool.Highlighter -> tool.color to tool.strokeWidth
                                                                 is BoardTool.Eraser -> SemanticColor.SURFACE to tool.radius
-                                                                else -> SemanticColor.PRIMARY to 4f
                                                             }
                                                             val newStroke = VectorPathData(
                                                                 strokeId = strokeId,
@@ -2106,42 +2111,48 @@ private fun perpendicularDistance(
     return hypot((pt.x - projX).toDouble(), (pt.y - projY).toDouble()).toFloat()
 }
 
+private const val STATUS_CONTAINER_TINT = 0.22f
+
+/**
+ * Pure non-composable mapping from [SemanticColor] to a solid Material 3 `(container, content)` pair.
+ */
+internal fun SemanticColor.toContainerPair(
+    scheme: ColorScheme,
+    toolkitColors: CustomColors
+): Pair<Color, Color> = when (this) {
+    SemanticColor.PRIMARY -> scheme.primary to scheme.onPrimary
+    SemanticColor.SECONDARY -> scheme.secondary to scheme.onSecondary
+    SemanticColor.TERTIARY -> scheme.tertiary to scheme.onTertiary
+    SemanticColor.ERROR -> scheme.error to scheme.onError
+    SemanticColor.SURFACE -> scheme.surface to scheme.onSurface
+    SemanticColor.SURFACE_CONTAINER_LOWEST -> scheme.surfaceContainerLowest to scheme.onSurface
+    SemanticColor.SURFACE_CONTAINER_LOW -> scheme.surfaceContainerLow to scheme.onSurface
+    SemanticColor.SURFACE_CONTAINER -> scheme.surfaceContainer to scheme.onSurface
+    SemanticColor.SURFACE_CONTAINER_HIGH -> scheme.surfaceContainerHigh to scheme.onSurface
+    SemanticColor.SURFACE_CONTAINER_HIGHEST -> scheme.surfaceContainerHighest to scheme.onSurface
+    SemanticColor.ON_SURFACE -> scheme.onSurface to scheme.surface
+    SemanticColor.ON_SURFACE_VARIANT -> scheme.onSurfaceVariant to scheme.surface
+    SemanticColor.PRIMARY_CONTAINER -> scheme.primaryContainer to scheme.onPrimaryContainer
+    SemanticColor.SECONDARY_CONTAINER -> scheme.secondaryContainer to scheme.onSecondaryContainer
+    SemanticColor.TERTIARY_CONTAINER -> scheme.tertiaryContainer to scheme.onTertiaryContainer
+    SemanticColor.ERROR_CONTAINER -> scheme.errorContainer to scheme.onErrorContainer
+    SemanticColor.OUTLINE -> scheme.outline to scheme.surface
+    SemanticColor.ACCENT -> scheme.primary to scheme.onPrimary
+    SemanticColor.HIGHLIGHT -> toolkitColors.warningContainer to scheme.onSurface
+    SemanticColor.INFO -> toolkitColors.info to scheme.onPrimary
+    SemanticColor.INFO_CONTAINER -> lerp(scheme.surfaceContainerHigh, toolkitColors.info, STATUS_CONTAINER_TINT) to scheme.onSurface
+    SemanticColor.SUCCESS -> toolkitColors.success to scheme.onPrimary
+    SemanticColor.SUCCESS_CONTAINER -> lerp(scheme.surfaceContainerHigh, toolkitColors.success, STATUS_CONTAINER_TINT) to scheme.onSurface
+    SemanticColor.WARNING -> toolkitColors.warning to scheme.onPrimary
+    SemanticColor.WARNING_CONTAINER -> lerp(scheme.surfaceContainerHigh, toolkitColors.warning, STATUS_CONTAINER_TINT) to scheme.onSurface
+}
+
 /**
  * Map [SemanticColor] to a solid Material 3 `(container, content)` color pair.
  */
 @Composable
-fun SemanticColor.toContainerPair(): Pair<Color, Color> {
-    val scheme = MaterialTheme.colorScheme
-    val toolkitColors = ToolkitTheme.colors
-    val statusContainerTint = 0.22f
-    return when (this) {
-        SemanticColor.PRIMARY -> scheme.primary to scheme.onPrimary
-        SemanticColor.SECONDARY -> scheme.secondary to scheme.onSecondary
-        SemanticColor.TERTIARY -> scheme.tertiary to scheme.onTertiary
-        SemanticColor.ERROR -> scheme.error to scheme.onError
-        SemanticColor.SURFACE -> scheme.surface to scheme.onSurface
-        SemanticColor.SURFACE_CONTAINER_LOWEST -> scheme.surfaceContainerLowest to scheme.onSurface
-        SemanticColor.SURFACE_CONTAINER_LOW -> scheme.surfaceContainerLow to scheme.onSurface
-        SemanticColor.SURFACE_CONTAINER -> scheme.surfaceContainer to scheme.onSurface
-        SemanticColor.SURFACE_CONTAINER_HIGH -> scheme.surfaceContainerHigh to scheme.onSurface
-        SemanticColor.SURFACE_CONTAINER_HIGHEST -> scheme.surfaceContainerHighest to scheme.onSurface
-        SemanticColor.ON_SURFACE -> scheme.onSurface to scheme.surface
-        SemanticColor.ON_SURFACE_VARIANT -> scheme.onSurfaceVariant to scheme.surface
-        SemanticColor.PRIMARY_CONTAINER -> scheme.primaryContainer to scheme.onPrimaryContainer
-        SemanticColor.SECONDARY_CONTAINER -> scheme.secondaryContainer to scheme.onSecondaryContainer
-        SemanticColor.TERTIARY_CONTAINER -> scheme.tertiaryContainer to scheme.onTertiaryContainer
-        SemanticColor.ERROR_CONTAINER -> scheme.errorContainer to scheme.onErrorContainer
-        SemanticColor.OUTLINE -> scheme.outline to scheme.surface
-        SemanticColor.ACCENT -> scheme.primary to scheme.onPrimary
-        SemanticColor.HIGHLIGHT -> toolkitColors.warningContainer to scheme.onSurface
-        SemanticColor.INFO -> toolkitColors.info to scheme.onPrimary
-        SemanticColor.INFO_CONTAINER -> lerp(scheme.surfaceContainerHigh, toolkitColors.info, statusContainerTint) to scheme.onSurface
-        SemanticColor.SUCCESS -> toolkitColors.success to scheme.onPrimary
-        SemanticColor.SUCCESS_CONTAINER -> lerp(scheme.surfaceContainerHigh, toolkitColors.success, statusContainerTint) to scheme.onSurface
-        SemanticColor.WARNING -> toolkitColors.warning to scheme.onPrimary
-        SemanticColor.WARNING_CONTAINER -> lerp(scheme.surfaceContainerHigh, toolkitColors.warning, statusContainerTint) to scheme.onSurface
-    }
-}
+fun SemanticColor.toContainerPair(): Pair<Color, Color> =
+    toContainerPair(MaterialTheme.colorScheme, ToolkitTheme.colors)
 
 /**
  * Map [SemanticColor] to Compose Color.

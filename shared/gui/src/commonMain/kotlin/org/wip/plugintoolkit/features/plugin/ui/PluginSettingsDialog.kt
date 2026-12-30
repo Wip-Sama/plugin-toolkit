@@ -10,7 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import org.koin.compose.koinInject
+import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.parameter.parametersOf
 import org.wip.plugintoolkit.core.theme.ToolkitTheme
 import org.wip.plugintoolkit.features.plugin.viewmodel.PluginSettingsViewModel
@@ -20,7 +20,7 @@ fun PluginSettingsDialog(
     pkg: String,
     scrollToSetting: String? = null,
     onDismiss: () -> Unit,
-    viewModel: PluginSettingsViewModel = koinInject(parameters = { parametersOf(pkg) })
+    viewModel: PluginSettingsViewModel = koinViewModel(key = pkg, parameters = { parametersOf(pkg) })
 ) {
     Dialog(
         onDismissRequest = onDismiss,

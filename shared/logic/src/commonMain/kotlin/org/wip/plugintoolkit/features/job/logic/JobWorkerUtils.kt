@@ -1,8 +1,9 @@
 package org.wip.plugintoolkit.features.job.logic
 
+import co.touchlab.kermit.Logger
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.io.files.SystemFileSystem
+import kotlinx.io.files.Path
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -13,11 +14,22 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import org.wip.plugintoolkit.api.DataType
+import org.wip.plugintoolkit.api.ParameterRole
 import org.wip.plugintoolkit.api.PluginManifest
 import org.wip.plugintoolkit.api.PrimitiveType
+import org.wip.plugintoolkit.core.DefaultSystemConfig
+import org.wip.plugintoolkit.core.utils.FileUtils
 import org.wip.plugintoolkit.features.flows.logic.PathPatternResolver
-import org.wip.plugintoolkit.features.flows.model.Flow
 import org.wip.plugintoolkit.features.flows.logic.SystemNodesRegistry
+import org.wip.plugintoolkit.features.flows.model.Flow
+import org.wip.plugintoolkit.features.settings.model.ExtensionSettings
+import org.wip.plugintoolkit.features.settings.model.FileAccessMode
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path as NioPath
+import kotlin.random.Random
 
 object FlowTypeInferenceCache {
     private val mutex = Mutex()
@@ -337,14 +349,32 @@ private fun getLeafPrimitives(element: JsonElement, type: DataType): List<String
 }
 
 object SystemPathSecurity {
-    val BUILTIN_BLACKLIST = listOf(
+    private val SENSITIVE_USER_RELATIVE_DIRS = listOf(
+        ".ssh",
+        ".aws",
+        ".gnupg",
+        ".kube"
+    )
+    private const val WINDOWS_STARTUP_RELATIVE_PATH =
+        "Microsoft\\Windows\\Start Menu\\Programs\\Startup"
+    private const val MAC_LAUNCH_AGENTS_RELATIVE_PATH = "Library/LaunchAgents"
+    private const val MAC_KEYCHAINS_RELATIVE_PATH = "Library/Keychains"
+
+    val BUILTIN_BLACKLIST: List<String> = listOf(
         "C:\\Windows",
         "C:\\Program Files",
         "C:\\Program Files (x86)",
         "C:\\ProgramData",
+        "/System",
+        "/Library",
+        "/private/etc",
+        "/private/var",
         "/system",
         "/etc",
         "/usr",
+        "/bin",
+        "/sbin",
+        "/root",
         "/boot",
         "/dev",
         "/proc",
@@ -352,60 +382,346 @@ object SystemPathSecurity {
         "/var"
     )
 
+    /**
+     * Returns sensitive user-profile directories (e.g., `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`,
+     * and OS startup/keychain directories) that are automatically protected in blacklist mode.
+     */
+    fun getSensitiveUserBlacklist(
+        userHome: String? = System.getProperty("user.home"),
+        isWindows: Boolean = FileUtils.isWindows,
+        isMac: Boolean = FileUtils.isMac
+    ): List<String> {
+        val home = userHome?.trim()?.takeIf { it.isNotEmpty() } ?: return emptyList()
+        return buildList {
+            for (rel in SENSITIVE_USER_RELATIVE_DIRS) {
+                add(File(home, rel).path)
+            }
+            if (isWindows) {
+                val appDataEnv = System.getenv("APPDATA")?.trim()?.takeIf { it.isNotEmpty() }
+                val roamingBase = appDataEnv ?: File(home, "AppData${File.separator}Roaming").path
+                add(File(roamingBase, WINDOWS_STARTUP_RELATIVE_PATH).path)
+            }
+            if (isMac) {
+                add(File(home, MAC_LAUNCH_AGENTS_RELATIVE_PATH).path)
+                add(File(home, MAC_KEYCHAINS_RELATIVE_PATH).path)
+            }
+        }
+    }
+
+    private val WINDOWS_ADMIN_SHARE_REGEX = Regex("^[a-z]\\$$")
+    private val WINDOWS_DYNAMIC_ENV_VARS = listOf(
+        "SystemRoot",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramData"
+    )
+
+    private fun getDynamicSystemBlacklist(isWindows: Boolean = FileUtils.isWindows): List<String> {
+        if (!isWindows) return emptyList()
+        return WINDOWS_DYNAMIC_ENV_VARS.mapNotNull { envName ->
+            System.getenv(envName)?.trim()?.takeIf { it.isNotEmpty() }
+        }.distinct()
+    }
+
+    /**
+     * Detects Windows UNC administrative shares (e.g. `\\host\c$`, `\\host\ADMIN$`, `\\host\IPC$`),
+     * loopback/local-machine UNC paths (e.g. `\\localhost\...`, `\\127.0.0.1\...`, `\\?\UNC\localhost\...`),
+     * and Win32 device namespace paths (`\\.\...`) that would otherwise bypass drive-letter blacklists.
+     */
+    internal fun isBlockedWindowsUncPath(
+        pathStr: String,
+        localComputerName: String? = System.getenv("COMPUTERNAME")
+    ): Boolean {
+        val trimmed = pathStr.trim()
+        if (trimmed.length < 3) return false
+        val normalized = trimmed.replace('/', '\\')
+        if (normalized.startsWith("\\\\.\\")) {
+            return true
+        }
+        val uncRemainder = when {
+            normalized.startsWith("\\\\?\\UNC\\", ignoreCase = true) -> normalized.substring(8)
+            normalized.startsWith("\\\\?\\") -> return false
+            normalized.startsWith("\\\\") -> normalized.substring(2)
+            else -> return false
+        }
+        val segments = uncRemainder.split('\\').filter { it.isNotEmpty() }
+        if (segments.isEmpty()) return true
+        val host = segments[0].lowercase()
+        val share = segments.getOrNull(1)?.lowercase()
+        if (share != null && (WINDOWS_ADMIN_SHARE_REGEX.matches(share) || share == "admin$" || share == "ipc$")) {
+            return true
+        }
+        val localName = localComputerName?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        return host == "localhost" ||
+            host == "127.0.0.1" ||
+            host.startsWith("127.") ||
+            host == "::1" ||
+            host == "[::1]" ||
+            host == "0.0.0.0" ||
+            (localName != null && host == localName)
+    }
+
+    /**
+     * Checks whether [targetCanonical] is equal to or strictly inside [dirCanonical].
+     * Uses case-insensitive matching on Windows (or when [ignoreCase] is true).
+     */
+    internal fun isPathWithinDirectory(
+        targetCanonical: String,
+        dirCanonical: String,
+        ignoreCase: Boolean = FileUtils.isWindows
+    ): Boolean {
+        val normalizedDir = dirCanonical.trimEnd('/', '\\').ifEmpty { dirCanonical }
+        val normalizedTarget = targetCanonical.trimEnd('/', '\\').ifEmpty { targetCanonical }
+        if (normalizedTarget.equals(normalizedDir, ignoreCase = ignoreCase)) {
+            return true
+        }
+        val prefix = if (normalizedDir.endsWith(File.separator)) {
+            normalizedDir
+        } else {
+            normalizedDir + File.separator
+        }
+        return normalizedTarget.startsWith(prefix, ignoreCase = ignoreCase)
+    }
+
+    /**
+     * Resolves [pathStr] to its real canonical path, following POSIX symlinks and Windows NTFS
+     * directory junctions even on JDK builds where [File.canonicalPath] does not resolve Windows
+     * reparse points. For paths whose leaf components do not yet exist, resolves the deepest
+     * existing ancestor via [NioPath.toRealPath] and appends the remaining segments.
+     */
+    internal fun resolveRealCanonicalPath(pathStr: String): String {
+        val canonicalFile = File(pathStr).canonicalFile
+        val nioPath = try {
+            canonicalFile.toPath().toAbsolutePath().normalize()
+        } catch (_: Exception) {
+            return canonicalFile.path
+        }
+
+        if (Files.exists(nioPath)) {
+            return try {
+                nioPath.toRealPath().toString()
+            } catch (_: Exception) {
+                canonicalFile.path
+            }
+        }
+
+        val tailSegments = ArrayDeque<String>()
+        var current: NioPath? = nioPath
+        while (current != null && !Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
+            val fileName = current.fileName
+            if (fileName != null) {
+                tailSegments.addFirst(fileName.toString())
+            }
+            current = current.parent
+        }
+
+        if (current == null) {
+            return canonicalFile.path
+        }
+
+        val resolvedAncestor: NioPath = try {
+            current.toRealPath()
+        } catch (_: Exception) {
+            try {
+                if (Files.isSymbolicLink(current)) {
+                    val linkTarget = Files.readSymbolicLink(current)
+                    val parentReal = current.parent?.let { p ->
+                        runCatching { p.toRealPath() }.getOrElse { p }
+                    }
+                    val combined = if (linkTarget.isAbsolute) {
+                        linkTarget
+                    } else {
+                        parentReal?.resolve(linkTarget) ?: linkTarget
+                    }
+                    combined.normalize()
+                } else {
+                    current
+                }
+            } catch (_: Exception) {
+                current
+            }
+        }
+
+        var result = resolvedAncestor
+        for (segment in tailSegments) {
+            result = result.resolve(segment)
+        }
+        return result.normalize().toString()
+    }
+
+    /**
+     * Evaluates whether [pathStr] is allowed under [mode].
+     *
+     * In [FileAccessMode.Blacklist] mode, [customBlacklist] is always unioned with [BUILTIN_BLACKLIST],
+     * sensitive user directories, and PluginToolkit's own [appDataDir] (never replacing built-in
+     * protections). Paths strictly inside [sandboxPath] or [allowedSubpaths] remain permitted
+     * beneath [appDataDir] unless blocked by OS, sensitive-user, or custom blacklist entries.
+     */
     fun isPathAllowed(
         pathStr: String,
-        mode: org.wip.plugintoolkit.features.settings.model.FileAccessMode = org.wip.plugintoolkit.features.settings.model.FileAccessMode.Blacklist,
+        mode: FileAccessMode = FileAccessMode.Blacklist,
         customBlacklist: List<String> = emptyList(),
         customWhitelist: List<String> = emptyList(),
-        sandboxPath: String? = null
+        sandboxPath: String? = null,
+        appDataDir: String? = null,
+        allowedSubpaths: List<String> = emptyList(),
+        ignoreCase: Boolean = FileUtils.isWindows
     ): Boolean {
+        if (pathStr.isBlank() || pathStr.contains('\u0000')) {
+            return false
+        }
+        if (mode == FileAccessMode.Blacklist &&
+            (FileUtils.isWindows || ignoreCase) &&
+            isBlockedWindowsUncPath(pathStr)
+        ) {
+            return false
+        }
         val canonical = try {
-            java.io.File(pathStr).canonicalPath
+            resolveRealCanonicalPath(pathStr)
         } catch (_: Exception) {
             return false
         }
 
         when (mode) {
-            org.wip.plugintoolkit.features.settings.model.FileAccessMode.Unrestricted -> return true
-            org.wip.plugintoolkit.features.settings.model.FileAccessMode.Whitelist -> {
-                val effectiveWhitelist = customWhitelist.toMutableList()
-                sandboxPath?.let { effectiveWhitelist.add(it) }
+            FileAccessMode.Unrestricted -> return true
+            FileAccessMode.Whitelist -> {
+                val effectiveWhitelist = buildList {
+                    addAll(customWhitelist)
+                    if (!sandboxPath.isNullOrBlank()) add(sandboxPath)
+                    addAll(allowedSubpaths)
+                }
                 if (effectiveWhitelist.isEmpty()) return false
                 return effectiveWhitelist.any { allowed ->
-                    val allowedCanonical = try { java.io.File(allowed).canonicalPath } catch (_: Exception) { return@any false }
-                    canonical == allowedCanonical || canonical.startsWith(allowedCanonical + java.io.File.separator)
+                    val trimmed = allowed.trim()
+                    if (trimmed.isEmpty()) return@any false
+                    val allowedCanonical = try {
+                        resolveRealCanonicalPath(trimmed)
+                    } catch (_: Exception) {
+                        return@any false
+                    }
+                    isPathWithinDirectory(canonical, allowedCanonical, ignoreCase)
                 }
             }
-            org.wip.plugintoolkit.features.settings.model.FileAccessMode.Blacklist -> {
-                val effectiveBlacklist = if (customBlacklist.isNotEmpty()) customBlacklist else BUILTIN_BLACKLIST
-                val isDenied = effectiveBlacklist.any { blocked ->
-                    val blockedCanonical = try { java.io.File(blocked).canonicalPath } catch (_: Exception) { return@any false }
-                    canonical == blockedCanonical || canonical.startsWith(blockedCanonical + java.io.File.separator)
+
+            FileAccessMode.Blacklist -> {
+                if ((FileUtils.isWindows || ignoreCase) && isBlockedWindowsUncPath(canonical)) {
+                    return false
                 }
-                return !isDenied
+                val effectiveBlacklist = buildList {
+                    addAll(BUILTIN_BLACKLIST)
+                    addAll(getDynamicSystemBlacklist())
+                    addAll(getSensitiveUserBlacklist())
+                    addAll(customBlacklist)
+                }
+                val isDeniedByBlacklist = effectiveBlacklist.any { blocked ->
+                    val trimmed = blocked.trim()
+                    if (trimmed.isEmpty()) return@any false
+                    val blockedCanonical = try {
+                        resolveRealCanonicalPath(trimmed)
+                    } catch (_: Exception) {
+                        return@any false
+                    }
+                    isPathWithinDirectory(canonical, blockedCanonical, ignoreCase)
+                }
+                if (isDeniedByBlacklist) {
+                    return false
+                }
+
+                val effectiveAppDataDir = appDataDir?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: runCatching { DefaultSystemConfig().getAppDataDir() }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+
+                if (effectiveAppDataDir != null) {
+                    val appDataCanonical = try {
+                        resolveRealCanonicalPath(effectiveAppDataDir)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (appDataCanonical != null && isPathWithinDirectory(canonical, appDataCanonical, ignoreCase)) {
+                        val exemptSubpaths = buildList {
+                            if (!sandboxPath.isNullOrBlank()) add(sandboxPath)
+                            addAll(allowedSubpaths)
+                        }
+                        val inAuthorizedSubpath = exemptSubpaths.any { sub ->
+                            val trimmed = sub.trim()
+                            if (trimmed.isEmpty()) return@any false
+                            val subCanonical = try {
+                                resolveRealCanonicalPath(trimmed)
+                            } catch (_: Exception) {
+                                return@any false
+                            }
+                            isPathWithinDirectory(canonical, subCanonical, ignoreCase)
+                        }
+                        if (!inAuthorizedSubpath) {
+                            return false
+                        }
+                    }
+                }
+                return true
             }
         }
     }
 }
+
+private const val SANDBOX_TMP_RANDOM_BOUND = 10000
 
 fun resolveFileAccess(
     manifest: PluginManifest,
     capabilityName: String,
     parameters: MutableMap<String, JsonElement>,
     sandboxPath: String? = null,
-    extensionSettings: org.wip.plugintoolkit.features.settings.model.ExtensionSettings? = null
+    extensionSettings: ExtensionSettings? = null,
+    appDataDir: String? = null
 ): Pair<List<String>, Boolean> {
     val capability = manifest.capabilities.find { it.name == capabilityName } ?: return Pair(emptyList(), false)
     val paramMetadataMap = capability.parameters ?: return Pair(emptyList(), false)
 
+    val mode = extensionSettings?.fileAccessMode ?: FileAccessMode.Blacklist
+    val customBlacklist = extensionSettings?.blacklistedDirectories ?: emptyList()
+    val customWhitelist = extensionSettings?.allowedDirectories ?: emptyList()
+
+    // Snapshot explicitly user-provided, security-allowed input directories BEFORE autogenerated
+    // pattern evaluation so manifest patterns cannot self-escalate or target blacklisted/arbitrary
+    // host directories.
+    val userProvidedInputDirs = mutableListOf<String>()
+    for ((paramName, metadata) in paramMetadataMap) {
+        if (metadata.role != ParameterRole.INPUT_LOCATION) continue
+        val valueElement = parameters[paramName]
+        if (valueElement == null || valueElement is JsonNull) continue
+        val isFolderParam = metadata.semanticTypes.any {
+            it.namespace == "folder" ||
+                it.namespace == "directory" ||
+                it.name == "folder" ||
+                it.name == "directory"
+        }
+        for (valStr in getLeafPrimitives(valueElement, metadata.type)) {
+            val trimmed = valStr.trim()
+            if (trimmed.isEmpty()) continue
+            val isInputAllowed = SystemPathSecurity.isPathAllowed(
+                pathStr = trimmed,
+                mode = mode,
+                customBlacklist = customBlacklist,
+                customWhitelist = customWhitelist,
+                sandboxPath = sandboxPath,
+                appDataDir = appDataDir
+            )
+            if (!isInputAllowed) continue
+            val file = File(trimmed)
+            val baseDir = when {
+                file.exists() && file.isDirectory -> file.path
+                isFolderParam -> file.path
+                else -> file.parentFile?.path
+            }
+            if (!baseDir.isNullOrBlank()) {
+                userProvidedInputDirs.add(baseDir)
+            }
+        }
+    }
+
     val allowedPaths = mutableListOf<String>()
 
-    // First pass: Resolve pathTemplate or auto-route to sandbox for parameters that are empty or missing
+    // First pass: Resolve autogeneratedPattern (strictly confined) or auto-route to sandbox
     for ((paramName, metadata) in paramMetadataMap) {
-        val isFileOutput = metadata.role == org.wip.plugintoolkit.api.ParameterRole.OUTPUT_LOCATION
-        val isFileOrFolder =
-            metadata.role == org.wip.plugintoolkit.api.ParameterRole.INPUT_LOCATION || metadata.role == org.wip.plugintoolkit.api.ParameterRole.OUTPUT_LOCATION
-
+        val isFileOutput = metadata.role == ParameterRole.OUTPUT_LOCATION
         val currentValue = parameters[paramName]?.let { if (it is JsonPrimitive) it.content else null }
         val template = metadata.autogeneratedPattern
 
@@ -418,18 +734,42 @@ fun resolveFileAccess(
                 }
 
                 try {
-                    val resolvedPath = PathPatternResolver.resolve(template, strParams)
+                    val resolvedPath = PathPatternResolver.resolveConfined(
+                        pattern = template,
+                        values = strParams,
+                        allowedBaseDirs = userProvidedInputDirs,
+                        sandboxPath = sandboxPath
+                    )
+                    if (!SystemPathSecurity.isPathAllowed(
+                            pathStr = resolvedPath,
+                            mode = mode,
+                            customBlacklist = customBlacklist,
+                            customWhitelist = customWhitelist,
+                            sandboxPath = sandboxPath,
+                            appDataDir = appDataDir
+                        )
+                    ) {
+                        throw SecurityException(
+                            "Autogenerated path '$resolvedPath' is denied by SystemPathSecurity"
+                        )
+                    }
                     parameters[paramName] = JsonPrimitive(resolvedPath)
+                } catch (e: SecurityException) {
+                    Logger.w {
+                        "SystemPathSecurity: Blocked unsafe autogeneratedPattern '$template' for " +
+                            "'$capabilityName.$paramName': ${e.message}"
+                    }
+                    throw e
                 } catch (e: IllegalArgumentException) {
-                    if (!e.message!!.startsWith("Missing required parameter")) {
+                    if (e.message?.startsWith("Missing required parameter") != true) {
                         throw e
                     }
                 }
             } else if (sandboxPath != null && isFileOutput) {
                 // Auto route unmapped outputs to sandbox
-                val generatedPath = kotlinx.io.files.Path(
+                val generatedPath = Path(
                     sandboxPath,
-                    "${capabilityName}_${paramName}_${kotlin.random.Random.nextInt(10000)}.tmp"
+                    "${capabilityName}_${paramName}_${Random.nextInt(SANDBOX_TMP_RANDOM_BOUND)}.tmp"
                 ).toString()
                 parameters[paramName] = JsonPrimitive(generatedPath)
             }
@@ -439,7 +779,7 @@ fun resolveFileAccess(
     // Second pass: Collect allowed paths
     for ((paramName, metadata) in paramMetadataMap) {
         val isFileOrFolder =
-            metadata.role == org.wip.plugintoolkit.api.ParameterRole.INPUT_LOCATION || metadata.role == org.wip.plugintoolkit.api.ParameterRole.OUTPUT_LOCATION
+            metadata.role == ParameterRole.INPUT_LOCATION || metadata.role == ParameterRole.OUTPUT_LOCATION
         if (isFileOrFolder) {
             val valueElement = parameters[paramName]
             if (valueElement != null && valueElement !is JsonNull) {
@@ -453,12 +793,15 @@ fun resolveFileAccess(
         }
     }
 
-    val mode = extensionSettings?.fileAccessMode ?: org.wip.plugintoolkit.features.settings.model.FileAccessMode.Blacklist
-    val customBlacklist = extensionSettings?.blacklistedDirectories ?: emptyList()
-    val customWhitelist = extensionSettings?.allowedDirectories ?: emptyList()
-
     val filteredPaths = allowedPaths.filter { pathStr ->
-        SystemPathSecurity.isPathAllowed(pathStr, mode, customBlacklist, customWhitelist, sandboxPath)
+        SystemPathSecurity.isPathAllowed(
+            pathStr = pathStr,
+            mode = mode,
+            customBlacklist = customBlacklist,
+            customWhitelist = customWhitelist,
+            sandboxPath = sandboxPath,
+            appDataDir = appDataDir
+        )
     }
 
     val isDestructive = capability.fileAccess?.isDestructive == true
@@ -466,19 +809,15 @@ fun resolveFileAccess(
     return Pair(filteredPaths, isDestructive)
 }
 
-fun deleteRecursively(path: kotlinx.io.files.Path) {
-    if (SystemFileSystem.exists(path)) {
-        val metadata = SystemFileSystem.metadataOrNull(path)
-        if (metadata?.isDirectory == true) {
-            SystemFileSystem.list(path).forEach { child ->
-                deleteRecursively(child)
-            }
-        }
-        try {
-            SystemFileSystem.delete(path)
-        } catch (e: Exception) {
-            // Ignore errors during cleanup
-        }
+/**
+ * Recursively deletes [path] without traversing symbolic links or Windows directory junctions.
+ * Symlinks and junctions are unlinked directly so external targets are never modified.
+ */
+fun deleteRecursively(path: Path) {
+    val pathStr = path.toString()
+    val deleted = FileUtils.deleteDirectory(pathStr)
+    if (!deleted && Files.exists(File(pathStr).toPath(), LinkOption.NOFOLLOW_LINKS)) {
+        throw IOException("Failed to delete path without traversing symlinks: $pathStr")
     }
 }
 

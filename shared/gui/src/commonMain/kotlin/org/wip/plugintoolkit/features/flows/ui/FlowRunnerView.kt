@@ -60,7 +60,9 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
@@ -72,11 +74,15 @@ import org.wip.plugintoolkit.core.theme.ToolkitTheme
 import org.wip.plugintoolkit.core.utils.PlatformVerticalScrollbar
 import org.wip.plugintoolkit.features.flows.model.Node
 import org.wip.plugintoolkit.features.flows.viewmodel.FlowViewModel
+import org.wip.plugintoolkit.features.flows.viewmodel.extractActiveCapabilityNames
 import org.wip.plugintoolkit.features.navigation.model.Screen
+import org.wip.plugintoolkit.features.job.logic.TimeEstimationService
 import org.wip.plugintoolkit.features.job.model.JobStatus
 import org.wip.plugintoolkit.features.job.model.JobType
+import org.wip.plugintoolkit.features.job.viewmodel.JobPredictedDurationTracker
 import org.wip.plugintoolkit.features.job.viewmodel.JobViewModel
 import org.wip.plugintoolkit.features.plugin.utils.SettingsUtils
+import org.wip.plugintoolkit.features.settings.logic.SettingsRepository
 import org.wip.plugintoolkit.shared.components.AdaptiveBackNavigationButton
 import org.wip.plugintoolkit.shared.components.ToolkitAdaptiveListDetailWorkspace
 import org.wip.plugintoolkit.shared.components.ToolkitEmptyState
@@ -84,6 +90,8 @@ import org.wip.plugintoolkit.shared.components.ToolkitTextField
 import org.wip.plugintoolkit.shared.components.ToolkitTooltipBox
 import org.wip.plugintoolkit.shared.components.plugin.DynamicParameterInput
 import org.wip.plugintoolkit.shared.components.plugin.JobResultCard
+import org.wip.plugintoolkit.shared.components.plugin.PreRunEstimateBanner
+import org.wip.plugintoolkit.shared.components.plugin.rememberDebouncedFlowEstimate
 import org.wip.plugintoolkit.shared.components.sidebar.SidebarElement
 import org.wip.plugintoolkit.shared.components.sidebar.SidebarSection
 import org.wip.plugintoolkit.shared.components.sidebar.SidebarSectionData
@@ -153,6 +161,10 @@ fun FlowRunnerView(
 
     val state by viewModel.state.collectAsState()
     val jobViewModel: JobViewModel = koinInject()
+    val timeEstimationService: TimeEstimationService = koinInject()
+    val settingsRepository: SettingsRepository = koinInject()
+    val predictedDurationTracker: JobPredictedDurationTracker = koinInject()
+    val predictedTotals by predictedDurationTracker.predictions.collectAsState()
     val allJobs by jobViewModel.jobs.collectAsState(emptyList())
     val endedJobs by jobViewModel.endedJobs.collectAsState(emptyList())
     val pluginManager: org.wip.plugintoolkit.features.plugin.logic.PluginManager = koinInject()
@@ -163,19 +175,36 @@ fun FlowRunnerView(
         pluginLocksState.values.fold(emptyMap<String, Boolean>()) { acc, map -> acc + map }
     }
 
-    val activeCapabilities = remember(state.flows, loadedPlugins) {
-        org.wip.plugintoolkit.features.plugin.logic.PluginLoader.getPlugins()
-            .mapNotNull { it.getManifest().getOrNull() }
-            .flatMap { it.capabilities }
-            .filter { !it.isInteractive && it.context != org.wip.plugintoolkit.api.CapabilityContext.INTERACTIVE_ONLY }
-            .map { it.name }
-            .toSet()
+    val vmActiveCapabilities by viewModel.activeCapabilities.collectAsState()
+    val activeCapabilities = remember(vmActiveCapabilities, loadedPlugins) {
+        if (vmActiveCapabilities.isNotEmpty()) {
+            vmActiveCapabilities
+        } else {
+            extractActiveCapabilityNames(loadedPlugins.mapNotNull { pkg -> pluginManager.getManifest(pkg) })
+        }
     }
 
-    val executableFlows = remember(state.flows, activeCapabilities, pluginLocksState) {
+    val capabilityPluginIds = remember(state.flows) {
+        state.flows
+            .flatMap { it.nodes }
+            .mapNotNull { (it as? Node.CapabilityNode)?.pluginInfo?.id }
+            .distinct()
+    }
+    LaunchedEffect(capabilityPluginIds) {
+        val missingIds = capabilityPluginIds.filter { it !in pluginManager.pluginSettingsState.value }
+        if (missingIds.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                missingIds.forEach { pluginId ->
+                    pluginManager.loadPluginSettings(pluginId)
+                }
+            }
+        }
+    }
+
+    val executableFlows = remember(state.flows, activeCapabilities, pluginLocksState, pluginSettingsState) {
         state.flows.filter { flow ->
             val settingsMap = flow.nodes.filterIsInstance<Node.CapabilityNode>().associate {
-                it.id to pluginManager.loadPluginSettings(it.pluginInfo.id).settings
+                it.id to (pluginSettingsState[it.pluginInfo.id]?.settings ?: emptyMap())
             }
             val locksMap = flow.nodes.filterIsInstance<Node.CapabilityNode>().associate {
                 it.id to (pluginLocksState[it.pluginInfo.id] ?: providedLocks)
@@ -594,12 +623,14 @@ fun FlowRunnerView(
                 }
 
                 val providedSettings = remember(currentFlow, pluginSettingsState) {
-                    val pluginIds = currentFlow?.nodes?.filterIsInstance<Node.CapabilityNode>()?.map { it.pluginInfo.id }?.distinct() ?: emptyList()
+                    val pluginIds = currentFlow.nodes.filterIsInstance<Node.CapabilityNode>().map { it.pluginInfo.id }.distinct()
                     val merged = mutableMapOf<String, kotlinx.serialization.json.JsonElement>()
                     pluginIds.forEach { pkg ->
-                        val store = pluginSettingsState[pkg] ?: pluginManager.loadPluginSettings(pkg)
-                        merged.putAll(store.settings)
-                        merged.putAll(store.globalParams)
+                        val store = pluginSettingsState[pkg]
+                        if (store != null) {
+                            merged.putAll(store.settings)
+                            merged.putAll(store.globalParams)
+                        }
                     }
                     merged
                 }
@@ -714,6 +745,21 @@ fun FlowRunnerView(
 
                 val isFlowLocked = remember(currentFlow.name, state.flows, allJobs) {
                     viewModel.isFlowLocked(currentFlow.name)
+                }
+
+                val preRunEstimate = rememberDebouncedFlowEstimate(
+                    flow = currentFlow,
+                    flowParameters = flowParameters,
+                    parameterValues = parameterValues.toMap(),
+                    timeEstimationService = timeEstimationService,
+                    settingsRepository = settingsRepository
+                )
+
+                if (preRunEstimate != null && preRunEstimate.hasEstimate) {
+                    PreRunEstimateBanner(
+                        estimate = preRunEstimate,
+                        modifier = Modifier.padding(bottom = ToolkitTheme.spacing.medium)
+                    )
                 }
 
                 FlowRow(
@@ -945,7 +991,8 @@ fun FlowRunnerView(
                                 onCancel = { force -> jobViewModel.cancelJob(job.id, force) },
                                 onClear = if (job.status == JobStatus.Completed || job.status == JobStatus.Failed || job.status == JobStatus.Cancelled) {
                                     { jobViewModel.clearEndedJob(job.id) }
-                                } else null
+                                } else null,
+                                predictedTotalMs = predictedTotals[job.id]
                             )
                             Spacer(modifier = Modifier.height(ToolkitTheme.spacing.medium))
                         }

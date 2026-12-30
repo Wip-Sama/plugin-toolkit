@@ -7,9 +7,13 @@ import kotlinx.io.files.SystemFileSystem
 import kotlinx.io.writeString
 import org.wip.plugintoolkit.features.settings.model.GeneralSettings
 import org.wip.plugintoolkit.features.settings.model.ScratchDiskConfig
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -231,5 +235,103 @@ class ScratchDiskManagerTest {
         assertEquals(1, sorted[1].priority)
         assertEquals("/z_path", sorted[2].path)
         assertEquals(5, sorted[2].priority)
+    }
+
+    @Test
+    fun testJobIdAndNodeSubpathTraversalRejected() {
+        val root = Files.createTempDirectory("ptk_scratch_sec_").toFile()
+        val manager = ScratchDiskManager(
+            customScratchDisksProvider = { emptyList() },
+            customFallbackDirProvider = { root.absolutePath }
+        )
+
+        val maliciousJobIds = listOf(
+            "",
+            " ",
+            ".",
+            "..",
+            "../escape",
+            "..\\escape",
+            "job/nested",
+            "job\\nested",
+            "job..dotdot",
+            "job id with spaces",
+            "C:evil"
+        )
+
+        try {
+            for (badJobId in maliciousJobIds) {
+                assertFailsWith<IllegalArgumentException>("getJobSandboxDir must reject jobId '$badJobId'") {
+                    manager.getJobSandboxDir(badJobId)
+                }
+                assertFailsWith<IllegalArgumentException>("getJobNodeSandboxDir must reject jobId '$badJobId'") {
+                    manager.getJobNodeSandboxDir(badJobId, "node_0")
+                }
+                assertFailsWith<IllegalArgumentException>("deleteJobSandbox must reject jobId '$badJobId'") {
+                    manager.deleteJobSandbox(badJobId)
+                }
+            }
+
+            val maliciousNodeSubpaths = listOf("", ".", "..", "../escape", "node/sub", "node\\sub", "a..b")
+            for (badNode in maliciousNodeSubpaths) {
+                assertFailsWith<IllegalArgumentException>("getJobNodeSandboxDir must reject nodeSubpath '$badNode'") {
+                    manager.getJobNodeSandboxDir("valid-job-1", badNode)
+                }
+            }
+        } finally {
+            deleteRecursively(Path(root.absolutePath))
+        }
+    }
+
+    @Test
+    fun testDeleteJobSandboxDoesNotTraverseSymlinkOrJunction() {
+        val root = Files.createTempDirectory("ptk_scratch_link_").toFile()
+        val externalTarget = Files.createTempDirectory("ptk_scratch_victim_").toFile()
+        val manager = ScratchDiskManager(
+            customScratchDisksProvider = { emptyList() },
+            customFallbackDirProvider = { root.absolutePath }
+        )
+
+        try {
+            val victimFile = File(externalTarget, "keep_me.txt").apply { writeText("important") }
+            val jobDir = File(root, "jobs/job-link-test").apply { mkdirs() }
+            val sandboxDir = File(jobDir, "sandbox").apply { mkdirs() }
+            val escapeLink = File(sandboxDir, "link_to_victim")
+            assertTrue(createTestDirLink(escapeLink, externalTarget))
+
+            manager.deleteJobSandbox("job-link-test")
+
+            assertFalse(Files.exists(sandboxDir.toPath(), LinkOption.NOFOLLOW_LINKS), "Sandbox must be deleted")
+            assertTrue(externalTarget.exists(), "External directory must survive deletion")
+            assertTrue(victimFile.exists(), "External file must survive deletion")
+        } finally {
+            deleteRecursively(Path(root.absolutePath))
+            deleteRecursively(Path(externalTarget.absolutePath))
+        }
+    }
+
+    @Test
+    fun testGetJobNodeSandboxDirRejectsNodeSymlinkOrJunctionEvenWithNormalizedRelativeRoot() {
+        val uniqueDirName = "test_scratch_rel_dot_${Random.nextInt(100000)}"
+        val relativeRootWithDot = "build/./$uniqueDirName"
+        val realRoot = File("build", uniqueDirName).apply { mkdirs() }
+        val externalTarget = Files.createTempDirectory("ptk_node_victim_").toFile()
+        val manager = ScratchDiskManager(
+            customScratchDisksProvider = { emptyList() },
+            customFallbackDirProvider = { relativeRootWithDot }
+        )
+
+        try {
+            val sandboxDir = File(realRoot, "jobs/job-dot-root/sandbox").apply { mkdirs() }
+            val nodeLink = File(sandboxDir, "node_0")
+            assertTrue(createTestDirLink(nodeLink, externalTarget))
+
+            assertFailsWith<SecurityException>("Node sandbox symlink/junction must be rejected even with relative dot root") {
+                manager.getJobNodeSandboxDir("job-dot-root", "node_0")
+            }
+        } finally {
+            deleteRecursively(Path(realRoot.absolutePath))
+            deleteRecursively(Path(externalTarget.absolutePath))
+        }
     }
 }

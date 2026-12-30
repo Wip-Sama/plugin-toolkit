@@ -1,7 +1,12 @@
 package org.wip.plugintoolkit.core.notification
 
 import co.touchlab.kermit.Logger
+import kotlinx.atomicfu.atomic
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -9,44 +14,83 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.io.buffered
 import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
 import kotlinx.io.readString
-import kotlinx.io.writeString
 import kotlinx.serialization.json.Json
+import org.wip.plugintoolkit.core.SystemConfig
 import org.wip.plugintoolkit.core.model.LocalizedString
-import org.wip.plugintoolkit.core.utils.PlatformPathUtils
+import org.wip.plugintoolkit.features.settings.logic.writeTextAtomically
 import org.wip.plugintoolkit.features.settings.model.AppSettings
+import java.io.File
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.UUID
 
-class JvmNotificationService(
+class JvmNotificationService private constructor(
     private val scope: CoroutineScope,
+    private val historyFilePath: String,
+    private val ioDispatcher: CoroutineDispatcher,
+    private val saveDebounceMs: Long = DEFAULT_SAVE_DEBOUNCE_MS,
     private val settingsProvider: () -> AppSettings
 ) : NotificationService {
 
-    private val _events = MutableSharedFlow<NotificationEvent>(extraBufferCapacity = 64)
+    constructor(
+        scope: CoroutineScope,
+        appConfig: SystemConfig,
+        settingsProvider: () -> AppSettings
+    ) : this(
+        scope = scope,
+        historyFilePath = "${appConfig.getAppDataDir()}/notification_history.json",
+        ioDispatcher = Dispatchers.IO,
+        settingsProvider = settingsProvider
+    )
+
+    private val _events = MutableSharedFlow<NotificationEvent>(extraBufferCapacity = EVENT_BUFFER_CAPACITY)
     override val events: SharedFlow<NotificationEvent> = _events.asSharedFlow()
 
     private val _history = MutableStateFlow<List<NotificationRecord>>(emptyList())
     override val history: StateFlow<List<NotificationRecord>> = _history.asStateFlow()
 
+    private val _isHistoryLoaded = MutableStateFlow(false)
+    internal val isHistoryLoaded: StateFlow<Boolean> = _isHistoryLoaded.asStateFlow()
+
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
-    private val historyFilePath =
-        "${PlatformPathUtils.getAppDataDir()}/notification_history.json"
     private val historyFile = Path(historyFilePath)
+    private val stateLock = Any()
+    private val ioMutex = Mutex()
+    private val saveChannel = Channel<Unit>(Channel.CONFLATED)
+    private val saveVersion = atomic(0L)
+    private val persistedVersion = atomic(0L)
+    internal val diskWriteCount = atomic(0L)
+    private var clearedBeforeLoad = false
+    private val removedBeforeLoadIds = mutableSetOf<String>()
 
     init {
-        loadHistory()
-        // Start cleanup task
         scope.launch {
+            loadHistoryAsync()
+            // Start serialized debounced persistence consumer ONLY after initial load/merge completes so
+            // early notifications can never overwrite existing disk history before it is read.
+            launch {
+                for (ignored in saveChannel) {
+                    if (saveDebounceMs > 0L) {
+                        delay(saveDebounceMs)
+                    }
+                    saveChannel.tryReceive()
+                    persistLatestHistory()
+                }
+            }
             while (isActive) {
+                delay(CLEANUP_INTERVAL_MS)
                 cleanupOldNotifications()
-                delay(1000 * 60 * 60) // Once an hour
             }
         }
     }
@@ -62,7 +106,7 @@ class JvmNotificationService(
             type = type
         )
 
-        // Always record to history (as requested)
+        // Always record to history
         addHistoryItem(record)
 
         // Only emit event if system notifications are enabled for this type
@@ -97,46 +141,109 @@ class JvmNotificationService(
     }
 
     override fun clearHistory() {
-        _history.value = emptyList()
-        saveHistory()
-    }
-
-    override fun removeHistoryItem(id: String) {
-        _history.value = _history.value.filterNot { it.id == id }
-        saveHistory()
-    }
-
-    private fun addHistoryItem(record: NotificationRecord) {
-        _history.value = (listOf(record) + _history.value).take(1000) // Cap at 1000 items
-        saveHistory()
-    }
-
-    private fun loadHistory() {
-        try {
-            if (SystemFileSystem.exists(historyFile)) {
-                val content = SystemFileSystem.source(historyFile).use { it.buffered().readString() }
-                if (content.isNotBlank()) {
-                    _history.value = json.decodeFromString<List<NotificationRecord>>(content)
-                    cleanupOldNotifications() // Cleanup on load
-                }
+        synchronized(stateLock) {
+            if (!_isHistoryLoaded.value) {
+                clearedBeforeLoad = true
+                removedBeforeLoadIds.clear()
             }
-        } catch (e: Exception) {
-            Logger.e(e) { "Error loading notification history" }
+            _history.update { emptyList() }
+            scheduleSaveHistoryLocked()
         }
     }
 
-    private fun saveHistory() {
-        scope.launch {
-            try {
-                val parent = historyFile.parent
-                if (parent != null && !SystemFileSystem.exists(parent)) {
-                    SystemFileSystem.createDirectories(parent)
-                }
-                SystemFileSystem.sink(historyFile)
-                    .use { it.buffered().writeString(json.encodeToString(_history.value)) }
-            } catch (e: Exception) {
-                Logger.e(e) { "Error saving notification history" }
+    override fun removeHistoryItem(id: String) {
+        synchronized(stateLock) {
+            if (!_isHistoryLoaded.value) {
+                removedBeforeLoadIds.add(id)
             }
+            _history.update { current -> current.filterNot { it.id == id } }
+            scheduleSaveHistoryLocked()
+        }
+    }
+
+    private fun addHistoryItem(record: NotificationRecord) {
+        synchronized(stateLock) {
+            _history.update { current -> (listOf(record) + current).take(MAX_HISTORY_ITEMS) }
+            scheduleSaveHistoryLocked()
+        }
+    }
+
+    private suspend fun loadHistoryAsync() {
+        try {
+            val loadedRecords = ioMutex.withLock {
+                withContext(ioDispatcher) {
+                    if (!SystemFileSystem.exists(historyFile)) {
+                        return@withContext null
+                    }
+                    val content = SystemFileSystem.source(historyFile).buffered().use { it.readString() }
+                    if (content.isBlank()) null else json.decodeFromString<List<NotificationRecord>>(content)
+                }
+            }
+
+            synchronized(stateLock) {
+                if (loadedRecords != null && !clearedBeforeLoad) {
+                    val removedSnapshot = removedBeforeLoadIds.toSet()
+                    var shouldSaveAfterMerge = false
+                    _history.update { current ->
+                        val currentIds = current.asSequence().map { it.id }.toHashSet()
+                        val mergedDisk = loadedRecords.filter { it.id !in currentIds && it.id !in removedSnapshot }
+                        if (current.isNotEmpty() || removedSnapshot.isNotEmpty()) {
+                            shouldSaveAfterMerge = true
+                        }
+                        (current + mergedDisk).take(MAX_HISTORY_ITEMS)
+                    }
+                    if (shouldSaveAfterMerge) {
+                        scheduleSaveHistoryLocked()
+                    }
+                }
+                removedBeforeLoadIds.clear()
+                _isHistoryLoaded.value = true
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.e(e) { "JvmNotificationService: Error loading notification history" }
+            synchronized(stateLock) {
+                removedBeforeLoadIds.clear()
+                _isHistoryLoaded.value = true
+            }
+        }
+
+        cleanupOldNotifications()
+    }
+
+    private fun scheduleSaveHistoryLocked() {
+        saveVersion.incrementAndGet()
+        saveChannel.trySend(Unit)
+    }
+
+    /**
+     * Waits for initial notification history load and immediately writes any pending changes
+     * to disk without waiting on the debounce window.
+     */
+    suspend fun flushHistory() {
+        isHistoryLoaded.first { it }
+        persistLatestHistory()
+    }
+
+    private suspend fun persistLatestHistory() {
+        try {
+            ioMutex.withLock {
+                val (targetVersion, snapshot) = synchronized(stateLock) {
+                    saveVersion.value to _history.value
+                }
+                if (targetVersion <= persistedVersion.value) return@withLock
+                val encoded = json.encodeToString(snapshot)
+                withContext(ioDispatcher) {
+                    writeTextAtomically(File(historyFilePath), encoded)
+                }
+                persistedVersion.value = targetVersion
+                diskWriteCount.incrementAndGet()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.e(e) { "JvmNotificationService: Error saving notification history" }
         }
     }
 
@@ -144,10 +251,37 @@ class JvmNotificationService(
         val retentionDays = settingsProvider().notifications.history.retentionDays
         val cutoff = Instant.now().minus(retentionDays.toLong(), ChronoUnit.DAYS).toEpochMilli()
 
-        val newHistory = _history.value.filter { it.timestamp >= cutoff }
-        if (newHistory.size != _history.value.size) {
-            _history.value = newHistory
-            saveHistory()
+        synchronized(stateLock) {
+            var changed = false
+            _history.update { current ->
+                val filtered = current.filter { it.timestamp >= cutoff }
+                changed = filtered.size != current.size
+                filtered
+            }
+            if (changed) {
+                scheduleSaveHistoryLocked()
+            }
         }
+    }
+
+    companion object {
+        private const val EVENT_BUFFER_CAPACITY: Int = 64
+        private const val MAX_HISTORY_ITEMS: Int = 1_000
+        private const val DEFAULT_SAVE_DEBOUNCE_MS: Long = 400L
+        private const val CLEANUP_INTERVAL_MS: Long = 1_000L * 60L * 60L
+
+        internal fun createForTest(
+            scope: CoroutineScope,
+            historyFilePath: String,
+            ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+            saveDebounceMs: Long = DEFAULT_SAVE_DEBOUNCE_MS,
+            settingsProvider: () -> AppSettings
+        ): JvmNotificationService = JvmNotificationService(
+            scope = scope,
+            historyFilePath = historyFilePath,
+            ioDispatcher = ioDispatcher,
+            saveDebounceMs = saveDebounceMs,
+            settingsProvider = settingsProvider
+        )
     }
 }

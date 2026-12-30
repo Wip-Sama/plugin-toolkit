@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.remember
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.FolderOpen
@@ -359,6 +360,7 @@ fun PluginRepoDetails(
                         )
                     }
                 } else {
+                    val distinctPlugins = remember(plugins) { plugins.distinctBy { it.pkg } }
                     LazyColumn(
                         state = pluginsListState,
                         modifier = Modifier
@@ -370,7 +372,11 @@ fun PluginRepoDetails(
                             .fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.medium)
                     ) {
-                        items(plugins.distinctBy { it.pkg }, key = { it.pkg }) { plugin ->
+                        items(
+                            items = distinctPlugins,
+                            key = { it.pkg },
+                            contentType = { "repo_plugin" }
+                        ) { plugin ->
                             PluginListItem(
                                 plugin = plugin,
                                 currentRepo = currentRepo,
@@ -397,6 +403,9 @@ fun PluginRepoDetails(
                         )
                     }
                 } else {
+                    val distinctFlows = remember(flows) {
+                        flows.distinctBy { "${it.repoUrl.orEmpty()}:${it.fileName}:${it.name}" }
+                    }
                     LazyColumn(
                         state = flowsListState,
                         modifier = Modifier
@@ -408,7 +417,11 @@ fun PluginRepoDetails(
                             .fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.medium)
                     ) {
-                        items(flows) { flow ->
+                        items(
+                            items = distinctFlows,
+                            key = { "${it.repoUrl.orEmpty()}:${it.fileName}:${it.name}" },
+                            contentType = { "repo_flow" }
+                        ) { flow ->
                             FlowListItem(
                                 flow = flow,
                                 currentRepo = currentRepo,

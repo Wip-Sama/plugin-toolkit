@@ -16,7 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Upgrade
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -67,7 +67,7 @@ fun PluginFilterChipsRow(
                 rightFadeLength = ToolkitTheme.spacing.small
             )
             .horizontalScroll(scrollState),
-        horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.smallMedium),
+        horizontalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.sm),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
@@ -102,7 +102,7 @@ fun PluginFilterChipsRow(
                 Row(
                     modifier = Modifier.padding(
                         horizontal = ToolkitTheme.spacing.small,
-                        vertical = ToolkitTheme.spacing.badgeVertical
+                        vertical = ToolkitTheme.spacing.xxs
                     ),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -157,13 +157,13 @@ fun SortDropdownChip(
         ) {
             Row(
                 modifier = Modifier.padding(
-                    horizontal = ToolkitTheme.spacing.smallMedium,
-                    vertical = ToolkitTheme.spacing.badgeVertical
+                    horizontal = ToolkitTheme.spacing.sm,
+                    vertical = ToolkitTheme.spacing.xxs
                 ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
-                    imageVector = Icons.Default.Sort,
+                    imageVector = Icons.AutoMirrored.Filled.Sort,
                     contentDescription = null,
                     modifier = Modifier.size(ToolkitTheme.dimensions.iconExtraSmall),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant

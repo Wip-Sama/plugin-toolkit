@@ -267,15 +267,13 @@ fun NodeDialogs(
                                 }
                             }
 
-                            if (node is Node.FlowInputNode) {
-                                ToolkitTextField(
-                                    value = defaultValueStr,
-                                    onValueChange = { defaultValueStr = it },
-                                    label = { Text(stringResource(Res.string.node_default_value)) },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
+                            ToolkitTextField(
+                                value = defaultValueStr,
+                                onValueChange = { defaultValueStr = it },
+                                label = { Text(stringResource(Res.string.node_default_value)) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
                     }
                 },

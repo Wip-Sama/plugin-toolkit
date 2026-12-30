@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.window.WindowScope
+import com.sun.jna.Pointer
 import com.sun.jna.platform.win32.User32
 import com.sun.jna.platform.win32.WinDef.LPARAM
 import com.sun.jna.platform.win32.WinDef.WPARAM
@@ -21,6 +22,8 @@ import java.awt.Point
 import java.awt.Window
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import java.io.ByteArrayInputStream
+import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -28,8 +31,11 @@ import java.util.concurrent.atomic.AtomicReference
 import javax.swing.JFrame
 import javax.swing.SwingUtilities
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class WindowSnapTest {
@@ -558,5 +564,151 @@ class WindowSnapTest {
                 composeWindow.dispose()
             }
         }
+    }
+
+    @Test
+    fun testNonDraggableAreaCleanupRemovesEmptyWindowAndClearWindowReleasesStrongRef() {
+        val frame = JFrame("NativeDragCleanupTestFrame")
+        frame.isUndecorated = true
+        frame.setSize(400, 300)
+
+        try {
+            assertFalse(NativeDrag.isWindowTracked(frame))
+
+            NativeDrag.registerNonDraggableArea(
+                window = frame,
+                key = "btn_1",
+                rect = NativeDrag.TitleBarRect(x = 10, y = 5, width = 24, height = 24)
+            )
+            NativeDrag.registerNonDraggableArea(
+                window = frame,
+                key = "btn_2",
+                rect = NativeDrag.TitleBarRect(x = 40, y = 5, width = 24, height = 24)
+            )
+            assertTrue(NativeDrag.isWindowTracked(frame), "Window should be tracked while areas are registered")
+
+            // Unregistering first key keeps the window tracked
+            NativeDrag.unregisterNonDraggableArea(frame, "btn_1")
+            assertTrue(NativeDrag.isWindowTracked(frame), "Window must stay tracked while another area remains")
+
+            // Unregistering last key must remove the outer Window map entry (P1-6)
+            NativeDrag.unregisterNonDraggableArea(frame, "btn_2")
+            assertFalse(
+                NativeDrag.isWindowTracked(frame),
+                "Outer Window entry must be removed once its last non-draggable area is unregistered"
+            )
+
+            // clearWindow must immediately remove Window even with multiple active areas
+            NativeDrag.registerNonDraggableArea(
+                window = frame,
+                key = "btn_a",
+                rect = NativeDrag.TitleBarRect(x = 10, y = 5, width = 24, height = 24)
+            )
+            NativeDrag.registerNonDraggableArea(
+                window = frame,
+                key = "btn_b",
+                rect = NativeDrag.TitleBarRect(x = 40, y = 5, width = 24, height = 24)
+            )
+            assertTrue(NativeDrag.isWindowTracked(frame))
+
+            NativeDrag.clearWindow(frame)
+            assertFalse(
+                NativeDrag.isWindowTracked(frame),
+                "clearWindow must remove all tracked state for the disposed window"
+            )
+        } finally {
+            NativeDrag.clearWindow(frame)
+            frame.dispose()
+        }
+    }
+
+    @Test
+    fun testExtractAndVerifyDllFailsFastOnMissingResourceOrHashMismatch() {
+        val tempRoot = Files.createTempDirectory("native_drag_verify_test_")
+        try {
+            // Null resource stream must fail fast
+            assertNull(
+                NativeDrag.extractAndVerifyDll(
+                    resourceProvider = { null },
+                    expectedSha256 = NativeDrag.EXPECTED_DLL_SHA256,
+                    tempDirParent = tempRoot
+                ),
+                "Missing resource stream must fail fast with null"
+            )
+            assertEquals(0, Files.list(tempRoot).use { it.count() }, "No temp dir should be created on missing resource")
+
+            // Mismatched SHA-256 must fail fast without extracting
+            val sampleBytes = "fake-dll-payload".encodeToByteArray()
+            assertNull(
+                NativeDrag.extractAndVerifyDll(
+                    resourceProvider = { ByteArrayInputStream(sampleBytes) },
+                    expectedSha256 = "0".repeat(64),
+                    tempDirParent = tempRoot
+                ),
+                "Mismatched SHA-256 hash must fail fast with null"
+            )
+            assertEquals(0, Files.list(tempRoot).use { it.count() }, "No temp dir should be left on hash mismatch")
+
+            // Matching SHA-256 extracts into a private temp directory
+            val expectedHash = NativeDrag.sha256Hex(sampleBytes)
+            val extracted = NativeDrag.extractAndVerifyDll(
+                resourceProvider = { ByteArrayInputStream(sampleBytes) },
+                expectedSha256 = expectedHash,
+                tempDirParent = tempRoot
+            )
+            assertNotNull(extracted)
+            assertTrue(extracted.isFile)
+            assertTrue(extracted.parentFile.name.startsWith("plugintoolkit-native-"))
+            assertContentEquals(sampleBytes, extracted.readBytes())
+
+            // Real bundled DLL on classpath must match EXPECTED_DLL_SHA256
+            val bundledBytes = NativeDrag::class.java.getResourceAsStream("/windows/toolkit-win-drag.dll")?.use {
+                it.readBytes()
+            }
+            assertNotNull(bundledBytes, "Bundled toolkit-win-drag.dll resource must exist on classpath")
+            assertEquals(
+                NativeDrag.EXPECTED_DLL_SHA256,
+                NativeDrag.sha256Hex(bundledBytes),
+                "NativeDrag.EXPECTED_DLL_SHA256 must match bundled toolkit-win-drag.dll"
+            )
+        } finally {
+            tempRoot.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun testJniRejectsInvalidAndForeignProcessHwnds() {
+        if (!PlatformUtils.isWindows) {
+            println("Skipping Windows-specific JNI HWND ownership test on non-Windows platform")
+            return
+        }
+        assertTrue(NativeDrag.ensureLoaded(), "toolkit-win-drag.dll must load before JNI validation test")
+
+        // Forged/invalid HWNDs must be rejected by IsWindow()
+        val forgedHwnd = 0x12345678L
+        assertFalse(NativeDrag.initWindow(forgedHwnd, 38, 138), "Forged HWND must be rejected by initWindow")
+        assertFalse(NativeDrag.setLeftOffset(forgedHwnd, 64), "Forged HWND must be rejected by setLeftOffset")
+        assertFalse(NativeDrag.setNonDraggableRects(forgedHwnd, intArrayOf(0, 0, 10, 10)), "Forged HWND must be rejected")
+        assertFalse(NativeDrag.setDraggableRects(forgedHwnd, intArrayOf(0, 0, 10, 10)), "Forged HWND must be rejected")
+        assertFalse(NativeDrag.setMaximizeButtonRect(forgedHwnd, 0, 0, 46, 38), "Forged HWND must be rejected")
+        assertFalse(NativeDrag.startWindowMove(forgedHwnd), "Forged HWND must be rejected by startWindowMove")
+        NativeDrag.enableDropShadow(forgedHwnd)
+        NativeDrag.enableRoundedCorners(forgedHwnd)
+
+        // Real desktop/shell window belongs to another process and must be rejected by PID check
+        val desktopHwnd = User32.INSTANCE.GetDesktopWindow()
+        assertNotNull(desktopHwnd)
+        val desktopHwndLong = Pointer.nativeValue(desktopHwnd.pointer)
+        assertTrue(desktopHwndLong != 0L)
+        assertFalse(
+            NativeDrag.initWindow(desktopHwndLong, 38, 138),
+            "Foreign-process desktop HWND must be rejected by GetWindowThreadProcessId check"
+        )
+        assertFalse(
+            NativeDrag.setLeftOffset(desktopHwndLong, 64),
+            "Foreign-process desktop HWND must be rejected by setLeftOffset"
+        )
+        NativeDrag.enableDropShadow(desktopHwndLong)
+        NativeDrag.enableRoundedCorners(desktopHwndLong)
     }
 }

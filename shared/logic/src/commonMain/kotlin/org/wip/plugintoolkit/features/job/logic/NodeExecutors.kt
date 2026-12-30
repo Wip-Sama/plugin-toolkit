@@ -1,10 +1,13 @@
 package org.wip.plugintoolkit.features.job.logic
 
+import kotlinx.io.files.Path
 import kotlinx.serialization.json.JsonElement
 import org.wip.plugintoolkit.api.DataType
 import org.wip.plugintoolkit.core.utils.SemanticRegistry
+import org.wip.plugintoolkit.features.flows.model.Flow
 import org.wip.plugintoolkit.features.flows.model.Node
 import org.wip.plugintoolkit.features.job.model.BackgroundJob
+import org.wip.plugintoolkit.features.settings.model.ExtensionSettings
 
 /**
  * Context provided to [NodeExecutor] during execution.
@@ -19,6 +22,15 @@ interface NodeExecutionContext {
 
     /** The base directory for application data. */
     val appDataDir: String
+
+    /** Dedicated workspace directory used to confine relative paths in flow file nodes. */
+    val flowWorkspaceDir: String get() = Path(appDataDir, FLOW_WORKSPACE_SUBDIR).toString()
+
+    /** The current job's sandbox directory, if applicable. */
+    val jobSandboxDir: String? get() = null
+
+    /** Extension file access settings applied when validating host paths in system file nodes. */
+    val extensionSettings: ExtensionSettings? get() = null
 
     /** Runtime inferred types for ports. */
     val runtimeInferredTypes: Map<Pair<Long, String>, DataType>

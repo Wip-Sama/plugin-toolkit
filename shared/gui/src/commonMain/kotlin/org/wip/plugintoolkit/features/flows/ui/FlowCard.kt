@@ -33,11 +33,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import org.jetbrains.compose.resources.stringResource
 import org.wip.plugintoolkit.core.theme.ToolkitTheme
 import org.wip.plugintoolkit.features.flows.model.Node
+import org.wip.plugintoolkit.features.job.model.TimeEstimate
 import org.wip.plugintoolkit.shared.components.ToolkitButtonGroup
 import org.wip.plugintoolkit.shared.components.ToolkitCard
 import org.wip.plugintoolkit.shared.components.ToolkitChip
 import org.wip.plugintoolkit.shared.components.ToolkitChipStyle
 import org.wip.plugintoolkit.shared.components.ToolkitTooltipBox
+import org.wip.plugintoolkit.shared.components.plugin.TimeEstimateBaselinePill
 import plugintoolkit.composeapp.generated.resources.Res
 import plugintoolkit.composeapp.generated.resources.action_copy_flow_clipboard
 import plugintoolkit.composeapp.generated.resources.action_copy_flow_clipboard_tooltip
@@ -73,7 +75,8 @@ internal fun FlowItem(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onExport: () -> Unit,
-    onShareClipboard: () -> Unit
+    onShareClipboard: () -> Unit,
+    baselineEstimate: TimeEstimate? = null
 ) {
     val isBroken = missingCapabilities.isNotEmpty() || notReadyNodes.isNotEmpty()
 
@@ -201,6 +204,7 @@ internal fun FlowItem(
                         isBroken = isBroken,
                         isRunning = isRunning,
                         isPaused = isPaused,
+                        baselineEstimate = baselineEstimate,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Box(
@@ -227,6 +231,7 @@ internal fun FlowItem(
                         isBroken = isBroken,
                         isRunning = isRunning,
                         isPaused = isPaused,
+                        baselineEstimate = baselineEstimate,
                         modifier = Modifier.weight(1f)
                     )
                     actionsContent()
@@ -246,6 +251,7 @@ private fun FlowCardInfoColumn(
     isBroken: Boolean,
     isRunning: Boolean,
     isPaused: Boolean,
+    baselineEstimate: TimeEstimate? = null,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -349,6 +355,10 @@ private fun FlowCardInfoColumn(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+
+                    if (baselineEstimate != null && baselineEstimate.hasEstimate) {
+                        TimeEstimateBaselinePill(estimate = baselineEstimate)
+                    }
 
                     if (parentFlows.isNotEmpty()) {
                         Text(

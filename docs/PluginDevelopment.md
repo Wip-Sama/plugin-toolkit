@@ -836,17 +836,17 @@ jarsigner -keystore my-release-key.jks -sigalg SHA256withRSA -digestalg SHA-256 
 
 ### 4. Exporting the Public Key
 
-The repository needs your public key in **Base64-encoded X.509** format. You can export it like this:
+The repository `signPublicKey` field accepts either an **X.509 certificate** (PEM or raw Base64 DER) or a **raw SubjectPublicKeyInfo (SPKI) public key** (PEM or raw Base64 DER) for **RSA**, **EC**, or **Ed25519** / **EdDSA**. Whitespace and PEM headers/footers are stripped automatically.
 
-1. Export the certificate:
+1. Export the X.509 certificate (PEM):
    ```bash
-   keytool -exportcert -alias plugin-key -keystore my-release-key.jks -file plugin-cert.crt
+   keytool -exportcert -alias plugin-key -keystore my-release-key.jks -rfc -file plugin.pem
    ```
-2. Convert to Base64 (on Windows/PowerShell):
-   ```powershell
-   [Convert]::ToBase64String([IO.File]::ReadAllBytes("plugin-cert.crt"))
+2. Or extract a raw SPKI public key (RSA, EC, or Ed25519):
+   ```bash
+   openssl x509 -in plugin.pem -pubkey -noout -out plugin-spki.pem
    ```
-3. Use the resulting string as the `signPublicKey` in your repository's `index.json`.
+3. Paste the PEM text (or Base64 body) as the `signPublicKey` in your repository's `index.json`. See `docs/plugin_security_and_signing_guide.md` for full verification rules.
 
 ### 5. Local Development
 

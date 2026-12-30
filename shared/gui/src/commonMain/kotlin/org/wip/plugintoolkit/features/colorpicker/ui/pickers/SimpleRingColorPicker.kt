@@ -13,6 +13,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,6 +60,7 @@ internal fun SimpleRingColorPicker(
         mutableStateOf(ColorPickerHelper.findNearestSimpleRingLocation(selectedColor, tracksCount, sectorsCount))
     }
     var radius by remember { mutableStateOf(0f) }
+    val latestOnPickedColor by rememberUpdatedState(onPickedColor)
 
     LaunchedEffect(selectedColor) {
         pickerLocation = ColorPickerHelper.findNearestSimpleRingLocation(selectedColor, tracksCount, sectorsCount)
@@ -76,7 +78,7 @@ internal fun SimpleRingColorPicker(
         )
         pickerLocation = newLoc
         val newColor = ColorPickerHelper.getSimpleRingColor(newLoc.x, newLoc.y, tracksCount, sectorsCount)
-        onPickedColor(newColor)
+        latestOnPickedColor(newColor)
     }
 
     Box(

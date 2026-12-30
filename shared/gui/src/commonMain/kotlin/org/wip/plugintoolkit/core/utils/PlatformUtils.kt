@@ -6,7 +6,7 @@ expect object PlatformUtils {
     val isWindows: Boolean
     val isLinux: Boolean
     val isMac: Boolean
-    fun getSystemAccentColor(): Color?
+    suspend fun getSystemAccentColor(): Color?
     suspend fun pickFolder(): String?
     suspend fun pickFolder(title: String): String?
     suspend fun pickFile(): String?
@@ -24,7 +24,7 @@ expect object PlatformUtils {
     fun writeFile(path: String, content: String)
     fun readFileFromZip(zipPath: String, fileName: String): String?
     fun readBytesFromZip(zipPath: String, fileName: String): ByteArray?
-    fun installUpdate(path: String)
+    suspend fun installUpdate(path: String, verifiedUpdateDir: String? = null)
     suspend fun saveFile(baseName: String, extension: String, bytes: ByteArray): String?
     suspend fun pickFile(title: String, allowedExtensions: List<String>): String?
     suspend fun pickFiles(title: String, allowedExtensions: List<String> = emptyList()): List<String>
@@ -33,6 +33,7 @@ expect object PlatformUtils {
     fun zipEntries(entries: Map<String, String>): ByteArray
     fun unzipEntries(bytes: ByteArray): Map<String, String>
     fun clipEntryOf(text: String): androidx.compose.ui.platform.ClipEntry
+    suspend fun readClipboardText(clipboard: androidx.compose.ui.platform.Clipboard): String?
     fun calculateFileChecksum(path: String, algorithm: String = "SHA-256"): String?
     fun openFolder(path: String)
     fun horizontalResizePointerIcon(): androidx.compose.ui.input.pointer.PointerIcon

@@ -4,6 +4,7 @@ package org.wip.plugintoolkit.features.job.utils
  * Platform-independent utility to inspect GPU / Video RAM (VRAM) usage.
  * Supports tracking process-tree dedicated VRAM and system-wide VRAM with graceful fallbacks.
  */
+@Suppress("EXPECT_ACTUAL_CLASSIFIERS_ARE_IN_BETA_WARNING")
 expect object ProcessGpuUtils {
     /**
      * Returns true if dedicated VRAM monitoring is supported and available on this platform.

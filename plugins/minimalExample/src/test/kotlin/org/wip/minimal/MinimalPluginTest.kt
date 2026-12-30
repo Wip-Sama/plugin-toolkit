@@ -1,8 +1,8 @@
 package org.wip.minimal
 
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
-import org.wip.plugintoolkit.api.ApiConfig
 import org.wip.plugintoolkit.api.OS
 import org.wip.plugintoolkit.api.PluginContext
 import org.wip.plugintoolkit.api.PluginNotificationType
@@ -72,7 +72,7 @@ class MinimalPluginTest {
         override val cacheFileSystem get() = throw UnsupportedOperationException()
         override val executionFileSystem get() = throw UnsupportedOperationException()
         override val hostFileSystem get() = throw UnsupportedOperationException()
-        override val settings: Map<String, kotlinx.serialization.json.JsonElement> = emptyMap()
+        override val settings: Map<String, JsonElement> = emptyMap()
         override val storage get() = throw UnsupportedOperationException()
         override val signals get() = throw UnsupportedOperationException()
         override fun setRequiredAction(actionName: String?) {}

@@ -15,9 +15,6 @@ import kotlinx.io.writeString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
-import org.koin.core.context.startKoin
-import org.koin.core.context.stopKoin
-import org.koin.dsl.module
 import org.wip.plugintoolkit.api.DataProcessor
 import org.wip.plugintoolkit.api.DataType
 import org.wip.plugintoolkit.api.JobHandle
@@ -26,8 +23,6 @@ import org.wip.plugintoolkit.api.PluginEntry
 import org.wip.plugintoolkit.api.PluginRequest
 import org.wip.plugintoolkit.api.PluginSignal
 import org.wip.plugintoolkit.api.PrimitiveType
-import org.wip.plugintoolkit.core.utils.DefaultSemanticRegistry
-import org.wip.plugintoolkit.core.utils.SemanticRegistry
 import org.wip.plugintoolkit.features.flows.model.Connection
 import org.wip.plugintoolkit.features.flows.model.Flow
 import org.wip.plugintoolkit.features.flows.model.InputPort
@@ -35,12 +30,12 @@ import org.wip.plugintoolkit.features.flows.model.Node
 import org.wip.plugintoolkit.features.flows.model.OutputPort
 import org.wip.plugintoolkit.features.job.logic.JobManager
 import org.wip.plugintoolkit.features.job.logic.JobWorker
+import org.wip.plugintoolkit.features.job.logic.JobWorkerDependencies
 import org.wip.plugintoolkit.features.job.model.BackgroundJob
 import org.wip.plugintoolkit.features.job.model.JobType
 import org.wip.plugintoolkit.features.plugin.logic.PluginLifecycleCoordinator
 import org.wip.plugintoolkit.features.plugin.logic.PluginLoader
 import org.wip.plugintoolkit.features.plugin.logic.PluginManager
-import org.wip.plugintoolkit.features.settings.logic.SettingsPersistence
 import org.wip.plugintoolkit.features.settings.logic.SettingsRepository
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -54,7 +49,6 @@ class JobWorkerFlowPauseResumeTest : JobWorkerFlowTestBase() {
         val persistence = FakeSettingsPersistence()
         val settingsRepo = SettingsRepository(persistence, backgroundScope)
         settingsRepo.updateSettings { persistence.settings }
-        val jobManager = JobManager(backgroundScope, settingsRepo)
 
         val mockPluginManager = mockk<PluginManager>(relaxed = true)
         val mockPluginContext = mockk<org.wip.plugintoolkit.api.PluginContext>(relaxed = true)
@@ -62,17 +56,13 @@ class JobWorkerFlowPauseResumeTest : JobWorkerFlowTestBase() {
         every { mockPluginManager.createPluginContext(any(), any(), any(), any(), any(), any()) } returns mockPluginContext
         every { mockPluginManager.createPluginContext(any(), any(), any(), any(), any(), any(), any()) } returns mockPluginContext
         val mockLifecycleCoordinator = mockk<PluginLifecycleCoordinator>(relaxed = true)
-
-        stopKoin()
-        startKoin {
-            modules(module {
-                single<SettingsPersistence> { persistence }
-                single { settingsRepo }
-                single { mockPluginManager }
-                single { mockLifecycleCoordinator }
-                single<SemanticRegistry> { DefaultSemanticRegistry() }
-            })
-        }
+        val workerDeps = JobWorkerDependencies(
+            settingsRepository = settingsRepo,
+            settingsPersistence = persistence,
+            pluginManagerProvider = { mockPluginManager },
+            lifecycleCoordinatorProvider = { mockLifecycleCoordinator }
+        )
+        val jobManager = JobManager(backgroundScope, settingsRepo, workerDependencies = workerDeps)
 
         // Mock PluginLoader and the PluginEntry / DataProcessor
         mockkObject(PluginLoader)
@@ -297,7 +287,6 @@ class JobWorkerFlowPauseResumeTest : JobWorkerFlowTestBase() {
         val persistence = FakeSettingsPersistence()
         val settingsRepo = SettingsRepository(persistence, backgroundScope)
         settingsRepo.updateSettings { persistence.settings }
-        val jobManager = JobManager(backgroundScope, settingsRepo)
 
         val mockPluginManager = mockk<PluginManager>(relaxed = true)
         val mockPluginContext = mockk<org.wip.plugintoolkit.api.PluginContext>(relaxed = true)
@@ -305,17 +294,13 @@ class JobWorkerFlowPauseResumeTest : JobWorkerFlowTestBase() {
         every { mockPluginManager.createPluginContext(any(), any(), any(), any(), any(), any()) } returns mockPluginContext
         every { mockPluginManager.createPluginContext(any(), any(), any(), any(), any(), any(), any()) } returns mockPluginContext
         val mockLifecycleCoordinator = mockk<PluginLifecycleCoordinator>(relaxed = true)
-
-        stopKoin()
-        startKoin {
-            modules(module {
-                single<SettingsPersistence> { persistence }
-                single { settingsRepo }
-                single { mockPluginManager }
-                single { mockLifecycleCoordinator }
-                single<SemanticRegistry> { DefaultSemanticRegistry() }
-            })
-        }
+        val workerDeps = JobWorkerDependencies(
+            settingsRepository = settingsRepo,
+            settingsPersistence = persistence,
+            pluginManagerProvider = { mockPluginManager },
+            lifecycleCoordinatorProvider = { mockLifecycleCoordinator }
+        )
+        val jobManager = JobManager(backgroundScope, settingsRepo, workerDependencies = workerDeps)
 
         // Mock PluginLoader and the PluginEntry / DataProcessor
         mockkObject(PluginLoader)
@@ -491,7 +476,6 @@ class JobWorkerFlowPauseResumeTest : JobWorkerFlowTestBase() {
         val persistence = FakeSettingsPersistence()
         val settingsRepo = SettingsRepository(persistence, backgroundScope)
         settingsRepo.updateSettings { persistence.settings }
-        val jobManager = JobManager(backgroundScope, settingsRepo)
 
         val mockPluginManager = mockk<PluginManager>(relaxed = true)
         val mockPluginContext = mockk<org.wip.plugintoolkit.api.PluginContext>(relaxed = true)
@@ -509,16 +493,13 @@ class JobWorkerFlowPauseResumeTest : JobWorkerFlowTestBase() {
         every { mockPluginManager.createPluginContext(any(), any(), any(), any(), any(), any()) } returns mockContext
         every { mockPluginManager.createPluginContext(any(), any(), any(), any(), any(), any(), any()) } returns mockContext
 
-        stopKoin()
-        startKoin {
-            modules(module {
-                single<SettingsPersistence> { persistence }
-                single { settingsRepo }
-                single { mockPluginManager }
-                single { mockLifecycleCoordinator }
-                single<SemanticRegistry> { DefaultSemanticRegistry() }
-            })
-        }
+        val workerDeps = JobWorkerDependencies(
+            settingsRepository = settingsRepo,
+            settingsPersistence = persistence,
+            pluginManagerProvider = { mockPluginManager },
+            lifecycleCoordinatorProvider = { mockLifecycleCoordinator }
+        )
+        val jobManager = JobManager(backgroundScope, settingsRepo, workerDependencies = workerDeps)
 
         try {
 
@@ -541,6 +522,7 @@ class JobWorkerFlowPauseResumeTest : JobWorkerFlowTestBase() {
 
             var capabilityResumedWithState: kotlinx.serialization.json.JsonElement? = null
             var isSecondCall = false
+            val signalHandlerRegistered = kotlinx.coroutines.CompletableDeferred<Unit>()
             val deferred1 = kotlinx.coroutines.CompletableDeferred<org.wip.plugintoolkit.api.ExecutionResult>()
             val deferred2 = kotlinx.coroutines.CompletableDeferred<org.wip.plugintoolkit.api.ExecutionResult>()
 
@@ -564,6 +546,7 @@ class JobWorkerFlowPauseResumeTest : JobWorkerFlowTestBase() {
                             )
                         }
                     }
+                    signalHandlerRegistered.complete(Unit)
                     deferred1.await()
                 }
             }
@@ -636,12 +619,15 @@ class JobWorkerFlowPauseResumeTest : JobWorkerFlowTestBase() {
             val jobWorker = JobWorker(1, jobManager, backgroundScope)
             jobWorker.start()
 
-            // Wait for job to start running
-            withTimeout(5000) {
-                while (true) {
-                    val activeJob = jobManager.jobs.value.find { it.id == job.id }
-                    if (activeJob?.status == org.wip.plugintoolkit.features.job.model.JobStatus.Running) break
-                    delay(10)
+            // Wait for job to start running and enter the capability with signal handler registered
+            withContext(Dispatchers.Default) {
+                withTimeout(5000) {
+                    while (true) {
+                        val activeJob = jobManager.jobs.value.find { it.id == job.id }
+                        if (activeJob?.status == org.wip.plugintoolkit.features.job.model.JobStatus.Running) break
+                        delay(10)
+                    }
+                    signalHandlerRegistered.await()
                 }
             }
 
@@ -686,7 +672,6 @@ class JobWorkerFlowPauseResumeTest : JobWorkerFlowTestBase() {
             assertEquals(org.wip.plugintoolkit.features.job.model.JobStatus.Completed, finalJob.status)
             jobWorker.stop()
         } finally {
-            stopKoin()
             PluginLoader.unloadAll()
             io.mockk.unmockkAll()
         }

@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import org.jetbrains.compose.resources.stringResource
+import org.wip.plugintoolkit.core.model.resolve
 import org.wip.plugintoolkit.core.theme.ToolkitTheme
 import org.wip.plugintoolkit.features.plugin.ui.ChangelogView
 import plugintoolkit.composeapp.generated.resources.Res
@@ -40,8 +41,8 @@ fun DialogHost(dialogService: DialogService) {
             is DialogData.Confirmation -> {
                 AlertDialog(
                     onDismissRequest = { dialogService.dismiss() },
-                    title = { Text(data.title) },
-                    text = { Text(data.message) },
+                    title = { Text(data.title.resolve()) },
+                    text = { Text(data.message.resolve()) },
                     confirmButton = {
                         Button(onClick = {
                             data.onConfirm()
@@ -57,8 +58,8 @@ fun DialogHost(dialogService: DialogService) {
             is DialogData.Warning -> {
                 AlertDialog(
                     onDismissRequest = { dialogService.dismiss() },
-                    title = { Text(data.title) },
-                    text = { Text(data.message) },
+                    title = { Text(data.title.resolve()) },
+                    text = { Text(data.message.resolve()) },
                     confirmButton = {
                         Button(
                             onClick = {

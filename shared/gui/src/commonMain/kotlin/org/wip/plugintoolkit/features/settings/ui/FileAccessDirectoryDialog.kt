@@ -116,7 +116,7 @@ fun FileAccessDirectoryDialog(
         }
     }
 
-    var directoryList by remember { mutableStateOf(initialList.toMutableList()) }
+    var directoryList by remember(initialList) { mutableStateOf(initialList.distinct().toMutableList()) }
     var manualPathInput by remember { mutableStateOf("") }
     var showResetConfirmDialog by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -294,7 +294,11 @@ fun FileAccessDirectoryDialog(
                                 ),
                             verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.small)
                         ) {
-                            itemsIndexed(directoryList) { index, pathStr ->
+                            itemsIndexed(
+                                items = directoryList,
+                                key = { _, pathStr -> pathStr },
+                                contentType = { _, _ -> "directory_row" }
+                            ) { index, pathStr ->
                                 Card(
                                     colors = CardDefaults.cardColors(
                                         containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(

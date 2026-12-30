@@ -10,30 +10,35 @@ import kotlinx.io.readByteArray
 import kotlinx.io.readString
 import kotlinx.io.writeString
 import org.wip.plugintoolkit.api.HostFileSystem
+import org.wip.plugintoolkit.core.utils.FileUtils
 import java.io.File
 
 /**
  * Internal host filesystem extension enabling dynamic session-scoped grants when a user explicitly
  * selects files or folders via native host dialogs.
  */
-interface DynamicHostFileSystem : HostFileSystem {
+internal interface DynamicHostFileSystem : HostFileSystem {
     fun grantAccess(absolutePath: String)
 }
 
 class HostFileSystemImpl(
     allowedPaths: List<String>,
     private val isDestructiveAllowed: Boolean
-) : DynamicHostFileSystem {
+) : HostFileSystem {
 
     private val allowedPathsState = atomic(
         persistentListOf<String>().builder().apply { addAll(allowedPaths) }.build()
     )
 
-    override fun grantAccess(absolutePath: String) {
+    internal fun grantAccess(absolutePath: String) {
         val normalized = normalizePath(absolutePath) ?: return
         allowedPathsState.update { current ->
-            if (current.any { normalizePath(it) == normalized }) current else current.add(normalized)
+            if (current.any { pathsEqual(normalizePath(it), normalized) }) current else current.adding(normalized)
         }
+    }
+
+    private fun pathsEqual(first: String?, second: String): Boolean {
+        return first != null && first.equals(second, ignoreCase = FileUtils.isWindows)
     }
 
     /**
@@ -58,10 +63,13 @@ class HostFileSystemImpl(
         val normalizedPath = normalizePath(pathString) ?: return false
 
         // If the path is inside any of the allowedPaths, it is allowed
+        val ignoreCase = FileUtils.isWindows
         return currentAllowed.any { allowed ->
             val allowedCanonical = normalizePath(allowed) ?: return@any false
+            val prefix = if (allowedCanonical.endsWith("/")) allowedCanonical else "$allowedCanonical/"
 
-            normalizedPath == allowedCanonical || normalizedPath.startsWith(if (allowedCanonical.endsWith("/")) allowedCanonical else "$allowedCanonical/")
+            normalizedPath.equals(allowedCanonical, ignoreCase = ignoreCase) ||
+                normalizedPath.startsWith(prefix, ignoreCase = ignoreCase)
         }
     }
 

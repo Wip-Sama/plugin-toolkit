@@ -15,6 +15,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,6 +48,7 @@ internal fun ClassicColorPicker(
     var pickerLocation by remember { mutableStateOf(Offset.Zero) }
     var colorPickerSize by remember { mutableStateOf(IntSize.Zero) }
     var internalColor by remember { mutableStateOf(selectedColor) }
+    val latestOnPickedColor by rememberUpdatedState(onPickedColor)
 
     var currentHue by remember {
         val hsv = ColorPickerHelper.colorToHsv(selectedColor)
@@ -86,8 +88,6 @@ internal fun ClassicColorPicker(
             val clampedX = pos.x.coerceIn(0f, colorPickerSize.width.toFloat())
             val clampedY = pos.y.coerceIn(0f, colorPickerSize.height.toFloat())
             pickerLocation = Offset(clampedX, clampedY)
-            val sat = (clampedX / colorPickerSize.width.toFloat()).coerceIn(0f, 1f)
-            val value = (1f - (clampedY / colorPickerSize.height.toFloat())).coerceIn(0f, 1f)
             val newColor = ColorPickerHelper.calculateClassicColor(
                 x = clampedX,
                 y = clampedY,
@@ -97,7 +97,7 @@ internal fun ClassicColorPicker(
                 alpha = internalColor.alpha
             )
             internalColor = newColor
-            onPickedColor(newColor)
+            latestOnPickedColor(newColor)
         }
     }
 
@@ -150,8 +150,6 @@ internal fun ClassicColorPicker(
                 onValueChange = { progress ->
                     val newHue = progress * 360f
                     currentHue = newHue
-                    val sat = if (colorPickerSize.width > 0) (pickerLocation.x / colorPickerSize.width.toFloat()).coerceIn(0f, 1f) else 0f
-                    val value = if (colorPickerSize.height > 0) (1f - (pickerLocation.y / colorPickerSize.height.toFloat())).coerceIn(0f, 1f) else 1f
                     val newColor = ColorPickerHelper.calculateClassicColor(
                         x = pickerLocation.x,
                         y = pickerLocation.y,
@@ -161,7 +159,7 @@ internal fun ClassicColorPicker(
                         alpha = internalColor.alpha
                     )
                     internalColor = newColor
-                    onPickedColor(newColor)
+                    latestOnPickedColor(newColor)
                 },
                 colors = gradientColors
             )

@@ -78,9 +78,7 @@ class SettingsRegistry(
             @Suppress("UNCHECKED_CAST")
             val changed = when (def) {
                 is SettingDefinition.SwitchSetting -> def.getValue(oldSettings) != def.getValue(newSettings)
-                is SettingDefinition.DropdownSetting<*> -> (def as SettingDefinition.DropdownSetting<Any>).getValue(
-                    oldSettings
-                ) != (def as SettingDefinition.DropdownSetting<Any>).getValue(newSettings)
+                is SettingDefinition.DropdownSetting<*> -> def.getValue(oldSettings) != def.getValue(newSettings)
 
                 is SettingDefinition.SliderSetting -> def.getValue(oldSettings) != def.getValue(newSettings)
                 is SettingDefinition.NumericSetting -> def.getValue(oldSettings) != def.getValue(newSettings)

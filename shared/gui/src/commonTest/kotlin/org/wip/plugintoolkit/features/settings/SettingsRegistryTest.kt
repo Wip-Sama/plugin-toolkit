@@ -2,7 +2,9 @@ package org.wip.plugintoolkit.features.settings
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
+import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
+import org.wip.plugintoolkit.features.settings.definitions.loggingDefinitions
 import org.wip.plugintoolkit.features.settings.model.AppSettings
 import org.wip.plugintoolkit.features.settings.model.LoggingSettings
 import org.wip.plugintoolkit.features.settings.model.SettingDefinition
@@ -11,9 +13,11 @@ import org.wip.plugintoolkit.features.settings.utils.SettingText
 import org.wip.plugintoolkit.features.settings.utils.SettingsRegistry
 import org.wip.plugintoolkit.features.settings.utils.bindGroup
 import org.wip.plugintoolkit.features.settings.utils.build
+import org.wip.plugintoolkit.features.settings.viewmodel.SettingsViewModel
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class SettingsRegistryTest {
@@ -100,5 +104,40 @@ class SettingsRegistryTest {
         sideEffectFired = false
         registry.triggerSideEffects(newSettings, newSettings)
         assertFalse(sideEffectFired)
+    }
+
+    @Test
+    fun testLoggingDefinitionsExposeMaxLogSizesWithExpectedRanges() {
+        val viewModel = mockk<SettingsViewModel>(relaxed = true)
+        val registry = SettingsRegistry.build {
+            loggingDefinitions(viewModel)
+        }
+
+        val systemDefs = registry.getDefinitionsForPage(SettingNavKey.SystemSettings).values.flatten()
+        val maxFileSize = assertIs<SettingDefinition.NumericSetting>(
+            systemDefs.firstOrNull { it.id == "logging.maxLogFileSizeMb" }
+        )
+        assertEquals(1..500, maxFileSize.valueRange)
+        assertEquals(
+            LoggingSettings.DEFAULT_MAX_LOG_FILE_SIZE_MB,
+            maxFileSize.getValue(AppSettings())
+        )
+        assertEquals(
+            128,
+            maxFileSize.setValue(AppSettings(), 128).logging.maxLogFileSizeMb
+        )
+
+        val maxTotalSize = assertIs<SettingDefinition.NumericSetting>(
+            systemDefs.firstOrNull { it.id == "logging.maxTotalLogSizeMb" }
+        )
+        assertEquals(10..5000, maxTotalSize.valueRange)
+        assertEquals(
+            LoggingSettings.DEFAULT_MAX_TOTAL_LOG_SIZE_MB,
+            maxTotalSize.getValue(AppSettings())
+        )
+        assertEquals(
+            1024,
+            maxTotalSize.setValue(AppSettings(), 1024).logging.maxTotalLogSizeMb
+        )
     }
 }

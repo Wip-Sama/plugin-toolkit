@@ -24,7 +24,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -44,6 +44,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -51,14 +52,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.stringResource
-import org.koin.core.context.GlobalContext
-import org.wip.plugintoolkit.core.model.localized
-import org.wip.plugintoolkit.core.model.resolveNonComposable
 import org.wip.plugintoolkit.core.notification.NotificationService
 import org.wip.plugintoolkit.core.theme.ToolkitTheme
-import org.wip.plugintoolkit.core.utils.PlatformPathUtils
 import org.wip.plugintoolkit.core.utils.PlatformUtils
 import org.wip.plugintoolkit.features.job.logic.ScratchDiskManager
 import org.wip.plugintoolkit.features.settings.model.AppSettings
@@ -82,6 +81,7 @@ import plugintoolkit.composeapp.generated.resources.scratch_disk_priority_down
 import plugintoolkit.composeapp.generated.resources.scratch_disk_priority_placeholder
 import plugintoolkit.composeapp.generated.resources.scratch_disk_priority_up
 import plugintoolkit.composeapp.generated.resources.scratch_disk_saved_toast
+import plugintoolkit.composeapp.generated.resources.scratch_disk_status_checking
 import plugintoolkit.composeapp.generated.resources.scratch_disk_status_ready
 import plugintoolkit.composeapp.generated.resources.scratch_disk_status_unavailable
 import plugintoolkit.composeapp.generated.resources.setting_scratch_disks
@@ -97,11 +97,14 @@ private const val PRIORITY_STEP = 1
 @Composable
 fun ConfigureScratchDisksControl(
     settings: AppSettings,
-    onUpdate: (AppSettings) -> Unit
+    onUpdate: (AppSettings) -> Unit,
+    notificationService: NotificationService? = null,
+    scratchDiskManager: ScratchDiskManager? = null
 ) {
     var showDialog by remember { mutableStateOf(false) }
     val count = settings.general.scratchDisks.size
     val buttonLabel = "${stringResource(Res.string.setting_scratch_disks)} ($count)"
+    val savedToastMessage = stringResource(Res.string.scratch_disk_saved_toast)
 
     OutlinedButton(
         onClick = { showDialog = true },
@@ -124,9 +127,9 @@ fun ConfigureScratchDisksControl(
                 showDialog = false
                 val updatedGeneral = settings.general.copy(scratchDisks = updatedDisks)
                 onUpdate(settings.copy(general = updatedGeneral))
-                val notificationService = GlobalContext.getOrNull()?.get<NotificationService>()
-                notificationService?.toast(Res.string.scratch_disk_saved_toast.localized.resolveNonComposable())
-            }
+                notificationService?.toast(savedToastMessage)
+            },
+            scratchDiskManager = scratchDiskManager ?: remember { ScratchDiskManager() }
         )
     }
 }
@@ -138,10 +141,11 @@ fun ConfigureScratchDisksControl(
 fun ScratchDisksDialog(
     settings: AppSettings,
     onDismiss: () -> Unit,
-    onSave: (List<ScratchDiskConfig>) -> Unit
+    onSave: (List<ScratchDiskConfig>) -> Unit,
+    scratchDiskManager: ScratchDiskManager = remember { ScratchDiskManager() }
 ) {
     var diskList by remember(settings.general.scratchDisks) {
-        mutableStateOf(settings.general.scratchDisks.toMutableList())
+        mutableStateOf(settings.general.scratchDisks.distinctBy { it.path }.toMutableList())
     }
     var manualPathInput by remember { mutableStateOf("") }
     var manualPriorityInput by remember(diskList.size) {
@@ -150,7 +154,7 @@ fun ScratchDisksDialog(
     }
     val scope = rememberCoroutineScope()
     val lazyListState = rememberLazyListState()
-    val fallbackAppData = remember { PlatformPathUtils.getAppDataDir() }
+    val fallbackAppData = remember(scratchDiskManager) { scratchDiskManager.getDefaultScratchDir() }
 
     val isInputPathValid = remember(manualPathInput) {
         manualPathInput.trim().isNotBlank()
@@ -209,7 +213,7 @@ fun ScratchDisksDialog(
                                 modifier = modifierSpec
                             ) {
                                 Icon(
-                                    Icons.Default.Sort,
+                                    Icons.AutoMirrored.Filled.Sort,
                                     contentDescription = null,
                                     modifier = Modifier.size(ToolkitTheme.dimensions.iconMediumSmall)
                                 )
@@ -353,9 +357,19 @@ fun ScratchDisksDialog(
                                 ),
                             verticalArrangement = Arrangement.spacedBy(ToolkitTheme.spacing.small)
                         ) {
-                            itemsIndexed(diskList) { index, disk ->
-                                val isUsable = remember(disk.path) {
-                                    ScratchDiskManager().isDiskUsable(disk.path)
+                            itemsIndexed(
+                                items = diskList,
+                                key = { _, disk -> disk.path },
+                                contentType = { _, _ -> "scratch_disk_row" }
+                            ) { index, disk ->
+                                val isUsable by produceState<Boolean?>(
+                                    initialValue = null,
+                                    key1 = disk.path,
+                                    key2 = scratchDiskManager
+                                ) {
+                                    value = withContext(Dispatchers.IO) {
+                                        scratchDiskManager.isDiskUsable(disk.path)
+                                    }
                                 }
 
                                 Card(
@@ -462,10 +476,17 @@ fun ScratchDisksDialog(
                                                 fontFamily = ToolkitTheme.codeFontFamily
                                             )
                                             Text(
-                                                text = if (isUsable) stringResource(Res.string.scratch_disk_status_ready)
-                                                else stringResource(Res.string.scratch_disk_status_unavailable),
+                                                text = when (isUsable) {
+                                                    null -> stringResource(Res.string.scratch_disk_status_checking)
+                                                    true -> stringResource(Res.string.scratch_disk_status_ready)
+                                                    false -> stringResource(Res.string.scratch_disk_status_unavailable)
+                                                },
                                                 style = MaterialTheme.typography.bodySmall,
-                                                color = if (isUsable) ToolkitTheme.colors.success else MaterialTheme.colorScheme.error
+                                                color = when (isUsable) {
+                                                    null -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                    true -> ToolkitTheme.colors.success
+                                                    false -> MaterialTheme.colorScheme.error
+                                                }
                                             )
                                         }
 

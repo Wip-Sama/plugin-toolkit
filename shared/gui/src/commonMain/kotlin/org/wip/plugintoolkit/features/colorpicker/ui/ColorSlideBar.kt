@@ -57,8 +57,8 @@ internal fun ColorSlideBar(
     )
 
     val activeTrackHeight = ToolkitTheme.dimensions.colorPickerTrackHeight
-    val handleLeadingSpace = ToolkitTheme.spacing.badgeHorizontal
-    val handleTrailingSpace = ToolkitTheme.spacing.badgeHorizontal
+    val handleLeadingSpace = ToolkitTheme.spacing.xs
+    val handleTrailingSpace = ToolkitTheme.spacing.xs
     val handleHeight = ToolkitTheme.dimensions.colorPickerThumbSize + ToolkitTheme.spacing.extraSmall
     val innerCornerRadius = ToolkitTheme.spacing.extraSmall
 

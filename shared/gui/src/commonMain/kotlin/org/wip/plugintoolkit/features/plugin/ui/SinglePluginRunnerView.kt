@@ -49,14 +49,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.serialization.json.JsonPrimitive
 import org.jetbrains.compose.resources.stringResource
+import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.wip.plugintoolkit.api.DataType
 import org.wip.plugintoolkit.api.PrimitiveType
 import org.wip.plugintoolkit.core.theme.ToolkitTheme
+import org.wip.plugintoolkit.features.job.logic.TimeEstimationService
 import org.wip.plugintoolkit.features.job.model.JobProgress
 import org.wip.plugintoolkit.features.job.model.JobStatus
+import org.wip.plugintoolkit.features.job.viewmodel.JobPredictedDurationTracker
 import org.wip.plugintoolkit.features.plugin.sdui.PluginCustomUiCard
 import org.wip.plugintoolkit.features.plugin.viewmodel.SinglePluginHostViewModel
+import org.wip.plugintoolkit.features.settings.logic.SettingsRepository
 import org.wip.plugintoolkit.shared.components.ToolkitButtonGroup
 import org.wip.plugintoolkit.shared.components.ToolkitTextField
 import org.wip.plugintoolkit.shared.components.ToolkitTooltipBox
@@ -89,6 +93,10 @@ fun SinglePluginRunnerView(
     val manifest = viewModel.manifest
     val pluginId = viewModel.pluginId
     val selectedCapability = viewModel.selectedCapability
+    val timeEstimationService: TimeEstimationService = koinInject()
+    val settingsRepository: SettingsRepository = koinInject()
+    val predictedDurationTracker: JobPredictedDurationTracker = koinInject()
+    val predictedTotals by predictedDurationTracker.predictions.collectAsState()
 
     val activeJobs by viewModel.activeJobs.collectAsState(initial = emptyList())
     val endedJobs by viewModel.endedJobs.collectAsState(initial = emptyList())
@@ -113,11 +121,16 @@ fun SinglePluginRunnerView(
 
     val providedSettings = remember(pluginId, pluginSettingsState) {
         val store = pluginSettingsState[pluginId]
-        val manifestDefaults = (manifest.settings?.mapValues { (_, meta) ->
-            meta.defaultValue ?: if (meta.type is DataType.Primitive && (meta.type as DataType.Primitive).primitiveType == PrimitiveType.BOOLEAN) {
-                JsonPrimitive(false)
-            } else null
-        }?.filterValues { it != null } ?: emptyMap()) as Map<String, kotlinx.serialization.json.JsonElement>
+        val manifestDefaults = buildMap<String, kotlinx.serialization.json.JsonElement> {
+            manifest.settings?.forEach { (key, meta) ->
+                val value = meta.defaultValue ?: if (meta.type is DataType.Primitive && (meta.type as DataType.Primitive).primitiveType == PrimitiveType.BOOLEAN) {
+                    JsonPrimitive(false)
+                } else null
+                if (value != null) {
+                    put(key, value)
+                }
+            }
+        }
         manifestDefaults + (store?.settings ?: emptyMap()) + (store?.globalParams ?: emptyMap())
     }
 
@@ -295,7 +308,7 @@ fun SinglePluginRunnerView(
                         if (capabilitySearchQuery.isBlank()) available
                         else available.filter { cap ->
                             cap.name.contains(capabilitySearchQuery, ignoreCase = true) ||
-                                (cap.description?.contains(capabilitySearchQuery, ignoreCase = true) == true)
+                                cap.description.contains(capabilitySearchQuery, ignoreCase = true)
                         }
                     }
 
@@ -393,7 +406,10 @@ fun SinglePluginRunnerView(
                             },
                             onExecute = { viewModel.executeCapability() },
                             onSetAsDefault = { viewModel.saveCurrentParametersAsDefault() },
-                            onResetDefaults = { viewModel.resetParametersToDefault() }
+                            onResetDefaults = { viewModel.resetParametersToDefault() },
+                            timeEstimationService = timeEstimationService,
+                            settingsRepository = settingsRepository,
+                            manifest = manifest
                         )
 
                         Spacer(modifier = Modifier.height(ToolkitTheme.spacing.extraLarge))
@@ -434,7 +450,8 @@ fun SinglePluginRunnerView(
                                             onCancel = { force -> viewModel.cancelJob(job.id, force) },
                                             onPause = { viewModel.pauseJob(job.id) },
                                             onResume = { viewModel.resumeJob(job.id) },
-                                            onClear = { viewModel.removeEndedJob(job.id) }
+                                            onClear = { viewModel.removeEndedJob(job.id) },
+                                            predictedTotalMs = predictedTotals[job.id]
                                         )
                                     }
                                 }

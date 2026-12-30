@@ -1,5 +1,6 @@
 package org.wip.plugintoolkit.features.job.utils
 
+@Suppress("EXPECT_ACTUAL_CLASSIFIERS_ARE_IN_BETA_WARNING")
 expect object ProcessMemoryUtils {
     /**
      * Get the current memory usage (resident set / working set) in bytes of the process with the given PID.

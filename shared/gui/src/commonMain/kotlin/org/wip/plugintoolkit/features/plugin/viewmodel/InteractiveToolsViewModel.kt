@@ -5,13 +5,14 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import org.wip.plugintoolkit.api.Capability
 import org.wip.plugintoolkit.api.CapabilityContext
 import org.wip.plugintoolkit.api.PluginEntry
 import org.wip.plugintoolkit.core.notification.NotificationService
-import org.wip.plugintoolkit.features.plugin.logic.PluginLoader
 import org.wip.plugintoolkit.features.plugin.logic.PluginManager
 import org.wip.plugintoolkit.features.plugin.sdui.PlatformUiHostBridge
 import org.wip.plugintoolkit.features.plugin.sdui.PluginUiHostBridge
@@ -55,7 +56,10 @@ class InteractiveToolsViewModel(
         if (uiSessionManager != null && uiSessionManager.hostBridge == null) {
             uiSessionManager.hostBridge = hostBridge
         }
-        refreshInteractiveTools()
+        refreshInteractiveTools(runCatching { pluginManager.loadedPluginEntries.value }.getOrDefault(emptyList()))
+        pluginManager.loadedPluginEntries
+            .onEach { entries -> refreshInteractiveTools(entries) }
+            .launchIn(viewModelScope)
         uiSessionManager?.let { manager ->
             viewModelScope.launch {
                 manager.navigationRequests.collect { request ->
@@ -91,8 +95,9 @@ class InteractiveToolsViewModel(
     /**
      * Refreshes the list of available interactive tools across all loaded plugins.
      */
-    fun refreshInteractiveTools() {
-        val plugins = PluginLoader.getPlugins()
+    fun refreshInteractiveTools(
+        plugins: List<PluginEntry> = runCatching { pluginManager.loadedPluginEntries.value }.getOrDefault(emptyList())
+    ) {
         val tools = mutableListOf<InteractiveToolItem>()
         for (plugin in plugins) {
             val manifest = plugin.getManifest().getOrNull() ?: continue

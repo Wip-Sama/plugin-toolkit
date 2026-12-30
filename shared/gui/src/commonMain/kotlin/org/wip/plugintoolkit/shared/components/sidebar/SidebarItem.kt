@@ -47,7 +47,7 @@ private const val SIDEBAR_LABEL_REVEAL_THRESHOLD = 0.01f
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun <T> SidebarItem(
-    element: SidebarElement<out T>,
+    element: SidebarElement<T>,
     isSelected: Boolean,
     onClick: () -> Unit,
     isExpanded: Boolean = true,

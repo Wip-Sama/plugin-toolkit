@@ -2,7 +2,8 @@ package org.wip.plugintoolkit.features.settings.definitions
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Launch
+import androidx.compose.material.icons.automirrored.filled.AltRoute
+import androidx.compose.material.icons.automirrored.filled.Launch
 import androidx.compose.material.icons.filled.Minimize
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
@@ -14,15 +15,15 @@ import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.NearMe
 import androidx.compose.material.icons.filled.Timeline
-import androidx.compose.material.icons.filled.AltRoute
 import androidx.compose.material.icons.filled.RoundedCorner
 import org.jetbrains.compose.resources.stringResource
 import org.wip.plugintoolkit.core.SystemConfig
 import org.wip.plugintoolkit.core.model.localized
-import org.wip.plugintoolkit.core.model.resolveNonComposable
+import org.wip.plugintoolkit.core.notification.NotificationService
 import org.wip.plugintoolkit.core.ui.DialogService
 import org.wip.plugintoolkit.core.utils.MemoryUtils
 import org.wip.plugintoolkit.core.utils.StartupManager
+import org.wip.plugintoolkit.features.job.logic.ScratchDiskManager
 import org.wip.plugintoolkit.features.settings.model.AppSettings
 import org.wip.plugintoolkit.features.settings.model.AutoUpdateSettings
 import org.wip.plugintoolkit.features.settings.model.CacheManagementMode
@@ -33,6 +34,7 @@ import org.wip.plugintoolkit.features.settings.model.GeneralSettings
 import org.wip.plugintoolkit.features.settings.model.OrthogonalStepMode
 import org.wip.plugintoolkit.features.settings.model.WindowStartMode
 import org.wip.plugintoolkit.features.settings.ui.ConfigureScratchDisksControl
+import org.wip.plugintoolkit.features.settings.ui.MaxMemoryControl
 import org.wip.plugintoolkit.features.settings.ui.SettingNavKey
 import org.wip.plugintoolkit.features.settings.utils.SettingText
 import org.wip.plugintoolkit.features.settings.utils.SettingsRegistryBuilder
@@ -46,9 +48,10 @@ import plugintoolkit.composeapp.generated.resources.*
 fun SettingsRegistryBuilder.systemDefinitions(
     viewModel: SettingsViewModel,
     appConfig: SystemConfig,
-    dialogService: DialogService? = null
+    dialogService: DialogService? = null,
+    notificationService: NotificationService? = null,
+    scratchDiskManager: ScratchDiskManager? = null
 ) {
-    val effectiveDialogService = dialogService ?: org.koin.core.context.GlobalContext.getOrNull()?.get<DialogService>()
     nav(SettingNavKey.SystemSettings) {
         // ── System ───────────────────────────────────────────────────
         section(Res.string.section_system) {
@@ -56,7 +59,7 @@ fun SettingsRegistryBuilder.systemDefinitions(
                 switch(
                     GeneralSettings::launchAtStartup,
                     Res.string.setting_launch_at_startup,
-                    Icons.Default.Launch,
+                    Icons.AutoMirrored.Filled.Launch,
                     subtitle = if (appConfig.isPortable) {
                         SettingText.Resource(Res.string.setting_launch_at_startup_disabled_portable_subtitle)
                     } else {
@@ -64,7 +67,11 @@ fun SettingsRegistryBuilder.systemDefinitions(
                     },
                     enabled = { !appConfig.isPortable },
                     sideEffect = { s ->
-                        StartupManager.setLaunchAtStartup(s.general.launchAtStartup, s.general.launchMinimizedAtStartup)
+                        StartupManager.setLaunchAtStartup(
+                            appConfig,
+                            s.general.launchAtStartup,
+                            s.general.launchMinimizedAtStartup
+                        )
                     }
                 ) { copy(launchAtStartup = it) }
 
@@ -75,7 +82,11 @@ fun SettingsRegistryBuilder.systemDefinitions(
                     subtitle = SettingText.Resource(Res.string.setting_launch_minimized_at_startup_subtitle),
                     enabled = { !appConfig.isPortable && it.general.launchAtStartup },
                     sideEffect = { s ->
-                        StartupManager.setLaunchAtStartup(s.general.launchAtStartup, s.general.launchMinimizedAtStartup)
+                        StartupManager.setLaunchAtStartup(
+                            appConfig,
+                            s.general.launchAtStartup,
+                            s.general.launchMinimizedAtStartup
+                        )
                     }
                 ) { copy(launchMinimizedAtStartup = it) }
 
@@ -116,9 +127,9 @@ fun SettingsRegistryBuilder.systemDefinitions(
                     subtitle = SettingText.Resource(Res.string.setting_single_instance_lock_subtitle),
                     onBeforeChange = { targetValue, proceed ->
                         if (!targetValue) {
-                            effectiveDialogService?.showConfirmation(
-                                title = Res.string.setting_single_instance_lock_warning_title.localized.resolveNonComposable(),
-                                message = Res.string.setting_single_instance_lock_warning_message.localized.resolveNonComposable(),
+                            dialogService?.showConfirmation(
+                                title = Res.string.setting_single_instance_lock_warning_title.localized,
+                                message = Res.string.setting_single_instance_lock_warning_message.localized,
                                 onConfirm = proceed
                             ) ?: proceed()
                         } else {
@@ -133,14 +144,14 @@ fun SettingsRegistryBuilder.systemDefinitions(
                     icon = Icons.Default.Memory,
                     subtitle = SettingText.Resource(Res.string.setting_max_memory_subtitle),
                     control = { settings, onUpdate ->
-                        org.wip.plugintoolkit.features.settings.ui.MaxMemoryControl(
+                        val maxMemoryRestartWarning = stringResource(Res.string.setting_max_memory_restart_warning)
+                        MaxMemoryControl(
                             currentMaxMemoryMb = settings.general.maxMemoryMb,
                             onMaxMemoryChanged = { newMb ->
                                 val coerced = newMb.coerceAtLeast(GeneralSettings.MIN_MAX_MEMORY_MB)
                                 if (coerced != settings.general.maxMemoryMb) {
                                     onUpdate(settings.copy(general = settings.general.copy(maxMemoryMb = coerced)))
-                                    val notificationService = org.koin.core.context.GlobalContext.getOrNull()?.get<org.wip.plugintoolkit.core.notification.NotificationService>()
-                                    notificationService?.toast(Res.string.setting_max_memory_restart_warning.localized.resolveNonComposable())
+                                    notificationService?.toast(maxMemoryRestartWarning)
                                 }
                             }
                         )
@@ -153,7 +164,12 @@ fun SettingsRegistryBuilder.systemDefinitions(
                     icon = Icons.Default.Storage,
                     subtitle = SettingText.Resource(Res.string.setting_scratch_disks_subtitle),
                     control = { settings, onUpdate ->
-                        ConfigureScratchDisksControl(settings, onUpdate)
+                        ConfigureScratchDisksControl(
+                            settings = settings,
+                            onUpdate = onUpdate,
+                            notificationService = notificationService,
+                            scratchDiskManager = scratchDiskManager
+                        )
                     }
                 )
             }
@@ -208,7 +224,7 @@ fun SettingsRegistryBuilder.systemDefinitions(
                 dropdown(
                     prop = FlowSettings::defaultOrthogonalStepMode,
                     title = Res.string.flow_orthogonal_step_mode,
-                    icon = Icons.Default.AltRoute,
+                    icon = Icons.AutoMirrored.Filled.AltRoute,
                     options = listOf(
                         OrthogonalStepMode.Auto,
                         OrthogonalStepMode.Middle,
@@ -222,7 +238,6 @@ fun SettingsRegistryBuilder.systemDefinitions(
                             OrthogonalStepMode.Middle -> stringResource(Res.string.flow_orthogonal_step_middle)
                             OrthogonalStepMode.Before -> stringResource(Res.string.flow_orthogonal_step_before)
                             OrthogonalStepMode.After -> stringResource(Res.string.flow_orthogonal_step_after)
-                            else -> it.name
                         }
                     }
                 ) { copy(defaultOrthogonalStepMode = it) }
@@ -230,7 +245,7 @@ fun SettingsRegistryBuilder.systemDefinitions(
                 switch(
                     FlowSettings::defaultOrthogonalPortLead,
                     Res.string.flow_orthogonal_port_lead,
-                    Icons.Default.AltRoute,
+                    Icons.AutoMirrored.Filled.AltRoute,
                     subtitle = SettingText.Resource(Res.string.flow_orthogonal_port_lead_subtitle)
                 ) { copy(defaultOrthogonalPortLead = it) }
             }

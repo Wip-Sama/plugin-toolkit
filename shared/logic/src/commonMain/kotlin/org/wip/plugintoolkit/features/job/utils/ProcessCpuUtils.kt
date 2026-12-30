@@ -3,6 +3,7 @@ package org.wip.plugintoolkit.features.job.utils
 /**
  * Platform-independent utility to inspect CPU core topology and utilization percentages.
  */
+@Suppress("EXPECT_ACTUAL_CLASSIFIERS_ARE_IN_BETA_WARNING")
 expect object ProcessCpuUtils {
     /**
      * Returns the number of logical CPU cores / execution threads available to the system.

@@ -68,7 +68,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -105,12 +107,14 @@ import org.wip.plugintoolkit.features.flows.model.Flow
 import org.wip.plugintoolkit.features.flows.model.FlowChipFilter
 import org.wip.plugintoolkit.features.flows.model.FlowSortMode
 import org.wip.plugintoolkit.features.flows.model.Node
+import org.wip.plugintoolkit.features.job.logic.TimeEstimationService
+import org.wip.plugintoolkit.shared.components.plugin.rememberFlowBaselineEstimate
 import org.wip.plugintoolkit.features.flows.ui.components.FlowFilterChipsRow
 import org.wip.plugintoolkit.features.flows.ui.components.FlowSortDropdownChip
 import org.wip.plugintoolkit.features.flows.viewmodel.ConflictResolutionAction
 import org.wip.plugintoolkit.features.flows.viewmodel.FlowEvent
 import org.wip.plugintoolkit.features.flows.viewmodel.FlowViewModel
-import org.wip.plugintoolkit.features.plugin.logic.PluginLoader
+import org.wip.plugintoolkit.features.flows.viewmodel.extractActiveCapabilityNames
 import org.wip.plugintoolkit.shared.components.ToolkitCard
 import org.wip.plugintoolkit.shared.components.SectionHeader
 import org.wip.plugintoolkit.shared.components.ToolkitButtonGroup
@@ -166,6 +170,7 @@ fun FlowManagerView(
     val jobManager = org.koin.compose.koinInject<org.wip.plugintoolkit.features.job.logic.JobManager>()
     val allJobs by jobManager.jobs.collectAsState(emptyList())
     val pluginLocksState by pluginManager.pluginLocksState.collectAsState()
+    val pluginSettingsState by pluginManager.pluginSettingsState.collectAsState()
     val loadedPlugins by pluginManager.loadedPlugins.collectAsState()
     val installedPlugins by pluginManager.installedPlugins.collectAsState()
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -175,8 +180,8 @@ fun FlowManagerView(
     var sortMode by remember { mutableStateOf(FlowSortMode.NameAsc) }
     var flowToDelete by remember { mutableStateOf<String?>(null) }
     var flowToEditMetadata by remember { mutableStateOf<String?>(null) }
+    val vmActiveCapabilities by viewModel.activeCapabilities.collectAsState()
     val clipboard = LocalClipboard.current
-    val textClipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val lazyListState = rememberLazyListState()
 
@@ -190,12 +195,12 @@ fun FlowManagerView(
         }
     }
 
-    val activeCapabilities = remember(state.flows, loadedPlugins, installedPlugins) {
-        PluginLoader.getPlugins().flatMap {
-            it.getManifest().getOrNull()?.capabilities
-                ?.filter { cap -> !cap.isInteractive && cap.context != org.wip.plugintoolkit.api.CapabilityContext.INTERACTIVE_ONLY }
-                ?.map { cap -> cap.name } ?: emptyList()
-        }.toSet()
+    val activeCapabilities = remember(vmActiveCapabilities, loadedPlugins, installedPlugins) {
+        if (vmActiveCapabilities.isNotEmpty()) {
+            vmActiveCapabilities
+        } else {
+            extractActiveCapabilityNames(loadedPlugins.mapNotNull { pkg -> pluginManager.getManifest(pkg) })
+        }
     }
 
     val parentFlowsMap = remember(state.flows) {
@@ -208,6 +213,23 @@ fun FlowManagerView(
         map
     }
 
+    val capabilityPluginIds = remember(state.flows) {
+        state.flows
+            .flatMap { it.nodes }
+            .mapNotNull { (it as? Node.CapabilityNode)?.pluginInfo?.id }
+            .distinct()
+    }
+    LaunchedEffect(capabilityPluginIds) {
+        val missingIds = capabilityPluginIds.filter { it !in pluginManager.pluginSettingsState.value }
+        if (missingIds.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                missingIds.forEach { pluginId ->
+                    pluginManager.loadPluginSettings(pluginId)
+                }
+            }
+        }
+    }
+
     val filteredFlows = remember(
         state.flows,
         searchQuery,
@@ -215,6 +237,7 @@ fun FlowManagerView(
         sortMode,
         activeCapabilities,
         pluginLocksState,
+        pluginSettingsState,
         loadedPlugins,
         parentFlowsMap
     ) {
@@ -229,7 +252,7 @@ fun FlowManagerView(
             val effectiveConns = flow.getEffectiveConnections()
             val notReadyNodes = flow.nodes.filter { node ->
                 val settings =
-                    if (node is Node.CapabilityNode) pluginManager.loadPluginSettings(node.pluginInfo.id).settings else null
+                    if (node is Node.CapabilityNode) pluginSettingsState[node.pluginInfo.id]?.settings ?: emptyMap() else null
                 val locks = if (node is Node.CapabilityNode) {
                     pluginLocksState[node.pluginInfo.id] ?: pluginLocksState.values.fold(emptyMap()) { acc, m -> acc + m }
                 } else null
@@ -263,6 +286,7 @@ fun FlowManagerView(
     }
 
     val settingsRepository: org.wip.plugintoolkit.features.settings.logic.SettingsRepository = koinInject()
+    val timeEstimationService: TimeEstimationService = koinInject()
     val appSettings by settingsRepository.settings.collectAsState()
     var showSummaryPane by remember(appSettings.appearance.compactPanelsByDefault) {
         mutableStateOf(!appSettings.appearance.compactPanelsByDefault)
@@ -313,9 +337,11 @@ fun FlowManagerView(
                                 )
                                 clickableItem(
                                     onClick = {
-                                        val base64 = textClipboardManager.getText()?.text
-                                        if (!base64.isNullOrBlank()) {
-                                            viewModel.onEvent(FlowEvent.TriggerImportFromClipboard(base64))
+                                        scope.launch {
+                                            val base64 = readClipboardText(clipboard)
+                                            if (!base64.isNullOrBlank()) {
+                                                viewModel.onEvent(FlowEvent.TriggerImportFromClipboard(base64))
+                                            }
                                         }
                                     },
                                     icon = { Icon(Icons.Default.ContentCopy, contentDescription = importClipboardLabel) },
@@ -421,11 +447,11 @@ fun FlowManagerView(
                                             .distinct()
                                     }
 
-                                    val notReadyNodes = remember(flow, state.flows, pluginLocksState, loadedPlugins) {
+                                    val notReadyNodes = remember(flow, state.flows, pluginLocksState, pluginSettingsState, loadedPlugins) {
                                         val effectiveConns = flow.getEffectiveConnections()
                                         flow.nodes.filter { node ->
                                             val settings =
-                                                if (node is Node.CapabilityNode) pluginManager.loadPluginSettings(node.pluginInfo.id).settings else null
+                                                if (node is Node.CapabilityNode) pluginSettingsState[node.pluginInfo.id]?.settings ?: emptyMap() else null
                                             val locks = if (node is Node.CapabilityNode) {
                                                 pluginLocksState[node.pluginInfo.id] ?: pluginLocksState.values.fold(emptyMap()) { acc, m -> acc + m }
                                             } else null
@@ -439,6 +465,11 @@ fun FlowManagerView(
                                     val isPaused = remember(flow.name, allJobs) {
                                         viewModel.isFlowPaused(flow.name)
                                     }
+                                    val baselineEstimate = rememberFlowBaselineEstimate(
+                                        flow = flow,
+                                        timeEstimationService = timeEstimationService,
+                                        settingsRepository = settingsRepository
+                                    )
 
                                     FlowItem(
                                         name = flow.name,
@@ -468,7 +499,8 @@ fun FlowManagerView(
                                                     clipboard.setClipEntry(PlatformUtils.clipEntryOf(base64))
                                                 }
                                             })
-                                        }
+                                        },
+                                        baselineEstimate = baselineEstimate
                                     )
                                 }
                             }

@@ -560,7 +560,7 @@ fun VersionContent(
         if (selectedCategory == "General") {
             version.categories.forEach { (tag, voices) ->
                 CategoryGroup(tag, voices)
-                Spacer(modifier = Modifier.height(ToolkitTheme.spacing.mediumSmall))
+                Spacer(modifier = Modifier.height(ToolkitTheme.spacing.sm))
             }
         } else {
             version.categories[selectedCategory]?.let { voices ->
@@ -659,7 +659,7 @@ private fun <T> VersionFilterDropdown(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(
-                        horizontal = ToolkitTheme.spacing.mediumSmall,
+                        horizontal = ToolkitTheme.spacing.sm,
                         vertical = ToolkitTheme.spacing.small
                     ),
                 verticalAlignment = Alignment.CenterVertically,

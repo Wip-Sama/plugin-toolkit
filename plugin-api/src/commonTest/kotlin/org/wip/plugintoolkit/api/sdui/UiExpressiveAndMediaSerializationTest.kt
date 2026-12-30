@@ -115,4 +115,34 @@ class UiExpressiveAndMediaSerializationTest {
         assertEquals(MediaKind.AUDIO, media.kind)
         assertEquals("Voiceover", media.title)
     }
+
+    @Test
+    fun errorBoundaryDslBuilderAndRoundTrip() {
+        val tree = uiTree {
+            errorBoundary(
+                errorMessage = "Subtree exceeded maximum depth",
+                id = "err_1",
+                failedNodeType = "column",
+                modifier = UiModifier(padding = SpacingSize.SMALL)
+            )
+            errorBoundary(errorMessage = "Default boundary")
+        }
+
+        val encoded = json.encodeToString(UiNodeTree.serializer(), tree)
+        val decoded = json.decodeFromString(UiNodeTree.serializer(), encoded)
+        val root = assertIs<ColumnNode>(decoded.root)
+        assertEquals(2, root.children.size)
+
+        val explicit = assertIs<ErrorBoundaryNode>(root.children[0])
+        assertEquals("err_1", explicit.id)
+        assertEquals("Subtree exceeded maximum depth", explicit.errorMessage)
+        assertEquals("column", explicit.failedNodeType)
+        assertEquals(SpacingSize.SMALL, explicit.modifier.padding)
+
+        val defaulted = assertIs<ErrorBoundaryNode>(root.children[1])
+        assertTrue(defaulted.id.startsWith("error_boundary_"))
+        assertEquals("Default boundary", defaulted.errorMessage)
+        assertEquals(null, defaulted.failedNodeType)
+        assertEquals(UiModifier.None, defaulted.modifier)
+    }
 }

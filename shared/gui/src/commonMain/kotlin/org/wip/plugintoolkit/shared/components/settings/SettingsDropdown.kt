@@ -167,12 +167,10 @@ fun <T> ExpressiveMenu(
                                 if (onNavigateToPluginSetting != null) {
                                     Modifier.lockedClickInterceptor(
                                         isLocked = isDisabled,
-                                        pluginId = pluginId,
-                                        targetSettingKey = itemSettingKey,
                                         hasUnsavedChanges = hasUnsavedChanges,
-                                        onNavigateToPluginSetting = { pid, key ->
+                                        onLockedClick = {
                                             expanded = false
-                                            onNavigateToPluginSetting(pid, key)
+                                            onNavigateToPluginSetting(pluginId, itemSettingKey)
                                         }
                                     )
                                 } else {
@@ -309,12 +307,10 @@ fun <T> MultiSelectExpressiveMenu(
                                 if (onNavigateToPluginSetting != null) {
                                     Modifier.lockedClickInterceptor(
                                         isLocked = isDisabled,
-                                        pluginId = pluginId,
-                                        targetSettingKey = itemSettingKey,
                                         hasUnsavedChanges = hasUnsavedChanges,
-                                        onNavigateToPluginSetting = { pid, key ->
+                                        onLockedClick = {
                                             expanded = false
-                                            onNavigateToPluginSetting(pid, key)
+                                            onNavigateToPluginSetting(pluginId, itemSettingKey)
                                         }
                                     )
                                 } else {

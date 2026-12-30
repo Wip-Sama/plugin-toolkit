@@ -3,6 +3,7 @@ package org.wip.plugintoolkit.api.sdui
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emptyFlow
@@ -70,6 +71,13 @@ interface InteractiveUiProcessor {
     fun openUiSession(context: UiSessionContext, events: Flow<UiEvent>): Flow<UiNodeTree>
 }
 
+private val EMPTY_SETTINGS_FLOW: StateFlow<Map<String, JsonElement>> =
+    MutableStateFlow(emptyMap<String, JsonElement>()).asStateFlow()
+private val EMPTY_LOCKS_FLOW: StateFlow<Map<String, Boolean>> =
+    MutableStateFlow(emptyMap<String, Boolean>()).asStateFlow()
+private val EMPTY_CAPABILITY_JOBS_FLOW: StateFlow<List<CapabilityJobSnapshot>> =
+    MutableStateFlow(emptyList<CapabilityJobSnapshot>()).asStateFlow()
+
 /**
  * Context provided to an interactive UI session, extending PluginContext with lifecycle termination controls,
  * background capability execution, live job monitoring, and reactive state flows.
@@ -95,18 +103,18 @@ interface UiSessionContext : PluginContext {
      * Emits whenever settings are updated in the host settings view or via [updateSetting],
      * [updateSettings], or [clearSetting].
      */
-    val settingsFlow: StateFlow<Map<String, JsonElement>> get() = MutableStateFlow(settings)
+    val settingsFlow: StateFlow<Map<String, JsonElement>> get() = EMPTY_SETTINGS_FLOW
 
     /**
      * Reactive stream of capability locks for this plugin.
      * Map key is lock identifier, value is true if currently locked.
      */
-    val locksFlow: StateFlow<Map<String, Boolean>> get() = MutableStateFlow(emptyMap())
+    val locksFlow: StateFlow<Map<String, Boolean>> get() = EMPTY_LOCKS_FLOW
 
     /**
      * Reactive stream of active and recently completed capability jobs launched by this session or plugin.
      */
-    val capabilityJobs: StateFlow<List<CapabilityJobSnapshot>> get() = MutableStateFlow(emptyList())
+    val capabilityJobs: StateFlow<List<CapabilityJobSnapshot>> get() = EMPTY_CAPABILITY_JOBS_FLOW
 
     /**
      * Terminate the interactive session successfully, returning a [PluginResponse] to the caller.
@@ -1705,6 +1713,22 @@ abstract class UiContainerBuilder {
                 kind = kind,
                 autoPlay = autoPlay,
                 showControls = showControls,
+                modifier = modifier
+            )
+        )
+    }
+
+    fun errorBoundary(
+        errorMessage: String,
+        id: String = generateNodeId("error_boundary"),
+        failedNodeType: String? = null,
+        modifier: UiModifier = UiModifier.None
+    ) {
+        add(
+            ErrorBoundaryNode(
+                id = id,
+                errorMessage = errorMessage,
+                failedNodeType = failedNodeType,
                 modifier = modifier
             )
         )
