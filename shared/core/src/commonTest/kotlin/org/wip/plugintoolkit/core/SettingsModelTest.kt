@@ -6,6 +6,8 @@ import org.wip.plugintoolkit.features.settings.model.ConnectionCurveStyle
 import org.wip.plugintoolkit.features.settings.model.ExtensionSettings
 import org.wip.plugintoolkit.features.settings.model.FileAccessMode
 import org.wip.plugintoolkit.features.settings.model.GeneralSettings
+import org.wip.plugintoolkit.features.settings.model.LogLevel
+import org.wip.plugintoolkit.features.settings.model.LoggingSettings
 import org.wip.plugintoolkit.features.settings.model.SidebarStartMode
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -134,5 +136,40 @@ class SettingsModelTest {
             listOf("D:\\Work", "d:\\work"),
             settings.normalizedAllowedDirectories(caseInsensitive = false)
         )
+    }
+
+    @Test
+    fun testLoggingSettingsDefaultsAndBackwardCompatibleSerialization() {
+        val defaults = LoggingSettings()
+        assertEquals(LogLevel.Info, defaults.level)
+        assertEquals(7, defaults.logsToKeep)
+        assertEquals(true, defaults.compressOldLogs)
+        assertEquals(14, defaults.compressedLogsToKeep)
+        assertEquals(15, defaults.maxLogFileSizeMb)
+        assertEquals(150, defaults.maxTotalLogSizeMb)
+
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+        // Legacy JSON missing maxLogFileSizeMb / maxTotalLogSizeMb must deserialize with defaults
+        val legacyJson = """{"level":"Debug","logsToKeep":5,"compressOldLogs":false,"compressedLogsToKeep":10}"""
+        val decodedLegacy = json.decodeFromString(LoggingSettings.serializer(), legacyJson)
+        assertEquals(LogLevel.Debug, decodedLegacy.level)
+        assertEquals(5, decodedLegacy.logsToKeep)
+        assertEquals(false, decodedLegacy.compressOldLogs)
+        assertEquals(10, decodedLegacy.compressedLogsToKeep)
+        assertEquals(15, decodedLegacy.maxLogFileSizeMb)
+        assertEquals(150, decodedLegacy.maxTotalLogSizeMb)
+
+        // Custom values round-trip cleanly
+        val custom = LoggingSettings(
+            level = LogLevel.Warn,
+            logsToKeep = 10,
+            compressOldLogs = true,
+            compressedLogsToKeep = 20,
+            maxLogFileSizeMb = 50,
+            maxTotalLogSizeMb = 500
+        )
+        val encoded = json.encodeToString(LoggingSettings.serializer(), custom)
+        assertEquals(custom, json.decodeFromString(LoggingSettings.serializer(), encoded))
     }
 }

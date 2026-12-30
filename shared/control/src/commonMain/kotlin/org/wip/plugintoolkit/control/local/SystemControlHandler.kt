@@ -107,7 +107,7 @@ internal class SystemControlHandler(
         if (!SystemFileSystem.exists(logsDir)) return emptyList()
         return SystemFileSystem.list(logsDir)
             .filter { SystemFileSystem.metadataOrNull(it)?.isRegularFile == true }
-            .sortedByDescending { it.name }
+            .sortedBy { parseLogSortKey(it.name) }
             .map { file ->
                 LogFileEntryDto(
                     name = file.name,
@@ -465,5 +465,52 @@ internal class SystemControlHandler(
 
     private companion object {
         const val BYTES_PER_MIB = 1024L * 1024L
+
+        private val LOG_FILE_NAME_REGEX = Regex("""^(\d{4}_\d{2}_\d{2})(?:\.(\d+))?\.log(\.gz)?$""")
+
+        private data class LogFileSortKey(
+            val isDatedLog: Boolean,
+            val datePrefix: String,
+            val isActiveSegment: Boolean,
+            val rotationIndex: Long,
+            val isCompressed: Boolean,
+            val rawName: String
+        ) : Comparable<LogFileSortKey> {
+            override fun compareTo(other: LogFileSortKey): Int =
+                LOG_SORT_KEY_COMPARATOR.compare(this, other)
+        }
+
+        private val LOG_SORT_KEY_COMPARATOR: Comparator<LogFileSortKey> =
+            compareBy<LogFileSortKey> { !it.isDatedLog }
+                .thenByDescending { it.datePrefix }
+                .thenByDescending { it.isActiveSegment }
+                .thenByDescending { it.rotationIndex }
+                .thenBy { it.isCompressed }
+                .thenByDescending { it.rawName }
+
+        private fun parseLogSortKey(name: String): LogFileSortKey {
+            val match = LOG_FILE_NAME_REGEX.matchEntire(name)
+                ?: return LogFileSortKey(
+                    isDatedLog = false,
+                    datePrefix = "",
+                    isActiveSegment = false,
+                    rotationIndex = -1L,
+                    isCompressed = false,
+                    rawName = name
+                )
+            val datePrefix = match.groupValues[1]
+            val rotationGroup = match.groupValues[2]
+            val isCompressed = match.groupValues[3].isNotEmpty()
+            val isActiveSegment = rotationGroup.isEmpty()
+            val rotationIndex = if (isActiveSegment) Long.MAX_VALUE else (rotationGroup.toLongOrNull() ?: 0L)
+            return LogFileSortKey(
+                isDatedLog = true,
+                datePrefix = datePrefix,
+                isActiveSegment = isActiveSegment,
+                rotationIndex = rotationIndex,
+                isCompressed = isCompressed,
+                rawName = name
+            )
+        }
     }
 }

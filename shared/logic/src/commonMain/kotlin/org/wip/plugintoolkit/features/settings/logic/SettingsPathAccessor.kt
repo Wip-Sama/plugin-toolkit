@@ -10,6 +10,7 @@ import org.wip.plugintoolkit.features.settings.model.FileAccessMode
 import org.wip.plugintoolkit.features.settings.model.GeneralSettings
 import org.wip.plugintoolkit.features.settings.model.JobSettings
 import org.wip.plugintoolkit.features.settings.model.LogLevel
+import org.wip.plugintoolkit.features.settings.model.LoggingSettings
 import org.wip.plugintoolkit.features.settings.model.OrthogonalStepMode
 import org.wip.plugintoolkit.features.settings.model.PluginUnplugBehavior
 import org.wip.plugintoolkit.features.settings.model.SidebarStartMode
@@ -206,6 +207,26 @@ object SettingsPathAccessor {
         },
         intField("logging.compressedLogsToKeep", "logging", "Number of compressed log archives to keep", MIN_COMPRESSED_LOGS_TO_KEEP, MAX_COMPRESSED_LOGS_TO_KEEP, { it.logging.compressedLogsToKeep }) { s, v ->
             s.copy(logging = s.logging.copy(compressedLogsToKeep = v))
+        },
+        intField(
+            "logging.maxLogFileSizeMb",
+            "logging",
+            "Maximum size in MB per active log file before rotation",
+            LoggingSettings.MIN_MAX_LOG_FILE_SIZE_MB,
+            LoggingSettings.MAX_MAX_LOG_FILE_SIZE_MB,
+            { it.logging.maxLogFileSizeMb }
+        ) { s, v ->
+            s.copy(logging = s.logging.copy(maxLogFileSizeMb = v))
+        },
+        intField(
+            "logging.maxTotalLogSizeMb",
+            "logging",
+            "Maximum total disk size in MB across all log files",
+            LoggingSettings.MIN_MAX_TOTAL_LOG_SIZE_MB,
+            LoggingSettings.MAX_MAX_TOTAL_LOG_SIZE_MB,
+            { it.logging.maxTotalLogSizeMb }
+        ) { s, v ->
+            s.copy(logging = s.logging.copy(maxTotalLogSizeMb = v))
         },
         // Notifications
         boolField("notifications.enableToasts", "notifications", "Enable in-app toast messages", { it.notifications.enableToasts }) { s, v ->

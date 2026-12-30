@@ -417,11 +417,10 @@ class PluginUiSessionManager(
             val inlineLogs = mutableListOf<String>()
 
             val inlineLogger = object : PluginLogger {
-                private fun appendLog(msg: String) {
-                    context.logger.info("[$targetCapability] $msg")
+                private fun recordInlineLog(formattedMsg: String) {
                     synchronized(inlineLogs) {
-                        inlineLogs.add(msg)
-                        val trimmed = inlineLogs.takeLast(100)
+                        inlineLogs.add(formattedMsg)
+                        val trimmed = inlineLogs.takeLast(MAX_INLINE_LOG_LINES)
                         _capabilityJobs.update { list ->
                             list.map { snap ->
                                 if (snap.jobId == jobId) snap.copy(recentLogs = trimmed) else snap
@@ -429,11 +428,31 @@ class PluginUiSessionManager(
                         }
                     }
                 }
-                override fun verbose(message: String) = appendLog("[VERBOSE] $message")
-                override fun debug(message: String) = appendLog("[DEBUG] $message")
-                override fun info(message: String) = appendLog("[INFO] $message")
-                override fun warn(message: String) = appendLog("[WARN] $message")
-                override fun error(message: String, throwable: Throwable?) = appendLog("[ERROR] $message" + (throwable?.let { " - ${it.message}" } ?: ""))
+
+                override fun verbose(message: String) {
+                    context.logger.verbose("[$targetCapability] $message")
+                    recordInlineLog("[VERBOSE] $message")
+                }
+
+                override fun debug(message: String) {
+                    context.logger.debug("[$targetCapability] $message")
+                    recordInlineLog("[DEBUG] $message")
+                }
+
+                override fun info(message: String) {
+                    context.logger.info("[$targetCapability] $message")
+                    recordInlineLog("[INFO] $message")
+                }
+
+                override fun warn(message: String) {
+                    context.logger.warn("[$targetCapability] $message")
+                    recordInlineLog("[WARN] $message")
+                }
+
+                override fun error(message: String, throwable: Throwable?) {
+                    context.logger.error("[$targetCapability] $message", throwable)
+                    recordInlineLog("[ERROR] $message" + (throwable?.let { " - ${it.message}" } ?: ""))
+                }
             }
 
             val inlineProgress = object : ProgressReporter {
@@ -939,5 +958,9 @@ class PluginUiSessionManager(
             list
         }
         sessions.forEach { it.close() }
+    }
+
+    private companion object {
+        const val MAX_INLINE_LOG_LINES = 100
     }
 }

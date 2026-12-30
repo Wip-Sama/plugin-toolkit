@@ -857,7 +857,6 @@ class JobWorker(
                         val percentStr = "${(fraction * 100).toInt()}%"
                         val logMsg = "Downloading ${plugin.fileName}: $formattedCurrent / $formattedTotal ($percentStr)"
                         manager.addJobLog(job.id, logMsg, "INFO")
-                        Logger.i { "[${job.id}] $logMsg" }
                     }
                 }
             )

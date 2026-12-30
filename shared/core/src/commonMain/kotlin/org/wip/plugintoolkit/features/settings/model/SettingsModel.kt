@@ -196,8 +196,19 @@ data class LoggingSettings(
     val level: LogLevel = LogLevel.Info,
     val logsToKeep: Int = 7,
     val compressOldLogs: Boolean = true,
-    val compressedLogsToKeep: Int = 14
-)
+    val compressedLogsToKeep: Int = 14,
+    val maxLogFileSizeMb: Int = DEFAULT_MAX_LOG_FILE_SIZE_MB,
+    val maxTotalLogSizeMb: Int = DEFAULT_MAX_TOTAL_LOG_SIZE_MB
+) {
+    companion object {
+        const val DEFAULT_MAX_LOG_FILE_SIZE_MB: Int = 15
+        const val MIN_MAX_LOG_FILE_SIZE_MB: Int = 1
+        const val MAX_MAX_LOG_FILE_SIZE_MB: Int = 500
+        const val DEFAULT_MAX_TOTAL_LOG_SIZE_MB: Int = 150
+        const val MIN_MAX_TOTAL_LOG_SIZE_MB: Int = 10
+        const val MAX_MAX_TOTAL_LOG_SIZE_MB: Int = 5000
+    }
+}
 
 /**
  * Logging severity level filter thresholds.

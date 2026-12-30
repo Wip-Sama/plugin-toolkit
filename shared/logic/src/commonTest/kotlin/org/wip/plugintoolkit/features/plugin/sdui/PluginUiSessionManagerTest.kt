@@ -720,4 +720,86 @@ class PluginUiSessionManagerTest {
 
         handle.close()
     }
+
+    @Test
+    fun testInlineCapabilityLoggerPreservesExactSeverityLevels() = runTest {
+        val pluginId = "test.inline.severity"
+        val recorded = mutableListOf<Triple<String, String, Throwable?>>()
+        val sampleCause = IllegalStateException("inline boom")
+
+        val baseContext = DummyPluginContext()
+        val recordingLogger = object : PluginLogger {
+            override fun verbose(message: String) { recorded.add(Triple("VERBOSE", message, null)) }
+            override fun debug(message: String) { recorded.add(Triple("DEBUG", message, null)) }
+            override fun info(message: String) { recorded.add(Triple("INFO", message, null)) }
+            override fun warn(message: String) { recorded.add(Triple("WARN", message, null)) }
+            override fun error(message: String, throwable: Throwable?) { recorded.add(Triple("ERROR", message, throwable)) }
+        }
+        val recordingContext = object : PluginContext by baseContext {
+            override val logger: PluginLogger get() = recordingLogger
+        }
+
+        val mockProc = object : DataProcessor {
+            override suspend fun process(request: PluginRequest, context: PluginContext): ExecutionResult {
+                context.logger.verbose("v-msg")
+                context.logger.debug("d-msg")
+                context.logger.info("i-msg")
+                context.logger.warn("w-msg")
+                context.logger.error("e-msg", sampleCause)
+                return ExecutionResult.Success(PluginResponse(JsonPrimitive("ok")))
+            }
+        }
+        val mockEntry = mockk<PluginEntry>(relaxed = true)
+        every { mockEntry.getProcessor() } returns Result.success(mockProc)
+
+        mockkObject(PluginLoader)
+        try {
+            every { PluginLoader.getPluginById(pluginId) } returns mockEntry
+
+            val manager = PluginUiSessionManager(this, UnconfinedTestDispatcher(testScheduler))
+            var capturedContext: UiSessionContext? = null
+            val processor = object : InteractiveUiProcessor {
+                override fun openUiSession(context: UiSessionContext, events: Flow<UiEvent>): Flow<UiNodeTree> = flow {
+                    capturedContext = context
+                    emit(uiTree { text("Ready") })
+                }
+            }
+
+            val handle = manager.startSession(pluginId, "uiCap", recordingContext, processor)
+            advanceUntilIdle()
+
+            val sessionCtx = assertNotNull(capturedContext)
+            val result = sessionCtx.executeCapability("workerCap", emptyMap())
+            advanceUntilIdle()
+
+            assertIs<ExecutionResult.Success>(result)
+            assertEquals(
+                listOf<Triple<String, String, Throwable?>>(
+                    Triple("VERBOSE", "[workerCap] v-msg", null),
+                    Triple("DEBUG", "[workerCap] d-msg", null),
+                    Triple("INFO", "[workerCap] i-msg", null),
+                    Triple("WARN", "[workerCap] w-msg", null),
+                    Triple("ERROR", "[workerCap] e-msg", sampleCause)
+                ),
+                recorded,
+                "Inline capability logger must forward every log level to its matching context.logger method"
+            )
+
+            val snapshot = sessionCtx.capabilityJobs.value.single { it.capabilityName == "workerCap" }
+            assertEquals(
+                listOf(
+                    "[VERBOSE] v-msg",
+                    "[DEBUG] d-msg",
+                    "[INFO] i-msg",
+                    "[WARN] w-msg",
+                    "[ERROR] e-msg - inline boom"
+                ),
+                snapshot.recentLogs
+            )
+
+            handle.close()
+        } finally {
+            unmockkObject(PluginLoader)
+        }
+    }
 }

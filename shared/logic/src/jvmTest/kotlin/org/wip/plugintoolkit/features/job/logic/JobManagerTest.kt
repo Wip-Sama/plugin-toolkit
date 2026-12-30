@@ -1,5 +1,8 @@
 package org.wip.plugintoolkit.features.job.logic
 
+import co.touchlab.kermit.LogWriter
+import co.touchlab.kermit.Logger
+import co.touchlab.kermit.Severity
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeoutOrNull
@@ -966,5 +969,88 @@ class JobManagerTest {
         assertEquals(JsonPrimitive("value1"), newJob.parameters["param1"])
         assertNull(newJob.resumeState)
         assertNull(newJob.result)
+    }
+
+    @Test
+    fun testGetPluginLoggerEmitsOnceToKermitAndTruncatesBeforeDiskLog() = runTest {
+        val persistence = FakeSettingsPersistence()
+        persistence.settings = persistence.settings.copy(
+            jobs = persistence.settings.jobs.copy(maxLogLineLength = 60)
+        )
+        val settingsRepo = SettingsRepository(persistence, backgroundScope)
+        settingsRepo.isLoaded.first { it }
+        val jobManager = JobManager(backgroundScope, settingsRepo)
+
+        data class CapturedLog(
+            val severity: Severity,
+            val message: String,
+            val tag: String,
+            val throwable: Throwable?
+        )
+
+        val captured = mutableListOf<CapturedLog>()
+        val captureWriter = object : LogWriter() {
+            override fun log(severity: Severity, message: String, tag: String, throwable: Throwable?) {
+                synchronized(captured) {
+                    captured.add(CapturedLog(severity, message, tag, throwable))
+                }
+            }
+        }
+
+        val previousWriters = Logger.config.logWriterList
+        val previousMinSeverity = Logger.config.minSeverity
+        Logger.setLogWriters(listOf(captureWriter))
+        Logger.setMinSeverity(Severity.Verbose)
+        try {
+            val pluginLogger = jobManager.getPluginLogger("com.example.plugin", "job-42")
+            val cause = IllegalStateException("root failure")
+
+            pluginLogger.verbose("v-line")
+            pluginLogger.debug("d-line")
+            pluginLogger.info("i-line")
+            pluginLogger.warn("w-line")
+            pluginLogger.error("e-no-throwable", null)
+            pluginLogger.error("e-with-throwable", cause)
+
+            val jobEvents = captured.filter { it.message.contains("job-42") }
+            assertEquals(
+                6,
+                jobEvents.size,
+                "Each getPluginLogger call with jobId != null must emit exactly once to Kermit (no 2x duplicate)"
+            )
+            assertEquals(
+                listOf(Severity.Verbose, Severity.Debug, Severity.Info, Severity.Warn, Severity.Error, Severity.Error),
+                jobEvents.map { it.severity }
+            )
+            assertTrue(jobEvents.all { it.message.startsWith("[com.example.plugin/job-42] ") })
+            assertNull(jobEvents[4].throwable, "error(msg, null) should not synthesize an artificial Exception")
+            assertEquals(cause, jobEvents[5].throwable)
+
+            val inMemoryJobLogs = jobManager.jobLogs.value["job-42"]
+            assertNotNull(inMemoryJobLogs)
+            assertEquals(6, inMemoryJobLogs.size)
+
+            // Verify maxLogLineLength truncation applies BEFORE Kermit emission for both addJobLog and getPluginLogger
+            captured.clear()
+            val giantPayload = "X".repeat(500)
+            jobManager.addJobLog("job-trunc", giantPayload, "INFO")
+            jobManager.getPluginLogger("com.example.plugin", "job-trunc").info("Y".repeat(500))
+            jobManager.getPluginLogger("com.example.plugin", null).warn("Z".repeat(500))
+
+            val truncEvents = captured.filter {
+                it.message.contains("[job-trunc]") || it.message.contains("[com.example.plugin")
+            }
+            assertEquals(3, truncEvents.size)
+            truncEvents.forEach { event ->
+                assertTrue(event.message.endsWith("... [truncated]"), "Expected truncated Kermit log: ${event.message}")
+                assertTrue(
+                    event.message.length < 120,
+                    "Giant payload must be truncated before Kermit emission, actual length=${event.message.length}"
+                )
+            }
+        } finally {
+            Logger.setLogWriters(previousWriters)
+            Logger.setMinSeverity(previousMinSeverity)
+        }
     }
 }

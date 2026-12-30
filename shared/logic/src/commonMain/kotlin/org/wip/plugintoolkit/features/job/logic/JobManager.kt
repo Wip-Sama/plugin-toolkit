@@ -917,6 +917,17 @@ class JobManager(
     }
 
     fun addJobLog(jobId: String, message: String, level: String = "INFO") {
+        addJobLogInternal(jobId = jobId, message = message, level = level, logTag = jobId)
+    }
+
+    private fun addJobLogInternal(
+        jobId: String,
+        message: String,
+        level: String,
+        logTag: String,
+        diskMessageOverride: String? = null,
+        throwable: Throwable? = null
+    ) {
         val now = Clock.System.now()
         val local = now.toLocalDateTime(TimeZone.currentSystemDefault())
         val timestamp = "${local.hour.toString().padStart(2, '0')}:${
@@ -925,25 +936,26 @@ class JobManager(
 
         val prefix = if (level == "VERBOSE") "[$jobId] " else ""
 
-        // Log to global logger as well
-        when (level) {
-            "VERBOSE" -> Logger.v { "[$jobId] $message" }
-            "DEBUG" -> Logger.d { "[$jobId] $message" }
-            "INFO" -> Logger.i { "[$jobId] $message" }
-            "WARN" -> Logger.w { "[$jobId] $message" }
-            "ERROR" -> Logger.e { "[$jobId] $message" }
-        }
-
         val jobSettings = settingsRepository.settings.value.jobs
         val maxLines = jobSettings.maxLogLines
         val maxLineLength = jobSettings.maxLogLineLength
+
+        // Truncate lazily inside Kermit lambdas so giant payloads are never dumped untruncated
+        // to disk logs and disabled severities incur zero truncation allocations.
+        emitToKermit(
+            level = level,
+            logTag = logTag,
+            rawMessage = diskMessageOverride ?: message,
+            maxLineLength = maxLineLength,
+            throwable = throwable
+        )
 
         val rawLines = message.lines()
         val formattedLines = rawLines.mapIndexed { index, rawLine ->
             val header = if (index == 0) "[$timestamp] [$level] $prefix" else "        "
             val fullLine = "$header$rawLine"
             if (maxLineLength > 0 && fullLine.length > maxLineLength) {
-                fullLine.take(maxLineLength) + "... [truncated]"
+                fullLine.take(maxLineLength) + TRUNCATED_SUFFIX
             } else {
                 fullLine
             }
@@ -956,6 +968,33 @@ class JobManager(
             currentLogs + (jobId to pruned)
         }
     }
+
+    private fun emitToKermit(
+        level: String,
+        logTag: String,
+        rawMessage: String,
+        maxLineLength: Int,
+        throwable: Throwable? = null
+    ) {
+        when (level) {
+            "VERBOSE" -> Logger.v { "[$logTag] ${truncateForDiskLog(rawMessage, maxLineLength)}" }
+            "DEBUG" -> Logger.d { "[$logTag] ${truncateForDiskLog(rawMessage, maxLineLength)}" }
+            "INFO" -> Logger.i { "[$logTag] ${truncateForDiskLog(rawMessage, maxLineLength)}" }
+            "WARN" -> Logger.w { "[$logTag] ${truncateForDiskLog(rawMessage, maxLineLength)}" }
+            "ERROR" -> if (throwable != null) {
+                Logger.e(throwable) { "[$logTag] ${truncateForDiskLog(rawMessage, maxLineLength)}" }
+            } else {
+                Logger.e { "[$logTag] ${truncateForDiskLog(rawMessage, maxLineLength)}" }
+            }
+        }
+    }
+
+    private fun truncateForDiskLog(message: String, maxLineLength: Int): String =
+        if (maxLineLength > 0 && message.length > maxLineLength) {
+            message.take(maxLineLength) + TRUNCATED_SUFFIX
+        } else {
+            message
+        }
 
     fun tryCompleteJob(jobId: String, result: String?): Boolean {
         if (!finalizingJobIds.add(jobId)) {
@@ -1109,32 +1148,34 @@ class JobManager(
 
     fun getPluginLogger(pkg: String, jobId: String? = null): PluginLogger {
         val tag = if (jobId != null) "$pkg/$jobId" else pkg
+        fun logAtLevel(level: String, message: String, throwable: Throwable? = null) {
+            if (jobId != null) {
+                val jobMsg = if (throwable != null) "$message: ${throwable.message}" else message
+                addJobLogInternal(
+                    jobId = jobId,
+                    message = jobMsg,
+                    level = level,
+                    logTag = tag,
+                    diskMessageOverride = message,
+                    throwable = throwable
+                )
+            } else {
+                val maxLineLength = settingsRepository.settings.value.jobs.maxLogLineLength
+                emitToKermit(
+                    level = level,
+                    logTag = tag,
+                    rawMessage = message,
+                    maxLineLength = maxLineLength,
+                    throwable = throwable
+                )
+            }
+        }
         return object : PluginLogger {
-            override fun verbose(message: String) {
-                if (jobId != null) addJobLog(jobId, message, "VERBOSE")
-                Logger.v { "[$tag] $message" }
-            }
-
-            override fun debug(message: String) {
-                if (jobId != null) addJobLog(jobId, message, "DEBUG")
-                Logger.d { "[$tag] $message" }
-            }
-
-            override fun info(message: String) {
-                if (jobId != null) addJobLog(jobId, message, "INFO")
-                Logger.i { "[$tag] $message" }
-            }
-
-            override fun warn(message: String) {
-                if (jobId != null) addJobLog(jobId, message, "WARN")
-                Logger.w { "[$tag] $message" }
-            }
-
-            override fun error(message: String, throwable: Throwable?) {
-                val msg = message + (throwable?.let { ": ${it.message}" } ?: "")
-                if (jobId != null) addJobLog(jobId, msg, "ERROR")
-                Logger.e(throwable ?: Exception(msg)) { "[$tag] $message" }
-            }
+            override fun verbose(message: String) = logAtLevel("VERBOSE", message)
+            override fun debug(message: String) = logAtLevel("DEBUG", message)
+            override fun info(message: String) = logAtLevel("INFO", message)
+            override fun warn(message: String) = logAtLevel("WARN", message)
+            override fun error(message: String, throwable: Throwable?) = logAtLevel("ERROR", message, throwable)
         }
     }
 
@@ -1272,6 +1313,7 @@ class JobManager(
 
     companion object {
         private const val DEFAULT_STOP_ALL_JOIN_TIMEOUT_MS = 5_000L
+        private const val TRUNCATED_SUFFIX = "... [truncated]"
         private val jobIdSequence = atomic(0L)
         private val resumeStateJson = Json { prettyPrint = true }
 

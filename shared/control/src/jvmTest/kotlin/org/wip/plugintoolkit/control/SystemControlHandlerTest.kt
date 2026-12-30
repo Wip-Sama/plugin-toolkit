@@ -175,4 +175,61 @@ class SystemControlHandlerTest {
             assertFailsWith<ToolkitException> { handler.verifyJar(File(tempDir, "missing.jar").absolutePath, "key") }.code
         )
     }
+
+    @Test
+    fun testListLogFilesAndTailLogsPickActiveLogBeforeRotatedArchives() = runTest {
+        val systemConfig = PortableSystemConfig(tempDir.absolutePath)
+        val settingsFlow = MutableStateFlow(AppSettings())
+        val settingsRepo = mockk<SettingsRepository>(relaxed = true) {
+            every { settings } returns settingsFlow
+            every { getSettingsDir() } returns tempDir.absolutePath
+            every { getJobsDir() } returns File(tempDir, "jobs").absolutePath
+        }
+        val handler = SystemControlHandler(
+            systemConfig = systemConfig,
+            settingsRepository = settingsRepo,
+            pluginManager = mockk(relaxed = true),
+            jobManager = mockk(relaxed = true),
+            flowRepository = mockk(relaxed = true),
+            repoManager = mockk(relaxed = true),
+            scratchDiskManager = mockk(relaxed = true),
+            repoInstallService = mockk(relaxed = true),
+            updateOrchestrator = mockk(relaxed = true),
+            guiBridge = mockk(relaxed = true),
+            ownerTypeProvider = { "CLI" },
+            pidProvider = { 1L },
+            activeCapabilitiesProvider = { emptySet() }
+        )
+
+        val logsDir = File(tempDir, systemConfig.LOGS_DIR_NAME).apply { mkdirs() }
+        File(logsDir, "2026_05_08.log.gz").writeBytes(byteArrayOf(1, 2, 3))
+        File(logsDir, "2026_05_09.1.log.gz").writeBytes(byteArrayOf(1, 2, 3))
+        File(logsDir, "2026_05_09.log").writeText("yesterday active\n")
+        File(logsDir, "2026_05_10.1.log").writeText("rotated 1\n")
+        File(logsDir, "2026_05_10.2.log").writeText("rotated 2\n")
+        File(logsDir, "2026_05_10.10.log").writeText("rotated 10\n")
+        File(logsDir, "2026_05_10.log").writeText("active line 1\nactive line 2\n")
+
+        val listedNames = handler.listLogFiles().map { it.name }
+        assertEquals(
+            listOf(
+                "2026_05_10.log",
+                "2026_05_10.10.log",
+                "2026_05_10.2.log",
+                "2026_05_10.1.log",
+                "2026_05_09.log",
+                "2026_05_09.1.log.gz",
+                "2026_05_08.log.gz"
+            ),
+            listedNames,
+            "Active yyyy_MM_dd.log must sort ahead of rotated files and older days"
+        )
+
+        val tail = handler.tailLogs(lines = 5, fileName = null)
+        assertTrue(
+            tail.filePath.endsWith("/2026_05_10.log"),
+            "tailLogs(fileName=null) must always pick the active yyyy_MM_dd.log, got: ${tail.filePath}"
+        )
+        assertEquals(listOf("active line 1", "active line 2"), tail.lines)
+    }
 }

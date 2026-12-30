@@ -4,9 +4,14 @@ Added:
 	- Bundled the CLI (`plugin-toolkit` / `ptk`) inside Desktop installers and portable zip distributions (reusing the bundled JRE and `.portable` auto-detection)
 	- Full-parity headless CLI covering plugins, capabilities, flows, background jobs, repositories, settings, diagnostics.
 Changes:
-	- Flow icon [TODO]
+	- Flow icon changes to something hopefully more representative [TODO]
+	- Added experimental "slim" version of the application
 Fixed:
-	- 
+	- Excessive amount of writes from the logger and possibility of losing some logs on crash
+	- Minor application bottleneck/lags/bugs
+Planned:
+	- New installer/updater
+	- Minor GUI cleanup and inconsictencies
 ----------------------------------------------------------------------------------------------------
 Version: 4.2.0
 Date: 11-12-2026

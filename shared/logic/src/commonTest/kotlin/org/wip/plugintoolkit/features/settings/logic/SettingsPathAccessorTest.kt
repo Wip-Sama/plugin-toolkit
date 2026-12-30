@@ -83,4 +83,40 @@ class SettingsPathAccessorTest {
         val fullReset = SettingsPathAccessor.reset(partialReset, null).getOrThrow()
         assertEquals(AppSettings(), fullReset)
     }
+
+    @Test
+    fun testLoggingSizeLimitPathsAndRanges() {
+        val settings = AppSettings()
+
+        val loggingPaths = SettingsPathAccessor.listAll(settings, section = "logging").map { it.path }
+        assertTrue("logging.maxLogFileSizeMb" in loggingPaths)
+        assertTrue("logging.maxTotalLogSizeMb" in loggingPaths)
+
+        val fileSizeDesc = SettingsPathAccessor.get(settings, "logging.maxLogFileSizeMb").getOrThrow()
+        assertEquals("15", fileSizeDesc.value)
+        assertEquals("15", fileSizeDesc.defaultValue)
+        assertEquals("1..500", fileSizeDesc.range)
+
+        val totalSizeDesc = SettingsPathAccessor.get(settings, "logging.maxTotalLogSizeMb").getOrThrow()
+        assertEquals("150", totalSizeDesc.value)
+        assertEquals("150", totalSizeDesc.defaultValue)
+        assertEquals("10..5000", totalSizeDesc.range)
+
+        // Valid boundaries
+        assertEquals(1, SettingsPathAccessor.set(settings, "logging.maxLogFileSizeMb", "1").getOrThrow().logging.maxLogFileSizeMb)
+        assertEquals(500, SettingsPathAccessor.set(settings, "logging.maxLogFileSizeMb", "500").getOrThrow().logging.maxLogFileSizeMb)
+        assertEquals(10, SettingsPathAccessor.set(settings, "logging.maxTotalLogSizeMb", "10").getOrThrow().logging.maxTotalLogSizeMb)
+        assertEquals(5000, SettingsPathAccessor.set(settings, "logging.maxTotalLogSizeMb", "5000").getOrThrow().logging.maxTotalLogSizeMb)
+
+        // Out-of-range rejections
+        assertTrue(SettingsPathAccessor.set(settings, "logging.maxLogFileSizeMb", "0").isFailure)
+        assertTrue(SettingsPathAccessor.set(settings, "logging.maxLogFileSizeMb", "501").isFailure)
+        assertTrue(SettingsPathAccessor.set(settings, "logging.maxTotalLogSizeMb", "9").isFailure)
+        assertTrue(SettingsPathAccessor.set(settings, "logging.maxTotalLogSizeMb", "5001").isFailure)
+
+        // Reset restores defaults
+        val modified = SettingsPathAccessor.set(settings, "logging.maxLogFileSizeMb", "42").getOrThrow()
+        val reset = SettingsPathAccessor.reset(modified, "logging.maxLogFileSizeMb").getOrThrow()
+        assertEquals(15, reset.logging.maxLogFileSizeMb)
+    }
 }

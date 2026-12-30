@@ -1,5 +1,8 @@
 package org.wip.plugintoolkit.features.flows
 
+import co.touchlab.kermit.LogWriter
+import co.touchlab.kermit.Logger
+import co.touchlab.kermit.Severity
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -432,5 +435,140 @@ class FlowEngineReliabilityTest : JobWorkerFlowTestBase() {
         }
 
         coVerify(atLeast = 1) { manager.unregisterJobHandle(job.id) }
+    }
+
+    @Test
+    fun testFlowCompletionLogsCompactInfoSummaryAndCappedDebugPayload() = runTest {
+        val persistence = FakeSettingsPersistence()
+        persistence.settings = persistence.settings.copy(
+            jobs = persistence.settings.jobs.copy(maxLogLineLength = 250)
+        )
+        val settingsRepo = SettingsRepository(persistence, backgroundScope)
+        settingsRepo.isLoaded.first { it }
+        val manager = JobManager(backgroundScope, settingsRepo)
+        val mockPluginManager = mockk<PluginManager>(relaxed = true)
+        val mockContext = mockk<PluginContext>(relaxed = true)
+        val mockLifecycle = mockk<PluginLifecycleCoordinator>(relaxed = true)
+
+        every { mockPluginManager.pluginLocksState } returns MutableStateFlow(emptyMap())
+        every { mockPluginManager.loadPluginSettings(any()) } returns PluginSettingsStore(emptyMap())
+        every { mockPluginManager.createPluginContext(any(), any(), any(), any(), any(), any(), any()) } returns mockContext
+        every { mockPluginManager.createPluginContext(any(), any(), any(), any(), any(), any()) } returns mockContext
+
+        stopKoin()
+        startKoin {
+            modules(module {
+                single<SettingsPersistence> { persistence }
+                single { settingsRepo }
+                single { mockPluginManager }
+                single { mockLifecycle }
+                single<SemanticRegistry> { DefaultSemanticRegistry() }
+            })
+        }
+
+        val largeOutput = "BIGDATA_".repeat(800) // 6,400 chars
+        val cap = Capability("emitBig", "Emit big payload", returnType = DataType.Primitive(PrimitiveType.STRING))
+        val manifest = PluginManifest(
+            manifestVersion = "1.0",
+            plugin = PluginInfo("big.plugin", "Big Plugin", "1.0.0", "Test"),
+            capabilities = listOf(cap),
+            requirements = Requirements(128, 1000)
+        )
+        val mockProcessor = mockk<DataProcessor>()
+        val mockEntry = mockk<PluginEntry>(relaxed = true)
+        every { mockEntry.getManifest() } returns Result.success(manifest)
+        every { mockEntry.getProcessor() } returns Result.success(mockProcessor)
+
+        mockkObject(PluginLoader)
+        every { PluginLoader.getPluginById("big.plugin") } returns mockEntry
+        every { PluginLoader.getPluginInstallPath("big.plugin") } returns persistence.getSettingsDir()
+        coEvery { mockProcessor.process(any(), any()) } returns ExecutionResult.Success(
+            PluginResponse(JsonPrimitive(largeOutput))
+        )
+
+        val capNode = Node.CapabilityNode(
+            id = 1L,
+            position = Offset.Zero,
+            pluginInfo = manifest.plugin,
+            capability = cap,
+            inputs = emptyList(),
+            outputs = listOf(OutputPort("result", "result", DataType.Primitive(PrimitiveType.STRING)))
+        )
+        val outputNode = createOutputNode(2L, "big_out", DataType.Primitive(PrimitiveType.STRING))
+        val flow = Flow(
+            name = "big_output_flow",
+            nodes = listOf(capNode, outputNode),
+            connections = listOf(Connection(1L, "result", 2L, "input_data"))
+        )
+
+        val appDataDir = persistence.getSettingsDir()
+        val flowFile = Path("$appDataDir/flows/${flow.name}.json")
+        flowFile.parent?.let { parent ->
+            if (!SystemFileSystem.exists(parent)) SystemFileSystem.createDirectories(parent)
+        }
+        SystemFileSystem.sink(flowFile).buffered().use {
+            it.writeString(json.encodeToString(Flow.serializer(), flow))
+        }
+
+        val job = BackgroundJob(
+            id = "big-output-job",
+            name = "Big Output Job",
+            type = JobType.Flow,
+            pluginId = "system",
+            capabilityName = flow.name
+        )
+        manager.enqueueJob(job)
+        val running = manager.waitForNextJob()
+
+        val captured = mutableListOf<Pair<Severity, String>>()
+        val captureWriter = object : LogWriter() {
+            override fun log(severity: Severity, message: String, tag: String, throwable: Throwable?) {
+                synchronized(captured) {
+                    captured.add(severity to message)
+                }
+            }
+        }
+        val previousWriters = Logger.config.logWriterList
+        val previousMinSeverity = Logger.config.minSeverity
+        Logger.setLogWriters(listOf(captureWriter))
+        Logger.setMinSeverity(Severity.Debug)
+
+        try {
+            val engine = FlowEngine(
+                manager,
+                DefaultSystemNodeExecutorRegistry(DefaultSemanticRegistry()),
+                mockPluginManager,
+                mockLifecycle,
+                backgroundScope
+            )
+            engine.executeFlowJob(running)
+
+            val infoSuccessLog = captured.single {
+                it.first == Severity.Info && it.second.contains("Flow executed successfully.")
+            }.second
+            assertTrue(infoSuccessLog.contains("Output keys: 1"))
+            assertTrue(infoSuccessLog.contains("bytes"))
+            assertTrue(
+                infoSuccessLog.length < 400,
+                "INFO completion log must be a compact summary, not a raw finalJson dump (len=${infoSuccessLog.length})"
+            )
+
+            val debugPayloadLog = captured.single {
+                it.first == Severity.Debug && it.second.contains("Flow final output payload:")
+            }.second
+            assertTrue(debugPayloadLog.contains("... [truncated"))
+            assertTrue(
+                debugPayloadLog.length < 400,
+                "DEBUG payload log must remain capped to maxLogLineLength (len=${debugPayloadLog.length})"
+            )
+
+            // Full result must still be preserved on the completed job itself
+            val ended = manager.endedJobs.value.single { it.id == job.id }
+            assertTrue(ended.result?.contains(largeOutput) == true)
+        } finally {
+            Logger.setLogWriters(previousWriters)
+            Logger.setMinSeverity(previousMinSeverity)
+            manager.stopAll()
+        }
     }
 }

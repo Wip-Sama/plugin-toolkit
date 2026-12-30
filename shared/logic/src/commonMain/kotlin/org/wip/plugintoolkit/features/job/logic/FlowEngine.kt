@@ -1,5 +1,6 @@
 package org.wip.plugintoolkit.features.job.logic
 
+import co.touchlab.kermit.Logger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -182,7 +183,17 @@ class FlowEngine(
                 }
             }
 
-            manager.addJobLog(job.id, "Flow executed successfully. Final output results: $finalJson")
+            val outputSummary = formatFlowOutputSummary(jsonOutputs, finalJson)
+            manager.addJobLog(job.id, "Flow executed successfully. $outputSummary", "INFO")
+            Logger.d {
+                val debugPayloadCap = resolveDebugPayloadCap()
+                val cappedPayload = if (finalJson.length > debugPayloadCap) {
+                    finalJson.take(debugPayloadCap) + "... [truncated, ${finalJson.length} chars total]"
+                } else {
+                    finalJson
+                }
+                "[${job.id}] Flow final output payload: $cappedPayload"
+            }
             manager.tryCompleteJob(job.id, finalJson)
             lifecycleCoordinator?.onLifecycleJobCompleted(job)
         } catch (e: PauseFlowException) {
@@ -1001,5 +1012,57 @@ class FlowEngine(
         }
 
         return flowOutputs
+    }
+
+    private fun formatFlowOutputSummary(outputs: Map<String, Any?>, finalJson: String): String {
+        val byteSize = utf8ByteLength(finalJson)
+        val preview = if (finalJson.length > MAX_INFO_OUTPUT_PREVIEW_CHARS) {
+            finalJson.take(MAX_INFO_OUTPUT_PREVIEW_CHARS) + "... [truncated]"
+        } else {
+            finalJson
+        }
+        return "Output keys: ${outputs.size}, payload: $byteSize bytes, preview: $preview"
+    }
+
+    private fun utf8ByteLength(text: String): Long {
+        var bytes = 0L
+        var i = 0
+        val len = text.length
+        while (i < len) {
+            val code = text[i].code
+            when {
+                code < 0x80 -> {
+                    bytes += 1L
+                    i += 1
+                }
+                code < 0x800 -> {
+                    bytes += 2L
+                    i += 1
+                }
+                code in 0xD800..0xDBFF && i + 1 < len && text[i + 1].code in 0xDC00..0xDFFF -> {
+                    bytes += 4L
+                    i += 2
+                }
+                else -> {
+                    bytes += 3L
+                    i += 1
+                }
+            }
+        }
+        return bytes
+    }
+
+    private fun resolveDebugPayloadCap(): Int {
+        val configured = runCatching { settingsRepository.settings.value.jobs.maxLogLineLength }.getOrDefault(-1)
+        return if (configured > 0) {
+            minOf(configured, MAX_DEBUG_OUTPUT_LOG_CHARS)
+        } else {
+            MAX_DEBUG_OUTPUT_LOG_CHARS
+        }
+    }
+
+    companion object {
+        private const val MAX_INFO_OUTPUT_PREVIEW_CHARS = 200
+        private const val MAX_DEBUG_OUTPUT_LOG_CHARS = 4_096
     }
 }
